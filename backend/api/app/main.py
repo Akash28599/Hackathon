@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
-from app.routers import analytics, calls, setup, team
+from app.routers import analytics, calls, setup, stt, team
 from app.runtime import CallRuntimeManager
 
 logging.basicConfig(
@@ -45,6 +45,10 @@ def create_app(
         status = await db.initialize()
         if status.connected:
             await db.ensure_schema(demo_app_url=cfg.demo_app_url, demo_user=cfg.demo_user)
+            try:
+                await runtime.load_setup_context()
+            except Exception as exc:
+                logger.debug("Initial setup cache warmup skipped (%s)", type(exc).__name__)
         try:
             yield
         finally:
@@ -79,6 +83,7 @@ def create_app(
     application.include_router(team.router)
     application.include_router(setup.router)
     application.include_router(analytics.router)
+    application.include_router(stt.router)
 
     @application.get("/health")
     async def health(request: Request) -> JSONResponse:

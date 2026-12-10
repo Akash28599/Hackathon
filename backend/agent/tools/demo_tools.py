@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field
@@ -12,8 +14,8 @@ from ..config import AgentConfig, get_agent_config
 from ..state import CallState, EventBus
 from .handoff import (
     build_slack_card,
-    check_free_busy_and_maybe_book,
-    generate_livekit_token,
+    check_free_busy_and_maybe_book_async,
+    make_team_invite_code,
     select_team_member,
     send_slack_notification,
 )
@@ -51,6 +53,9 @@ class UpdateProspectArgs(BaseModel):
 class ShowRoiArgs(BaseModel):
     team_size: int = Field(ge=1, le=5000, default=10)
     hours_saved_per_week: float = Field(ge=0.5, le=40.0, default=4.0)
+    leads_per_month: int | None = Field(default=None, ge=1, le=50000)
+    cold_lead_pct: float = Field(default=20.0, ge=0.0, le=100.0)
+    avg_deal_value_ngn: int = Field(default=250000, ge=1000, le=100000000)
 
 
 class RequestHumanArgs(BaseModel):
@@ -92,7 +97,9 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
     defs = [
         _schema("show_feature", "Navigate live product to demo a feature_id", ShowFeatureArgs),
         _schema(
-            "freeform_action", "Fallback click on visible control (max 5 steps)", FreeformActionArgs
+            "freeform_action",
+            "Dynamically inspect live DOM & execute any multi-step safe UI workflow, click, highlight, filter, or form fill",
+            FreeformActionArgs,
         ),
         _schema(
             "answer_from_knowledge", "Look up approved FAQ or product facts", AnswerKnowledgeArgs
@@ -136,6 +143,7 @@ class DemoToolExecutor:
         team_members: list[dict[str, Any]] | None = None,
         routing_rules: list[dict[str, Any]] | None = None,
         config: AgentConfig | None = None,
+        llm_router: Any = None,
     ) -> None:
         self.state = state
         self.bus = bus
@@ -144,6 +152,21 @@ class DemoToolExecutor:
         self.team_members = team_members or []
         self.routing_rules = routing_rules or []
         self.config = config or get_agent_config()
+        self.llm_router = llm_router
+        self._narration_hook: Any = None
+        self._step_speak_hook: Any = None
+        self._cancel_check: Any = None
+
+    def set_narration_hook(self, hook: Any | None) -> None:
+        """Register an optional per-turn async callback for synced UI-plan narration."""
+        self._narration_hook = hook
+
+    def set_step_hooks(
+        self, *, on_step_speak: Any | None = None, is_cancelled: Any | None = None
+    ) -> None:
+        """Register step-by-step voice narration + cancellation hooks for synchronized multi-step demos."""
+        self._step_speak_hook = on_step_speak
+        self._cancel_check = is_cancelled
 
     async def execute(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Dispatch tool call, emit brain-view events, and update CallState."""
@@ -158,9 +181,13 @@ class DemoToolExecutor:
         if name == "update_prospect":
             return await self._update_prospect(args)
         if name == "show_roi":
+            raw_leads = args.get("leads_per_month")
             return await self._show_roi(
                 int(args.get("team_size", 10)),
                 float(args.get("hours_saved_per_week", 4.0)),
+                leads_per_month=int(raw_leads) if raw_leads is not None else None,
+                cold_lead_pct=float(args.get("cold_lead_pct", 20.0)),
+                avg_deal_value_ngn=int(args.get("avg_deal_value_ngn", 250000)),
             )
         if name == "transfer_to_ava":
             self.state.active_agent = "ava"
@@ -193,13 +220,19 @@ class DemoToolExecutor:
         if feat is None:
             return {"ok": False, "error": f"Feature '{feature_id}' not found in product map"}
 
-        accent = "#0D9488" if self.state.active_agent == "ava" else "#7C3AED"
+        accent = "#14B8A6" if self.state.active_agent == "ava" else "#9147FF"
 
         async def _on_step(step_info: dict[str, Any]) -> None:
             await self.bus.emit("skill.step", {"feature_id": feat["id"], **step_info})
 
         if self.browser is not None:
-            result = await self.browser.show_feature(feat, accent_hex=accent, on_step=_on_step)
+            result = await self.browser.show_feature(
+                feat,
+                accent_hex=accent,
+                on_step=_on_step,
+                on_step_speak=self._step_speak_hook,
+                is_cancelled=self._cancel_check,
+            )
             if result.blocked:
                 await self.bus.emit(
                     "guardrail.blocked",
@@ -238,10 +271,35 @@ class DemoToolExecutor:
 
     async def _freeform_action(self, goal: str) -> dict[str, Any]:
         if self.browser is not None:
-            accent = "#0D9488" if self.state.active_agent == "ava" else "#7C3AED"
-            res = await self.browser.freeform_action(goal, accent_hex=accent)
+            accent = "#14B8A6" if self.state.active_agent == "ava" else "#9147FF"
+
+            async def _on_step(step_info: dict[str, Any]) -> None:
+                await self.bus.emit("skill.step", {"feature_id": "dynamic_ui", **step_info})
+
+            res = await self.browser.freeform_action(
+                goal,
+                accent_hex=accent,
+                known_pages=list(self.product_map.get("pages") or []),
+                llm_router=self.llm_router,
+                on_step=_on_step,
+                on_narration=self._narration_hook,
+                on_step_speak=self._step_speak_hook,
+                is_cancelled=self._cancel_check,
+            )
             if res.blocked:
                 await self.bus.emit("guardrail.blocked", {"goal": goal, "reason": res.message})
+            elif res.success:
+                if res.current_page:
+                    self.state.current_page = res.current_page
+                await self.bus.emit(
+                    "skill.executed",
+                    {
+                        "feature_id": "freeform",
+                        "name": res.message,
+                        "page": self.state.current_page,
+                        "verified": True,
+                    },
+                )
             return res.model_dump()
         from ..browser.guardrail import check_action_allowed
 
@@ -255,7 +313,7 @@ class DemoToolExecutor:
         ans = answer_from_knowledge(self.product_map, question)
         self.state.questions.append(
             {
-                "ts": self.state.started_at.isoformat(),
+                "ts": datetime.now(UTC).isoformat(),
                 "text": question,
                 "answered_by": self.state.active_agent if ans["found"] else "human_needed",
             }
@@ -283,41 +341,85 @@ class DemoToolExecutor:
         )
         return {"ok": True}
 
-    async def _show_roi(self, team_size: int, hours_saved_per_week: float) -> dict[str, Any]:
+    async def _show_roi(
+        self,
+        team_size: int,
+        hours_saved_per_week: float,
+        *,
+        leads_per_month: int | None = None,
+        cold_lead_pct: float = 20.0,
+        avg_deal_value_ngn: int = 250000,
+    ) -> dict[str, Any]:
         hourly_ngn = 5000  # Illustrative operational cost benchmark in Lagos
         weekly_hours = round(team_size * hours_saved_per_week, 1)
-        monthly_savings_ngn = int(weekly_hours * 4 * hourly_ngn)
-        growth_cost_ngn = team_size * 95000
-        net_monthly_value_ngn = monthly_savings_ngn - growth_cost_ngn
+        time_savings_ngn = int(weekly_hours * 4 * hourly_ngn)
+
+        effective_leads = leads_per_month or max(40, team_size * 10)
+        # Estimate conservative 25% recovery of leads going cold after hours / slow follow-up
+        revenue_leaking_ngn = int(
+            effective_leads * (cold_lead_pct / 100.0) * 0.25 * avg_deal_value_ngn
+        )
+        total_monthly_value_ngn = time_savings_ngn + revenue_leaking_ngn
+
+        plans = list(self.product_map.get("plans") or [])
+        target_plan = (
+            plans[1] if (len(plans) > 1 and team_size >= 8) else (plans[0] if plans else {})
+        )
+        unit_price = 95000 if team_size >= 8 else 45000
+        price_match = re.search(r"[\d,]+", str(target_plan.get("public_price", "")))
+        if price_match:
+            digits = price_match.group(0).replace(",", "")
+            if digits.isdigit():
+                unit_price = int(digits)
+        plan_name = str(target_plan.get("name") or ("Growth" if team_size >= 8 else "Starter"))
+        plan_cost_ngn = team_size * unit_price
+        net_monthly_value_ngn = total_monthly_value_ngn - plan_cost_ngn
+        payback_days = (
+            max(1, round((plan_cost_ngn / total_monthly_value_ngn) * 30))
+            if total_monthly_value_ngn > 0
+            else 0
+        )
+
         payload = {
             "team_size": team_size,
             "hours_saved_per_week": hours_saved_per_week,
             "total_weekly_hours_saved": weekly_hours,
+            "leads_per_month": effective_leads,
+            "cold_lead_pct": cold_lead_pct,
+            "avg_deal_value_ngn": avg_deal_value_ngn,
+            "revenue_leaking_ngn": revenue_leaking_ngn,
+            "time_savings_ngn": time_savings_ngn,
+            "plan_name": plan_name,
+            "payback_days": payback_days,
             "currency": self.config.default_currency,
-            "estimated_monthly_value_ngn": monthly_savings_ngn,
-            "estimated_plan_cost_ngn": growth_cost_ngn,
+            "estimated_monthly_value_ngn": total_monthly_value_ngn,
+            "estimated_plan_cost_ngn": plan_cost_ngn,
             "estimated_net_monthly_ngn": net_monthly_value_ngn,
-            "note": "Estimate only — based on your team size and ₦5,000/hr selling-time benchmark.",
+            "note": (
+                f"Estimate only — combines {hours_saved_per_week}h/rep/wk at ₦5,000/hr plus "
+                f"25% recovery on ~{effective_leads} leads/mo ({cold_lead_pct:.0f}% cold at "
+                f"₦{avg_deal_value_ngn:,}/deal)."
+            ),
         }
         await self.bus.emit("roi.overlay", payload)
         return payload
 
     async def _request_human(self, role: str, reason: str) -> dict[str, Any]:
         member = select_team_member(role, self.team_members, self.routing_rules)
-        cal_result = check_free_busy_and_maybe_book(
+        cal_result = await check_free_busy_and_maybe_book_async(
             member=member,
             prospect_email=str(self.state.prospect.get("email", "")),
             reason=reason,
             config=self.config,
         )
-        join_token = generate_livekit_token(
-            room_name=self.state.room_name or f"call-{self.state.call_id}",
-            identity=f"team-{member.get('role', role)}-{member.get('name', 'member').split()[0].lower()}",
-            name=str(member.get("name", "Teammate")),
-            role="team",
-            config=self.config,
+        invite_code = self.state.team_invite_code or make_team_invite_code(
+            self.state.call_id, self.config
         )
-        join_url = f"{self.config.web_url.rstrip('/')}/call/{self.state.call_id}?role=team&member={member.get('name', 'Team')}"
+        self.state.team_invite_code = invite_code
+        join_url = (
+            f"{self.config.web_url.rstrip('/')}/call/{self.state.call_id}"
+            f"?role=team&member={member.get('name', 'Team')}&code={invite_code}"
+        )
         card = build_slack_card(
             call_id=self.state.call_id,
             member=member,
@@ -329,17 +431,20 @@ class DemoToolExecutor:
         )
         slack_res = await send_slack_notification(card, config=self.config)
 
+        status = (
+            "notified"
+            if cal_result["is_free_now"]
+            else ("scheduled" if cal_result.get("booked_slot") else "calendar_unavailable")
+        )
         handoff_entry = {
             "role": member.get("role", role),
             "team_member_id": member.get("id"),
             "person": member.get("name", "Amaka Okafor"),
             "reason": reason,
-            "status": "notified" if cal_result["is_free_now"] else "scheduled",
+            "status": status,
             "calendar_slot": cal_result.get("booked_slot"),
             "slack_card": slack_res.get("payload"),
-            "join_url": join_url,
-            "join_token": join_token,
-            "ts": self.state.started_at.isoformat(),
+            "ts": datetime.now(UTC).isoformat(),
         }
         self.state.handoffs.append(handoff_entry)
         self.state.owner = {
@@ -355,6 +460,7 @@ class DemoToolExecutor:
         norm = code.strip()
         labels = {
             "en-NG": "Nigerian English",
+            "en-IN": "Indian English",
             "pcm": "Nigerian Pidgin",
             "yo": "Yorùbá",
             "ha": "Hausa",
@@ -372,13 +478,27 @@ class DemoToolExecutor:
             "sales", self.team_members, self.routing_rules
         )
         owner_name = owner.get("name", "Amaka Okafor")
+        clean_details = details.strip()
+        booked_slot = next(
+            (
+                h.get("calendar_slot")
+                for h in reversed(self.state.handoffs)
+                if h.get("calendar_slot")
+            ),
+            None,
+        )
+        when_label = (
+            booked_slot or (clean_details if clean_details else "Pending owner confirmation")
+            if step_type == "meeting"
+            else "Immediate follow-up"
+        )
         next_step = {
             "type": step_type,
-            "details": details,
-            "when": "Tomorrow 11:00 WAT" if step_type == "meeting" else "Immediate",
+            "details": clean_details,
+            "when": when_label,
             "owner": owner_name,
         }
         self.state.next_step = next_step
-        self.state.intent_score = min(100, max(self.state.intent_score, 85))
+        self.state.intent_score = min(100, self.state.intent_score + 10)
         await self.bus.emit("next_step.secured", next_step)
         return next_step

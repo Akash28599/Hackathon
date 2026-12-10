@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel
@@ -39,31 +40,33 @@ class CoachSupervisor:
         bus: EventBus,
         product_map: dict[str, Any],
     ) -> CoachInsight:
+        clean = prospect_text.strip()
         providers = self.llm.config.available_llm_providers()
-        # Use rule heuristics if only mock is available, or invoke small/fast model without blocking voice.
-        if providers == ["mock"] or providers[0] == "mock":
+        # Use rule heuristics for mock mode or short navigation utterances to avoid false alerts and extra API load.
+        if providers == ["mock"] or providers[0] == "mock" or len(clean.split()) <= 4:
             insight = self._heuristic_analyze(prospect_text, state, product_map)
         else:
             insight = await self._llm_analyze(prospect_text, state)
 
-        # Apply state updates safely
+        # Apply state updates safely with real wall-clock UTC timestamps
+        now_ts = datetime.now(UTC).isoformat()
         if insight.confusion:
             state.confusion_flags.append(
                 {
-                    "ts": state.started_at.isoformat(),
+                    "ts": now_ts,
                     "reason": insight.reason or "Prospect expressed confusion",
                     "quote": prospect_text[:180],
                 }
             )
             await bus.emit(
                 "coach.confusion",
-                {"reason": insight.reason, "quote": prospect_text[:180]},
+                {"reason": insight.reason, "quote": prospect_text[:180], "ts": now_ts},
             )
 
         if insight.objection_type:
             state.objections.append(
                 {
-                    "ts": state.started_at.isoformat(),
+                    "ts": now_ts,
                     "type": insight.objection_type,
                     "text": prospect_text[:200],
                     "resolved": False,
@@ -95,6 +98,7 @@ class CoachSupervisor:
     async def _llm_analyze(self, prospect_text: str, state: CallState) -> CoachInsight:
         prompt = (
             "You are a silent sales coach listening to a live B2B product demo. "
+            "Set confusion=true ONLY if the prospect explicitly says they are confused, lost, or asks you to slow down/re-explain (never on normal navigation commands or short replies). "
             "Respond ONLY with valid JSON matching keys: confusion (bool), reason (str), "
             "objection_type (str|null), buying_signal (str|null), competitor_mentioned (str|null), "
             "intent_delta (int between -15 and 20), hint_for_agent (str), hint_for_human (str)."

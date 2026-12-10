@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import re
 from typing import Any
 
 from ..browser.guardrail import check_action_allowed
+
+logger = logging.getLogger("metamate.crawler.build_map")
 
 
 def _slugify(text: str) -> str:
@@ -19,21 +23,57 @@ def build_product_map_from_crawl(
     product_name: str = "Orbit CRM",
     base_template: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Convert raw Playwright crawl output into a validated Product Map JSON."""
+    """Merge crawled screens/buttons with curated base_template features instead of overwriting them."""
+    template = base_template or {}
+
     pages_out: list[dict[str, str]] = []
+    seen_paths: set[str] = set()
+    for existing_page in template.get("pages", []) or []:
+        p_path = str(existing_page.get("path", "")).strip() or "/"
+        if p_path in seen_paths:
+            continue
+        seen_paths.add(p_path)
+        pages_out.append(
+            {
+                "path": p_path,
+                "title": str(existing_page.get("title", p_path)),
+                "purpose": str(existing_page.get("purpose", f"Explore {p_path}")),
+            }
+        )
+
     features_out: list[dict[str, Any]] = []
     seen_ids: set[str] = set()
+    seen_testids: set[str] = set()
+    covered_nav_paths: set[str] = set()
+
+    for existing_feat in template.get("features", []) or []:
+        fid = str(existing_feat.get("id", "")).strip()
+        if not fid or fid in seen_ids:
+            continue
+        feat_copy = dict(existing_feat)
+        features_out.append(feat_copy)
+        seen_ids.add(fid)
+        steps = list(feat_copy.get("steps") or [])
+        if len(steps) == 1 and feat_copy.get("page"):
+            covered_nav_paths.add(str(feat_copy["page"]).strip())
+        for step in steps:
+            tid = str((step.get("target") or {}).get("testid") or "").strip()
+            if tid and len(steps) <= 2:
+                seen_testids.add(tid)
 
     for page in crawl_data.get("pages", []):
-        path = str(page.get("path", "/"))
+        path = str(page.get("path", "/")).strip() or "/"
         title = str(page.get("title", path))
         purpose = str(page.get("purpose", f"Explore {title}"))
-        pages_out.append({"path": path, "title": title, "purpose": purpose})
+        if path not in seen_paths:
+            seen_paths.add(path)
+            pages_out.append({"path": path, "title": title, "purpose": purpose})
 
-        # Create primary navigation feature for each discovered screen.
+        # Create primary navigation feature only if no curated feature already opens this screen.
         nav_id = _slugify(f"open_{path.strip('/') or 'home'}")
-        if nav_id not in seen_ids:
+        if nav_id not in seen_ids and path not in covered_nav_paths:
             seen_ids.add(nav_id)
+            covered_nav_paths.add(path)
             guard = check_action_allowed(f"{nav_id} {title} {path}", safe=False)
             if guard.allowed:
                 nav_testid = f"nav-{path.strip('/').split('/')[0] or 'home'}"
@@ -43,7 +83,7 @@ def build_product_map_from_crawl(
                         "name": title,
                         "page": path,
                         "description": purpose,
-                        "benefit": f"Helps teams work faster inside {title}.",
+                        "benefit": f"Gives your team fast live visibility into {title}.",
                         "personas": ["sales manager", "founder", "operations"],
                         "steps": [
                             {
@@ -66,17 +106,19 @@ def build_product_map_from_crawl(
             if not guard.allowed:
                 continue
             fid = _slugify(label or testid)
-            if fid in seen_ids:
+            if fid in seen_ids or (testid and testid in seen_testids):
                 continue
             seen_ids.add(fid)
+            if testid:
+                seen_testids.add(testid)
             target = {"testid": testid} if testid else {"text": label}
             features_out.append(
                 {
                     "id": fid,
                     "name": label or testid,
                     "page": path,
-                    "description": f"Interactive action '{label or testid}' on {title}.",
-                    "benefit": f"Streamlines {label or testid} directly inside {title}.",
+                    "description": f"Interactive workflow for '{label or testid}' on {title}.",
+                    "benefit": f"Accelerates {label or testid} directly inside {title}.",
                     "personas": ["sales rep", "sales manager"],
                     "steps": [
                         {"action": "goto", "target": {"path": path}, "say": f"Opening {title}"},
@@ -86,7 +128,6 @@ def build_product_map_from_crawl(
                 }
             )
 
-    template = base_template or {}
     return {
         "product": product_name,
         "summary": template.get("summary")
@@ -97,3 +138,75 @@ def build_product_map_from_crawl(
         "approved_faq": template.get("approved_faq", []),
         "objections": template.get("objections", []),
     }
+
+
+async def enrich_product_map_descriptions(
+    product_map: dict[str, Any],
+    *,
+    llm_router: Any | None = None,
+    curated_ids: set[str] | None = None,
+) -> dict[str, Any]:
+    """Use smart LLM when configured to write tailored descriptions and benefits for newly crawled features."""
+    if llm_router is None:
+        return product_map
+    providers = llm_router.config.available_llm_providers()
+    if not providers or providers[0] == "mock":
+        return product_map
+
+    preserve = curated_ids or set()
+    candidates = [
+        {
+            "id": str(f.get("id", "")),
+            "name": str(f.get("name", "")),
+            "page": str(f.get("page", "")),
+            "current_description": str(f.get("description", "")),
+        }
+        for f in product_map.get("features", [])
+        if str(f.get("id", "")) not in preserve
+    ]
+    if not candidates:
+        return product_map
+
+    prompt = (
+        "You are Scout, writing concise B2B product map descriptions from discovered UI controls.\n"
+        'Return ONLY valid JSON mapping each feature id to {"description": string, "benefit": string}.\n'
+        "Keep each description and benefit to 1 crisp sentence grounded strictly in the control name and page."
+    )
+    try:
+        res = await llm_router.complete_turn(
+            system_prompt=prompt,
+            messages=[
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "product": product_map.get("product", "Orbit CRM"),
+                            "features": candidates[:15],
+                        },
+                        ensure_ascii=False,
+                    ),
+                }
+            ],
+            tools=None,
+            tier="smart",
+            max_tokens=1100,
+        )
+        raw = res.text.strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.DOTALL).strip()
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start >= 0 and end > start:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, dict):
+                for feat in product_map.get("features", []):
+                    fid = str(feat.get("id", ""))
+                    item = parsed.get(fid)
+                    if isinstance(item, dict):
+                        if item.get("description"):
+                            feat["description"] = str(item["description"]).strip()
+                        if item.get("benefit"):
+                            feat["benefit"] = str(item["benefit"]).strip()
+    except Exception as exc:
+        logger.debug("Scout LLM enrichment skipped (%s)", type(exc).__name__)
+    return product_map

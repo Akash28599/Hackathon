@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col, select
+from sqlmodel import col, desc, select
 
 from app.models import (
     Call,
@@ -69,6 +69,7 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-dashboard"},
+                    "expect_path": "/dashboard",
                     "say": "Opening the Orbit CRM revenue dashboard",
                 }
             ],
@@ -85,6 +86,7 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-leads"},
+                    "expect_path": "/leads",
                     "say": "Opening the Leads workspace",
                 }
             ],
@@ -101,6 +103,7 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-leads"},
+                    "expect_path": "/leads",
                     "say": "Navigating to Leads",
                 },
                 {
@@ -151,8 +154,31 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-deals"},
+                    "expect_path": "/deals",
                     "say": "Opening the Kanban Deals pipeline",
                 }
+            ],
+            "safe": True,
+        },
+        {
+            "id": "create_deal",
+            "name": "Create a New Deal",
+            "page": "/deals",
+            "description": "Add a new sales opportunity directly into Discovery on the Deals pipeline.",
+            "benefit": "Capture active deals in one click with Naira value and default probability.",
+            "personas": ["account executive", "sales manager", "founder"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-deals"},
+                    "expect_path": "/deals",
+                    "say": "Opening the Deals pipeline",
+                },
+                {
+                    "action": "click",
+                    "target": {"testid": "new-deal-btn"},
+                    "say": "Clicking + New Deal to add an opportunity to Discovery",
+                },
             ],
             "safe": True,
         },
@@ -167,6 +193,7 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-deals"},
+                    "expect_path": "/deals",
                     "say": "Opening Deals Pipeline",
                 },
                 {
@@ -188,6 +215,7 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "nav-reports"},
+                    "expect_path": "/reports",
                     "say": "Opening Revenue Reports",
                 }
             ],
@@ -292,6 +320,28 @@ async def seed_initial_data(session: AsyncSession, demo_app_url: str, demo_user:
         session.add(pmap)
     else:
         product = existing_product
+        active_map = (
+            await session.execute(
+                select(ProductMap)
+                .where(
+                    col(ProductMap.product_id) == product.id,
+                    col(ProductMap.is_active).is_(True),
+                )
+                .order_by(desc(col(ProductMap.version)))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if active_map is not None:
+            current_json = dict(active_map.map_json or {})
+            feats = list(current_json.get("features") or [])
+            existing_ids = {str(f.get("id")) for f in feats}
+            missing = [
+                f for f in ORBIT_PRODUCT_MAP["features"] if str(f.get("id")) not in existing_ids
+            ]
+            if missing:
+                feats.extend(missing)
+                current_json["features"] = feats
+                active_map.map_json = current_json
 
     existing_team = (await session.execute(select(TeamMember))).scalars().all()
     if not existing_team:

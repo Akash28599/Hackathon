@@ -20,7 +20,7 @@ interface AnalyticsOverview {
     avg_cost_per_call_usd: number;
     rate_limit_hits: number;
     fallbacks_count: number;
-    time_to_demo_seconds: number;
+    time_to_demo_seconds: number | null;
   };
   calls: Array<{
     id: string;
@@ -92,7 +92,8 @@ export default function AnalyticsDashboardPage() {
               {m?.avg_first_word_latency_ms ?? 0} ms
             </div>
             <div className="text-xs text-zinc-400 mt-1">
-              Time-to-demo: ~{m?.time_to_demo_seconds ?? 3}s
+              Time-to-demo:{" "}
+              {m?.time_to_demo_seconds != null ? `~${m.time_to_demo_seconds}s` : "Not yet measured"}
             </div>
           </div>
 

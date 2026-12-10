@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from ..state import CallState
+
+
+def parse_plan_unit_price(plan: dict[str, Any], default: int = 95000) -> int:
+    raw = str(plan.get("public_price", ""))
+    match = re.search(r"[\d,]+", raw)
+    if not match:
+        return default
+    digits = match.group(0).replace(",", "")
+    return int(digits) if digits.isdigit() else default
 
 
 async def generate_proposal(
@@ -25,16 +35,17 @@ async def generate_proposal(
             else {"name": "Growth", "public_price": "₦95,000 / user / month", "includes": []}
         )
     )
-    unit_price = 95000 if recommended.get("name") == "Growth" else 45000
+    fallback_unit = 95000 if "growth" in str(recommended.get("name", "")).lower() else 45000
+    unit_price = parse_plan_unit_price(recommended, default=fallback_unit)
 
     feature_lookup = {str(f.get("id")): str(f.get("name")) for f in product_map.get("features", [])}
-    features_seen = [
-        feature_lookup.get(fid, fid)
-        for fid in (state.features_shown or ["dashboard_overview", "view_leads"])
-    ]
+    features_seen = [feature_lookup.get(fid, fid) for fid in state.features_shown]
 
     weekly_hours = round(team_size * 4.0, 1)
-    monthly_roi_ngn = int(weekly_hours * 4 * 5000)
+    time_savings_ngn = int(weekly_hours * 4 * 5000)
+    leads_per_month = max(40, team_size * 10)
+    leaking_recovery_ngn = int(leads_per_month * 0.20 * 0.25 * 250000)
+    monthly_roi_ngn = time_savings_ngn + leaking_recovery_ngn
     owner_name = (state.owner or {}).get("name") or "Amaka Okafor"
     owner_role = (state.owner or {}).get("role") or "sales"
 
@@ -51,11 +62,16 @@ async def generate_proposal(
         "estimated_monthly_ngn": team_size * unit_price,
         "roi_estimate": {
             "hours_saved_per_week": weekly_hours,
+            "revenue_leaking_recovered_ngn": leaking_recovery_ngn,
             "estimated_monthly_value_ngn": monthly_roi_ngn,
-            "note": "Illustrative estimate based on 4 hrs/rep/week at ₦5,000/hr. No custom discount implied.",
+            "note": (
+                "Estimate only — combines 4 hrs/rep/week at ₦5,000/hr plus conservative 25% recovery "
+                "on unfollowed monthly leads. No custom discount implied."
+            ),
         },
-        "next_step": state.next_step
-        or {"type": "meeting", "when": "Scheduled with owner", "owner": owner_name},
-        "owner": f"{owner_name} ({owner_role})",
+        "next_step": state.next_step,
+        "owner": f"{owner_name} ({owner_role})"
+        if state.owner or state.handoffs or state.next_step
+        else "Unassigned",
         "currency": "NGN",
     }

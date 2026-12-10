@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import hmac
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,6 +18,23 @@ from ..config import AgentConfig, get_agent_config
 logger = logging.getLogger(__name__)
 
 VALID_HUMAN_ROLES = {"sales", "ba", "account_manager", "product", "operations"}
+
+
+def make_team_invite_code(call_id: str, config: AgentConfig | None = None) -> str:
+    """Derive an unguessable HMAC invite code for teammate join URLs."""
+    cfg = config or get_agent_config()
+    secret = (
+        cfg.livekit_api_secret.get_secret_value().strip()
+        or cfg.demo_reset_token.get_secret_value().strip()
+        or "metamate-team-invite-dev"
+    )
+    digest = hmac.new(secret.encode("utf-8"), call_id.encode("utf-8"), hashlib.sha256).hexdigest()
+    return digest[:16]
+
+
+def verify_team_invite_code(call_id: str, code: str, config: AgentConfig | None = None) -> bool:
+    expected = make_team_invite_code(call_id, config)
+    return bool(code) and hmac.compare_digest(code.strip(), expected)
 
 
 def select_team_member(
@@ -68,6 +88,37 @@ def _calendar_service(config: AgentConfig) -> Any | None:
         return None
 
 
+def _parse_iso_dt(value: str) -> datetime:
+    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
+
+
+def _find_next_open_slot(
+    busy_windows: list[dict[str, Any]],
+    start_after: datetime,
+    duration_minutes: int = 30,
+) -> datetime | None:
+    parsed_busy: list[tuple[datetime, datetime]] = []
+    for item in busy_windows:
+        try:
+            parsed_busy.append((_parse_iso_dt(str(item["start"])), _parse_iso_dt(str(item["end"]))))
+        except Exception:
+            continue
+
+    # Advance to next quarter/half hour boundary
+    candidate = start_after.replace(second=0, microsecond=0)
+    rem = candidate.minute % 30
+    if rem:
+        candidate += timedelta(minutes=30 - rem)
+    horizon = start_after + timedelta(hours=24)
+    while candidate < horizon:
+        cand_end = candidate + timedelta(minutes=duration_minutes)
+        if not any(b_start < cand_end and b_end > candidate for b_start, b_end in parsed_busy):
+            return candidate
+        candidate += timedelta(minutes=30)
+    return None
+
+
 def check_free_busy_and_maybe_book(
     *,
     member: dict[str, Any],
@@ -75,7 +126,7 @@ def check_free_busy_and_maybe_book(
     reason: str,
     config: AgentConfig | None = None,
 ) -> dict[str, Any]:
-    """Check free/busy for now -> +15 min. If busy, book next free slot."""
+    """Check free/busy for now -> +15 min. If busy, verify & book next genuinely open 30-min slot."""
     cfg = config or get_agent_config()
     now = datetime.now(UTC)
     window_end = now + timedelta(minutes=15)
@@ -93,7 +144,6 @@ def check_free_busy_and_maybe_book(
                 "calendar_id": cal_id,
                 "booked_slot": None,
             }
-        # Mock next free slot at next rounded 30-min block in prospect timezone
         lagos = ZoneInfo(cfg.prospect_timezone)
         next_slot = (
             (now + timedelta(minutes=45))
@@ -109,19 +159,25 @@ def check_free_busy_and_maybe_book(
         }
 
     try:
+        horizon_end = now + timedelta(hours=24)
         fb = (
             svc.freebusy()
             .query(
                 body={
                     "timeMin": now.isoformat(),
-                    "timeMax": window_end.isoformat(),
+                    "timeMax": horizon_end.isoformat(),
                     "items": [{"id": cal_id}],
                 }
             )
             .execute()
         )
-        busy = fb.get("calendars", {}).get(cal_id, {}).get("busy", [])
-        if not busy:
+        busy = list(fb.get("calendars", {}).get(cal_id, {}).get("busy", []))
+        now_busy = any(
+            _parse_iso_dt(str(b["start"])) < window_end and _parse_iso_dt(str(b["end"])) > now
+            for b in busy
+            if b.get("start") and b.get("end")
+        )
+        if not now_busy:
             return {
                 "mode": "google_calendar",
                 "is_free_now": True,
@@ -129,17 +185,27 @@ def check_free_busy_and_maybe_book(
                 "booked_slot": None,
             }
 
-        slot_start = now + timedelta(minutes=30)
+        slot_start = _find_next_open_slot(busy, now + timedelta(minutes=15)) or (
+            now + timedelta(hours=1)
+        )
         slot_end = slot_start + timedelta(minutes=30)
+        desc = f"Handoff reason: {reason}"
+        if prospect_email:
+            desc += f"\nProspect contact: {prospect_email}"
         event_body: dict[str, Any] = {
             "summary": f"MetaMate Live Demo Follow-up ({member.get('name')})",
-            "description": f"Handoff reason: {reason}",
+            "description": desc,
             "start": {"dateTime": slot_start.isoformat(), "timeZone": cfg.prospect_timezone},
             "end": {"dateTime": slot_end.isoformat(), "timeZone": cfg.prospect_timezone},
         }
         if prospect_email:
             event_body["attendees"] = [{"email": prospect_email}]
-        created = svc.events().insert(calendarId=cal_id, body=event_body).execute()
+        try:
+            created = svc.events().insert(calendarId=cal_id, body=event_body).execute()
+        except Exception:
+            # Service accounts without domain-wide delegation cannot invite external attendees.
+            event_body.pop("attendees", None)
+            created = svc.events().insert(calendarId=cal_id, body=event_body).execute()
         lagos = ZoneInfo(cfg.prospect_timezone)
         return {
             "mode": "google_calendar",
@@ -150,14 +216,33 @@ def check_free_busy_and_maybe_book(
         }
     except Exception as exc:
         logger.warning(
-            "Google Calendar check failed (%s) – falling back to available", type(exc).__name__
+            "Google Calendar check failed (%s); cannot confirm instant availability",
+            type(exc).__name__,
         )
         return {
-            "mode": "mock-fallback",
-            "is_free_now": True,
+            "mode": "calendar-error",
+            "is_free_now": False,
             "calendar_id": cal_id,
             "booked_slot": None,
+            "error": type(exc).__name__,
         }
+
+
+async def check_free_busy_and_maybe_book_async(
+    *,
+    member: dict[str, Any],
+    prospect_email: str,
+    reason: str,
+    config: AgentConfig | None = None,
+) -> dict[str, Any]:
+    """Run Google Calendar check off the event loop so WebSocket frames and audio never stall."""
+    return await asyncio.to_thread(
+        check_free_busy_and_maybe_book,
+        member=member,
+        prospect_email=prospect_email,
+        reason=reason,
+        config=config,
+    )
 
 
 def build_slack_card(

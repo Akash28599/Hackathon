@@ -119,7 +119,12 @@ export default function LeadsPage() {
       </div>
 
       {showModal && (
-        <div className="fixed inset-0 bg-slate-950/50 flex items-center justify-center p-4 z-50">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add New Lead"
+          className="fixed inset-0 bg-slate-950/50 flex items-center justify-center p-4 z-50"
+        >
           <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 shadow-xl">
             <h2 className="text-lg font-semibold text-slate-900 mb-4">Add New Lead</h2>
             <form onSubmit={createLead} className="space-y-3.5">
@@ -127,6 +132,7 @@ export default function LeadsPage() {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Full Name</label>
                 <input
                   data-testid="lead-name-input"
+                  aria-label="Full Name"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -138,6 +144,7 @@ export default function LeadsPage() {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Company</label>
                 <input
                   data-testid="lead-company-input"
+                  aria-label="Company"
                   required
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
@@ -149,6 +156,7 @@ export default function LeadsPage() {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Work Email</label>
                 <input
                   data-testid="lead-email-input"
+                  aria-label="Work Email"
                   required
                   type="email"
                   value={email}
@@ -161,6 +169,7 @@ export default function LeadsPage() {
                 <label className="block text-xs font-medium text-slate-600 mb-1">Estimated Value (₦)</label>
                 <input
                   data-testid="lead-value-input"
+                  aria-label="Estimated Value"
                   required
                   type="number"
                   value={valueNgn}

@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import re
 import time
 from typing import Any
 
 from ..browser.controller import BrowserController
+from ..browser.locate import get_visible_page_text
 from ..config import AgentConfig, get_agent_config
-from ..llm import LLMResult, LLMRouter
+from ..llm import LLMResult, LLMRouter, ToolCallRequest
 from ..speech.tts_synthesize import synthesize_speech_b64
 from ..state import CallState, EventBus
 from ..tools.demo_tools import TOOL_SCHEMAS, DemoToolExecutor, openai_tool_definitions
@@ -55,96 +58,453 @@ class ConversationSession:
             team_members=team_members,
             routing_rules=routing_rules,
             config=self.config,
+            llm_router=self.llm,
         )
         self._has_introduced = False
         self._background_tasks: set[asyncio.Task[Any]] = set()
+        self._turn_seq = 0
+
+    def cancel_active_turn(self) -> None:
+        """Signal any running multi-step browser walkthrough to stop immediately."""
+        self._turn_seq += 1
 
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
-        """Pre-warm browser (if requested) and emit initial MetaMate greeting."""
-        if start_browser and self.browser is not None:
-            await self.browser.start()
-        return await self.handle_prospect_message(
-            "Hello, I just joined the live demo.",
-            record_prospect_turn=False,
+        """Return instantly with a localized greeting while warming browser + voice in parallel."""
+        product = str(self.product_map.get("product", "Orbit CRM"))
+        prospect_name = str(self.state.prospect.get("name") or "").strip()
+        name_prefix = (
+            f" {prospect_name}" if prospect_name and prospect_name != "Lagos Prospect" else ""
         )
+        greetings = {
+            "en-NG": (
+                f"Hello{name_prefix}, welcome! I'm MetaMate, an AI assistant for {product}. "
+                "May I record this demo while we explore what you'd like to achieve?"
+            ),
+            "en-IN": (
+                f"Hello{name_prefix}, welcome! I'm MetaMate, an AI assistant for {product}. "
+                "May I record this demo while we explore what you'd like to achieve?"
+            ),
+            "pcm": (
+                f"How far{name_prefix}, welcome! I be MetaMate, AI assistant for {product}. "
+                "Abeg, make I record dis demo as I dey show you how everything dey work?"
+            ),
+            "yo": (
+                f"Ẹ káàbọ̀{name_prefix}! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. "
+                "Ṣé mo lè gba àfihàn yìí sílẹ̀ bí a ṣe ń ṣàwárí ohun tí ẹ fẹ́?"
+            ),
+            "ha": (
+                f"Sannu{name_prefix}, barka da zuwa! Ni ne MetaMate, mataimakin AI na {product}. "
+                "Zan iya nadar wannan demo yayin da muke duba abin da kuke buƙata?"
+            ),
+            "ig": (
+                f"Nnọọ{name_prefix}! Abụ m MetaMate, onye inyeaka AI maka {product}. "
+                "Biko m nwere ike ịdekọ ngosi a ka anyị na-ele ihe ị chọrọ?"
+            ),
+            "hi": (
+                f"नमस्ते{name_prefix}, स्वागत है! मैं MetaMate हूँ, {product} का AI सहायक। "
+                "क्या मैं इस लाइव डेमो को रिकॉर्ड कर सकता हूँ?"
+            ),
+        }
+        greeting_text = greetings.get(self.state.language, greetings["en-NG"])
+        self._has_introduced = True
+
+        turn_entry = self.state.add_transcript_turn(
+            speaker="MetaMate",
+            role="metamate",
+            text=greeting_text,
+            lang=self.state.language,
+            latency_ms=None,
+        )
+
+        async def _warmup() -> None:
+            async def _start_browser() -> None:
+                if start_browser and self.browser is not None:
+                    await self.browser.start()
+
+            await asyncio.gather(
+                self._emit_spoken_turn(turn_entry),
+                _start_browser(),
+                return_exceptions=True,
+            )
+
+        task = asyncio.create_task(_warmup())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+        return {
+            "reply": greeting_text,
+            "speaker": "MetaMate",
+            "agent": "metamate",
+            "language": self.state.language,
+            "latency_ms": None,
+            "provider": "instant-greeting",
+            "model": "instant-welcome",
+            "tools": [],
+            "intent_score": self.state.intent_score,
+        }
 
     async def handle_prospect_message(
         self,
         text: str,
         *,
         speaker_name: str | None = None,
+        speaker_role: str = "prospect",
         record_prospect_turn: bool = True,
     ) -> dict[str, Any]:
-        """Process one prospect utterance/message with parallel tool execution + background Coach."""
+        """Process one utterance/message with quiet human-in-loop mode + parallel tool execution."""
         t0 = time.perf_counter()
+        self._turn_seq += 1
+        my_turn = self._turn_seq
         secrets_list = [self.config.demo_pass.get_secret_value()]
+
+        role_norm = "team" if speaker_role == "team" else "prospect"
+        if role_norm == "prospect" and speaker_name:
+            team_names = {
+                str(p.get("name", "")).strip().lower()
+                for p in self.state.participants
+                if p.get("role") == "team"
+            }
+            if speaker_name.strip().lower() in team_names:
+                role_norm = "team"
+
+        display_speaker = (
+            speaker_name
+            or ((self.state.owner or {}).get("name") if role_norm == "team" else None)
+            or self.state.prospect.get("name")
+            or ("Teammate" if role_norm == "team" else "Prospect")
+        )
 
         if record_prospect_turn:
             self.state.add_transcript_turn(
-                speaker=speaker_name or self.state.prospect.get("name") or "Prospect",
-                role="prospect",
+                speaker=str(display_speaker),
+                role=role_norm,
                 text=text,
                 extra_secrets=secrets_list,
             )
             await self.bus.emit(
                 "transcript.turn",
                 {
-                    "speaker": speaker_name or self.state.prospect.get("name") or "Prospect",
-                    "role": "prospect",
+                    "speaker": str(display_speaker),
+                    "role": role_norm,
                     "text": self.state.transcript[-1]["text"],
                     "lang": self.state.language,
                 },
             )
 
+        clean_strip = text.strip()
+        wake_ai = bool(
+            re.search(
+                r"^(?:@?metamate|hey\s+metamate|@?ava|hey\s+ava|back\s+to\s+metamate)\b|\b(?:metamate|ava),",
+                clean_strip,
+                re.IGNORECASE,
+            )
+        )
+
+        # Stay quiet once a human specialist has joined unless addressed as "MetaMate, ..." or "Hey Ava"
+        if (role_norm == "team" or self.state.active_agent == "human") and not wake_ai:
+            if record_prospect_turn and role_norm == "prospect":
+                task = asyncio.create_task(
+                    self.coach.analyze_turn(
+                        prospect_text=text,
+                        state=self.state,
+                        bus=self.bus,
+                        product_map=self.product_map,
+                    )
+                )
+                self._background_tasks.add(task)
+                task.add_done_callback(self._background_tasks.discard)
+            await self.bus.emit("orb.state", {"state": "idle", "agent": self.state.active_agent})
+            return {
+                "reply": "",
+                "quiet_mode": True,
+                "speaker": str(display_speaker),
+                "agent": self.state.active_agent,
+                "language": self.state.language,
+                "latency_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "tools": [],
+                "intent_score": self.state.intent_score,
+            }
+
+        if self.state.active_agent == "human" and re.search(
+            r"\b(?:back to metamate|resume demo|hand back|metamate take over)\b",
+            clean_strip,
+            re.IGNORECASE,
+        ):
+            self.state.active_agent = "metamate"
+            await self.bus.emit("agent.switched", {"agent": "metamate", "color": "violet"})
+
         await self.bus.emit("orb.state", {"state": "thinking", "agent": self.state.active_agent})
 
         is_ava = self.state.active_agent == "ava"
-        system_prompt = (
-            build_ava_system_prompt(self.product_map, coach_hint=self.state.coach_hint)
-            if is_ava
-            else build_metamate_system_prompt(self.product_map, coach_hint=self.state.coach_hint)
-        )
         history = [
             {
                 "role": "user" if turn["role"] == "prospect" else "assistant",
                 "content": turn["text"],
             }
-            for turn in self.state.recent_turns(6)
+            for turn in self.state.recent_turns(4)
         ]
         if not history:
             history = [{"role": "user", "content": text}]
 
-        result: LLMResult = await self.llm.complete_turn(
-            system_prompt=system_prompt,
-            messages=history,
-            tools=openai_tool_definitions(include_transfer_to_ava=not is_ava),
-            tool_schemas=TOOL_SCHEMAS,
-            tier="smart" if is_ava else "fast",
-            mock_context={
-                "user_text": text,
-                "agent_role": self.state.active_agent,
-                "language": self.state.language,
-                "prospect": self.state.prospect,
-                "has_introduced": self._has_introduced,
-                "product_map": self.product_map,
-            },
+        hint_for_turn = self.state.coach_hint if self._has_introduced else ""
+        if self._has_introduced and "recording" not in hint_for_turn.lower():
+            hint_for_turn = (
+                f"{hint_for_turn} (Already introduced; answer directly without re-asking recording consent.)"
+            ).strip()
+
+        system_prompt = (
+            build_ava_system_prompt(self.product_map, coach_hint=hint_for_turn)
+            if is_ava
+            else build_metamate_system_prompt(self.product_map, coach_hint=hint_for_turn)
         )
+
+        fast_nav = self._maybe_fast_nav_result(text) if self._has_introduced else None
+        if fast_nav is not None:
+            result = fast_nav
+        else:
+            llm_messages = [dict(m) for m in history]
+            if llm_messages and llm_messages[-1]["role"] == "user":
+                screen_note = f"Current screen: {self.state.current_page}"
+                if self.browser is not None and self.browser.page is not None:
+                    excerpt = await get_visible_page_text(self.browser.page, limit=420)
+                    if excerpt:
+                        screen_note = f"{screen_note} | Visible: {excerpt}"
+                llm_messages[-1]["content"] = f"[{screen_note}] {llm_messages[-1]['content']}"
+            result = await self.llm.complete_turn(
+                system_prompt=system_prompt,
+                messages=llm_messages,
+                tools=openai_tool_definitions(include_transfer_to_ava=not is_ava),
+                tool_schemas=TOOL_SCHEMAS,
+                tier="smart" if is_ava else "fast",
+                mock_context={
+                    "user_text": text,
+                    "agent_role": self.state.active_agent,
+                    "language": self.state.language,
+                    "prospect": self.state.prospect,
+                    "has_introduced": self._has_introduced,
+                    "product_map": self.product_map,
+                },
+            )
+            if not result.text and not result.tool_calls:
+                result = self.llm.mock.generate_turn(
+                    user_text=text,
+                    agent_role=self.state.active_agent,
+                    language=self.state.language,
+                    prospect=self.state.prospect,
+                    has_introduced=self._has_introduced,
+                    product_map=self.product_map,
+                )
         self._has_introduced = True
 
-        # Execute tool calls concurrently while tracking brain trace
+        # Run TTS audio synthesis and Playwright/tool execution concurrently for Karumi-speed parallel response.
+        predicted_text = result.text or self._predict_reply_from_calls(result.tool_calls)
+        target_lang = self.state.language
+        target_persona = self.state.active_agent
+        for tc in result.tool_calls:
+            if tc.name == "set_language" and tc.arguments.get("code"):
+                target_lang = str(tc.arguments["code"])
+            elif tc.name == "transfer_to_ava":
+                target_persona = "ava"
+            elif tc.name == "transfer_to_metamate":
+                target_persona = "metamate"
+
+        spoken_via_plan = False
+        plan_audio_b64: str | None = None
+        plan_audio_mime = ""
+        plan_turn_entry: dict[str, Any] = {}
+
+        async def _speak_plan_narration(narration_text: str) -> None:
+            nonlocal spoken_via_plan, plan_audio_b64, plan_audio_mime, plan_turn_entry
+            clean_narr = narration_text.strip()
+            if not clean_narr or spoken_via_plan:
+                return
+            spoken_via_plan = True
+            if self.enable_tts_audio:
+                plan_audio_b64, plan_audio_mime = await synthesize_speech_b64(
+                    clean_narr,
+                    language=target_lang,
+                    persona=target_persona,
+                    config=self.config,
+                )
+                if plan_audio_b64:
+                    self.latest_audio_b64 = plan_audio_b64
+                    self.latest_audio_mime = plan_audio_mime
+            plan_latency = round((time.perf_counter() - t0) * 1000.0, 2)
+            plan_turn_entry = self.state.add_transcript_turn(
+                speaker="Ava" if target_persona == "ava" else "MetaMate",
+                role=target_persona,
+                text=clean_narr,
+                lang=target_lang,
+                latency_ms=plan_latency,
+                extra_secrets=secrets_list,
+            )
+            await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
+            await self.bus.emit(
+                "transcript.turn",
+                {**plan_turn_entry, "audio_b64": plan_audio_b64, "audio_mime": plan_audio_mime},
+            )
+
+        # Avoid running both show_feature and freeform_action simultaneously on the same browser page.
+        has_show_feature = any(tc.name == "show_feature" for tc in result.tool_calls)
+        if has_show_feature and any(tc.name == "freeform_action" for tc in result.tool_calls):
+            result.tool_calls = [tc for tc in result.tool_calls if tc.name != "freeform_action"]
+
+        has_freeform = any(tc.name == "freeform_action" for tc in result.tool_calls)
+        has_multi_step_skill = any(
+            tc.name == "show_feature"
+            and len(
+                (
+                    find_feature(
+                        self.product_map,
+                        str((tc.arguments or {}).get("feature_id", "")),
+                    )
+                    or {}
+                ).get("steps")
+                or []
+            )
+            > 1
+            for tc in result.tool_calls
+        )
+
+        step_spoken_texts: list[str] = []
+        last_step_turn: dict[str, Any] = {}
+        last_step_audio_b64: str | None = None
+        last_step_audio_mime = ""
+
+        async def _speak_step(step_text: str) -> float:
+            nonlocal last_step_turn, last_step_audio_b64, last_step_audio_mime
+            if self._turn_seq != my_turn:
+                return 0.0
+            clean_step = step_text.strip()
+            if not clean_step:
+                return 0.0
+            s_audio: str | None = None
+            s_mime = ""
+            if self.enable_tts_audio:
+                s_audio, s_mime = await synthesize_speech_b64(
+                    clean_step,
+                    language=target_lang,
+                    persona=target_persona,
+                    config=self.config,
+                )
+                if s_audio:
+                    self.latest_audio_b64 = s_audio
+                    self.latest_audio_mime = s_mime
+                    last_step_audio_b64 = s_audio
+                    last_step_audio_mime = s_mime
+            if self._turn_seq != my_turn:
+                return 0.0
+            step_latency = (
+                round((time.perf_counter() - t0) * 1000.0, 2) if not step_spoken_texts else None
+            )
+            last_step_turn = self.state.add_transcript_turn(
+                speaker="Ava" if target_persona == "ava" else "MetaMate",
+                role=target_persona,
+                text=clean_step,
+                lang=target_lang,
+                latency_ms=step_latency,
+                extra_secrets=secrets_list,
+            )
+            step_spoken_texts.append(clean_step)
+            await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
+            await self.bus.emit(
+                "transcript.turn",
+                {
+                    **last_step_turn,
+                    "audio_b64": s_audio,
+                    "audio_mime": s_mime,
+                    "step_sync": True,
+                },
+            )
+            if not self.enable_tts_audio:
+                return 0.0
+            words = max(1, len(clean_step.split()))
+            return round(max(1.8, min(4.6, words * 0.37)), 2)
+
+        async def _run_tts() -> tuple[str | None, str]:
+            if (
+                not (self.enable_tts_audio and predicted_text)
+                or has_freeform
+                or has_multi_step_skill
+            ):
+                return None, ""
+            return await synthesize_speech_b64(
+                predicted_text,
+                language=target_lang,
+                persona=target_persona,
+                config=self.config,
+            )
+
+        async def _run_tools() -> list[dict[str, Any] | BaseException]:
+            if not result.tool_calls:
+                return []
+            self.executor.set_narration_hook(_speak_plan_narration)
+            self.executor.set_step_hooks(
+                on_step_speak=_speak_step,
+                is_cancelled=lambda: self._turn_seq != my_turn,
+            )
+            try:
+                return list(
+                    await asyncio.gather(
+                        *(self.executor.execute(tc.name, tc.arguments) for tc in result.tool_calls),
+                        return_exceptions=True,
+                    )
+                )
+            finally:
+                self.executor.set_narration_hook(None)
+                self.executor.set_step_hooks(on_step_speak=None, is_cancelled=None)
+
+        ui_tool_names = {"show_feature", "show_roi"}
+        has_ui_tools = any(tc.name in ui_tool_names for tc in result.tool_calls)
+        has_lookup = any(tc.name == "answer_from_knowledge" for tc in result.tool_calls)
+        early_voice = bool(
+            predicted_text
+            and has_ui_tools
+            and not has_freeform
+            and not has_multi_step_skill
+            and not has_lookup
+            and not self._is_deferred_text(predicted_text)
+        )
+
+        emitted_early = False
+        reply_text = result.text or ""
+        turn_entry: dict[str, Any] = {}
+        active_speaker = "Ava" if target_persona == "ava" else "MetaMate"
+
+        if early_voice:
+            # Synthesize and start voice playback FIRST, then immediately walk UI steps in sync.
+            audio_b64, audio_mime = await _run_tts()
+            if audio_b64:
+                self.latest_audio_b64 = audio_b64
+                self.latest_audio_mime = audio_mime
+            voice_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            reply_text = predicted_text
+            turn_entry = self.state.add_transcript_turn(
+                speaker=active_speaker,
+                role=target_persona,
+                text=reply_text,
+                lang=target_lang,
+                latency_ms=voice_latency_ms,
+                extra_secrets=secrets_list,
+            )
+            await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
+            await self.bus.emit(
+                "transcript.turn",
+                {**turn_entry, "audio_b64": audio_b64, "audio_mime": audio_mime},
+            )
+            emitted_early = True
+            exec_results = await _run_tools()
+        else:
+            audio_pair, exec_results = await asyncio.gather(_run_tts(), _run_tools())
+            audio_b64, audio_mime = audio_pair
+
         tool_outputs: list[dict[str, Any]] = []
         if result.tool_calls:
-            exec_results = await asyncio.gather(
-                *(self.executor.execute(tc.name, tc.arguments) for tc in result.tool_calls),
-                return_exceptions=True,
-            )
             for tc, out in zip(result.tool_calls, exec_results, strict=True):
                 payload = out if isinstance(out, dict) else {"error": str(out)}
                 tool_outputs.append({"tool": tc.name, "args": tc.arguments, "result": payload})
 
-        reply_text = result.text or self._fallback_reply_from_tools(tool_outputs)
         total_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-
         self.state.record_usage(
             provider=result.provider,
             model=result.model,
@@ -155,23 +515,95 @@ class ConversationSession:
             rate_limited=result.rate_limited,
         )
 
-        active_speaker = "Ava" if self.state.active_agent == "ava" else "MetaMate"
-        turn_entry = self.state.add_transcript_turn(
-            speaker=active_speaker,
-            role=self.state.active_agent,
-            text=reply_text,
-            lang=self.state.language,
-            latency_ms=total_latency_ms,
-            extra_secrets=secrets_list,
-        )
+        if step_spoken_texts and last_step_turn:
+            reply_text = " ".join(step_spoken_texts)
+            turn_entry = {**last_step_turn, "text": reply_text}
+            audio_b64 = last_step_audio_b64
+            audio_mime = last_step_audio_mime
+            await self.bus.emit("orb.state", {"state": "idle", "agent": self.state.active_agent})
+        elif spoken_via_plan and plan_turn_entry:
+            reply_text = str(plan_turn_entry.get("text", ""))
+            turn_entry = plan_turn_entry
+            audio_b64 = plan_audio_b64
+            audio_mime = plan_audio_mime
+        elif emitted_early:
+            providers = self.llm.config.available_llm_providers()
+            already_refused = any(
+                w in reply_text.lower()
+                for w in ("cannot", "can't", "blocked", "restricted", "not able")
+            )
+            failed_outputs = [
+                o
+                for o in tool_outputs
+                if isinstance(o.get("result"), dict)
+                and (o["result"].get("success") is False or o["result"].get("blocked"))
+            ]
+            if failed_outputs and providers and providers[0] != "mock" and not already_refused:
+                corr_text = await self._synthesize_grounded_reply(
+                    user_text=text,
+                    initial_text=reply_text,
+                    tool_outputs=failed_outputs,
+                    language=target_lang,
+                )
+                if corr_text and corr_text != reply_text:
+                    corr_turn = self.state.add_transcript_turn(
+                        speaker=active_speaker,
+                        role=target_persona,
+                        text=corr_text,
+                        lang=target_lang,
+                        latency_ms=total_latency_ms,
+                        extra_secrets=secrets_list,
+                    )
+                    await self._emit_spoken_turn(corr_turn)
+                    reply_text = corr_text
+                    turn_entry = corr_turn
+        else:
+            reply_text = result.text or self._fallback_reply_from_tools(tool_outputs)
+            if tool_outputs and self._should_synthesize_tool_reply(result.text, tool_outputs):
+                reply_text = await self._synthesize_grounded_reply(
+                    user_text=text,
+                    initial_text=result.text,
+                    tool_outputs=tool_outputs,
+                    language=target_lang,
+                )
+            if self.enable_tts_audio and reply_text != predicted_text:
+                audio_b64, audio_mime = await synthesize_speech_b64(
+                    reply_text,
+                    language=self.state.language,
+                    persona=self.state.active_agent,
+                    config=self.config,
+                )
+            if audio_b64:
+                self.latest_audio_b64 = audio_b64
+                self.latest_audio_mime = audio_mime
 
-        audio_b64, audio_mime = await self._emit_spoken_turn(turn_entry)
+            active_speaker = "Ava" if self.state.active_agent == "ava" else "MetaMate"
+            turn_entry = self.state.add_transcript_turn(
+                speaker=active_speaker,
+                role=self.state.active_agent,
+                text=reply_text,
+                lang=self.state.language,
+                latency_ms=total_latency_ms,
+                extra_secrets=secrets_list,
+            )
+
+            await self.bus.emit(
+                "orb.state", {"state": "speaking", "agent": self.state.active_agent}
+            )
+            await self.bus.emit(
+                "transcript.turn",
+                {**turn_entry, "audio_b64": audio_b64, "audio_mime": audio_mime},
+            )
+
+        trace_model = result.model
+        if has_freeform and self.config.claude_smart_model and "anthropic" in result.provider:
+            trace_model = f"{result.model} -> {self.config.claude_smart_model}"
         await self.bus.emit(
             "brain.trace",
             {
                 "intent_score": self.state.intent_score,
                 "provider": result.provider,
-                "model": result.model,
+                "model": trace_model,
                 "fallback_from": result.fallback_from,
                 "latency_ms": total_latency_ms,
                 "tools": tool_outputs,
@@ -280,9 +712,204 @@ class ConversationSession:
         )
         return audio_b64, audio_mime
 
+    def _maybe_fast_nav_result(self, text: str) -> LLMResult | None:
+        """Ultra-low-latency direct routing for short explicit UI navigation commands."""
+        if (
+            self.state.language not in {"en-NG", "en-IN", "en"}
+            or self.state.active_agent != "metamate"
+            or not text.isascii()
+        ):
+            return None
+        lower = text.lower().strip()
+        words = lower.split()
+        if not words or len(words) > 7 or "?" in lower:
+            return None
+        blocked_words = {
+            "how",
+            "why",
+            "what",
+            "price",
+            "pricing",
+            "discount",
+            "delete",
+            "remove",
+            "human",
+            "add",
+            "create",
+            "click",
+            "export",
+            "filter",
+            "search",
+            "advance",
+            "fill",
+            "press",
+            "download",
+            "roi",
+            "yoruba",
+            "pidgin",
+            "hausa",
+            "igbo",
+            "hindi",
+            "abeg",
+            "wetin",
+            "sannu",
+            "biko",
+            "kedu",
+            "namaste",
+            "bawo",
+        }
+        token_words = set(re.findall(r"[a-z]+", lower))
+        if (token_words & blocked_words) or "how far" in lower:
+            return None
+
+        target_map: tuple[tuple[tuple[str, ...], str, str], ...] = (
+            (
+                ("reports", "report", "analytics", "forecast"),
+                "revenue_reports",
+                "Sure — I'm gliding over to Revenue Reports so you can see the monthly Naira forecast and branch breakdown.",
+            ),
+            (
+                ("leads", "lead", "prospects"),
+                "view_leads",
+                "Here is the Leads workspace — your inbound Nigerian prospects are organized by stage and Naira value here.",
+            ),
+            (
+                ("deals", "deal", "pipeline", "kanban"),
+                "deals_pipeline",
+                "Opening the Deals pipeline now so you can track every opportunity from Discovery to Closed Won.",
+            ),
+            (
+                ("dashboard", "overview", "home"),
+                "dashboard_overview",
+                "Switching back to the main Revenue Dashboard so you have the executive overview in view.",
+            ),
+        )
+        for keywords, feat_id, spoken in target_map:
+            if any(k in lower for k in keywords) and find_feature(self.product_map, feat_id):
+                return LLMResult(
+                    text=spoken,
+                    tool_calls=[
+                        ToolCallRequest(
+                            id="fast-nav-1",
+                            name="show_feature",
+                            arguments={"feature_id": feat_id},
+                        )
+                    ],
+                    provider="fast-nav",
+                    model="direct-skill",
+                    latency_ms=1.0,
+                )
+        return None
+
+    def _predict_reply_from_calls(self, tool_calls: list[Any]) -> str:
+        if not tool_calls:
+            return ""
+        first = tool_calls[0]
+        if getattr(first, "name", "") == "show_feature":
+            feat_id = str((getattr(first, "arguments", {}) or {}).get("feature_id") or "")
+            feat = find_feature(self.product_map, feat_id)
+            if feat:
+                name = str(feat.get("name", "this view")).strip()
+                benefit = str(feat.get("benefit", "")).strip()
+                if benefit:
+                    return f"Here is {name} live on screen — {benefit}. What would you like me to highlight next?"
+                return f"I've opened {name} for you here. Would you like me to walk through the details?"
+        return ""
+
+    @staticmethod
+    def _is_deferred_text(text: str) -> bool:
+        lower = text.lower().strip()
+        return any(
+            p in lower
+            for p in (
+                "let me check",
+                "first, let me",
+                "i haven't",
+                "let me find out",
+                "checking now",
+                "one moment",
+                "the prospect is",
+                "i'll check",
+                "i will check",
+                "for that view",
+            )
+        )
+
+    def _should_synthesize_tool_reply(
+        self, initial_text: str, tool_outputs: list[dict[str, Any]]
+    ) -> bool:
+        """Detect when tool output needs to be spoken explicitly instead of a generic placeholder."""
+        providers = self.llm.config.available_llm_providers()
+        if not providers or providers[0] == "mock":
+            return False
+        lower = initial_text.lower().strip()
+        if not lower:
+            return True
+        deferred = self._is_deferred_text(lower)
+        ran_lookup = any(o["tool"] == "answer_from_knowledge" for o in tool_outputs)
+        ran_dynamic_ui = any(o["tool"] == "freeform_action" for o in tool_outputs)
+        failed_action = any(
+            isinstance(o.get("result"), dict) and o["result"].get("success") is False
+            for o in tool_outputs
+        )
+        return failed_action or deferred or ran_lookup or (ran_dynamic_ui and not lower)
+
+    async def _synthesize_grounded_reply(
+        self,
+        *,
+        user_text: str,
+        initial_text: str,
+        tool_outputs: list[dict[str, Any]],
+        language: str,
+    ) -> str:
+        """Turn actual tool execution & knowledge outputs into a direct 1-2 sentence reply."""
+        compact = [
+            {
+                "tool": o["tool"],
+                "success": o["result"].get("success") if isinstance(o["result"], dict) else None,
+                "blocked": o["result"].get("blocked") if isinstance(o["result"], dict) else None,
+                "answer": o["result"].get("answer") if isinstance(o["result"], dict) else None,
+                "message": o["result"].get("message") if isinstance(o["result"], dict) else None,
+                "page": o["result"].get("current_page") if isinstance(o["result"], dict) else None,
+            }
+            for o in tool_outputs
+        ]
+        synth_prompt = (
+            f"Reply directly to the user ('you') in 1-2 short spoken sentences in language '{language}'. "
+            "Never refer to the user in third person ('The prospect'). Use ONLY the verified tool "
+            "results below to report the exact facts, numbers, and outcome cleanly."
+        )
+        try:
+            synth = await self.llm.complete_turn(
+                system_prompt=synth_prompt,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Prospect asked: {user_text}\n"
+                            f"Verified tool outputs: {json.dumps(compact, ensure_ascii=False)}"
+                        ),
+                    }
+                ],
+                tools=None,
+                tier="smart",
+            )
+            if synth.text.strip():
+                return synth.text.strip()
+        except Exception:
+            pass
+        return initial_text or self._fallback_reply_from_tools(tool_outputs)
+
     def _fallback_reply_from_tools(self, tool_outputs: list[dict[str, Any]]) -> str:
         if not tool_outputs:
-            return "Let me walk you through that right away."
+            return "Tell me what you'd like to see in Orbit CRM and I'll walk you through it."
+        answers = [
+            str(o["result"]["answer"])
+            for o in tool_outputs
+            if isinstance(o.get("result"), dict) and o["result"].get("answer")
+        ]
+        if answers:
+            return " ".join(answers)
         first = tool_outputs[0]
         tool_name = str(first.get("tool", ""))
         args = first.get("args", {}) or {}
@@ -300,11 +927,13 @@ class ConversationSession:
                 if benefit:
                     return f"Here is {name} live on screen — {benefit}. What would you like me to highlight next?"
                 return f"I've opened {name} for you here. Would you like me to walk through the numbers or add a record?"
-        if res.get("answer"):
-            return str(res["answer"])
+        if tool_name == "freeform_action":
+            if res.get("message"):
+                return str(res["message"])
+            return "I've updated the screen for you. Let me know what you'd like to explore next."
         if res.get("message"):
             return str(res["message"])
-        return "Done — let me know what you'd like to explore next."
+        return "Done — what would you like me to explain or walk through next?"
 
     async def close(self) -> None:
         for task in list(self._background_tasks):

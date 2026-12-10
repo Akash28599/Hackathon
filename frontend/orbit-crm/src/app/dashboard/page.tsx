@@ -27,22 +27,22 @@ export default function DashboardPage() {
       subtitle="Live Nigerian B2B sales pipeline, rep velocity, and closed Naira revenue"
     >
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
-        <div className="rounded-xl bg-white border border-slate-200 p-5">
+        <div data-testid="kpi-pipeline" className="rounded-xl bg-white border border-slate-200 p-5">
           <div className="text-xs font-medium text-slate-500">Active Pipeline</div>
           <div className="text-2xl font-bold text-slate-900 mt-1">₦{(totalPipeline / 1_000_000).toFixed(1)}M</div>
           <div className="text-xs text-emerald-600 mt-1">{deals.length} active deals</div>
         </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-5">
+        <div data-testid="kpi-won" className="rounded-xl bg-white border border-slate-200 p-5">
           <div className="text-xs font-medium text-slate-500">Closed Won (MTD)</div>
           <div className="text-2xl font-bold text-slate-900 mt-1">₦{(wonRevenue / 1_000_000).toFixed(2)}M</div>
           <div className="text-xs text-slate-500 mt-1">WAT Fiscal Q4</div>
         </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-5">
+        <div data-testid="kpi-leads" className="rounded-xl bg-white border border-slate-200 p-5">
           <div className="text-xs font-medium text-slate-500">Inbound Leads</div>
           <div className="text-2xl font-bold text-slate-900 mt-1">{leads.length}</div>
           <div className="text-xs text-violet-600 mt-1">Lagos, Abuja, Kano & PH</div>
         </div>
-        <div className="rounded-xl bg-white border border-slate-200 p-5">
+        <div data-testid="kpi-velocity" className="rounded-xl bg-white border border-slate-200 p-5">
           <div className="text-xs font-medium text-slate-500">Avg Demo-to-Close</div>
           <div className="text-2xl font-bold text-slate-900 mt-1">11 days</div>
           <div className="text-xs text-emerald-600 mt-1">4 hrs/rep saved weekly</div>

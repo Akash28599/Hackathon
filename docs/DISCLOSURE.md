@@ -64,5 +64,6 @@ This document tracks all external libraries, third-party APIs/services, and AI-a
 | `backend/api/app/*` | FastAPI backend, 14-table SQLModel schema, WebSocket runtime bridge, and API tests |
 | `backend/agent/*` | Provider-agnostic LLM router, Playwright controller/skills/guardrails, Scout crawler, Spitch/Sarvam wrappers, Coach/Analyst/Deal Desk, and 25-scenario eval runner |
 | `frontend/web/*` | Next.js landing, modular call room, 3D orb, 3D knowledge graph, team console, setup, analytics, and proposal UI |
+| `frontend/web/public/images/metamate-specialist.jpg` | AI-generated studio presenter portrait used in the landing hero preview |
 | `frontend/orbit-crm/*` | Fictional Nigerian B2B CRM demo product with `data-testid` hooks and `/api/demo/reset` |
 | `docs/*` | Evaluation plan, live demo script, disclosure, and README |

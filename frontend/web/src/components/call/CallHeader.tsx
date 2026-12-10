@@ -7,105 +7,99 @@ import { LANGUAGES } from "@/lib/api";
 interface CallHeaderProps {
   persona: AgentPersona;
   humanJoined: string | null;
-  mode: "mock" | "livekit";
-  lkConnected: boolean;
-  remotePeersCount: number;
-  currentPage: string;
+  elapsedSeconds: number;
   audioBlocked: boolean;
   voiceOn: boolean;
   onEnableAudio: () => void;
-  lastLatencyMs: number | null;
   language: string;
   onSwitchLanguage: (code: string) => void;
   showBrain: boolean;
   onToggleBrain: () => void;
 }
 
+function formatTimer(sec: number): string {
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(rem).padStart(2, "0")}`;
+}
+
 export function CallHeader({
   persona,
   humanJoined,
-  mode,
-  lkConnected,
-  remotePeersCount,
-  currentPage,
+  elapsedSeconds,
   audioBlocked,
   voiceOn,
   onEnableAudio,
-  lastLatencyMs,
   language,
   onSwitchLanguage,
   showBrain,
   onToggleBrain,
 }: CallHeaderProps) {
   return (
-    <header className="h-14 border-b border-white/10 px-5 flex items-center justify-between bg-[#171717]/95 backdrop-blur">
-      <div className="flex items-center gap-3">
+    <header className="h-12 shrink-0 px-5 flex items-center justify-between bg-transparent">
+      <div className="flex items-center gap-2.5">
         <span
-          className={`h-2.5 w-2.5 rounded-full ${
-            persona === "ava" ? "bg-teal-400" : "bg-violet-400"
+          className={`h-2 w-2 rounded-full ${
+            persona === "ava"
+              ? "bg-teal-400"
+              : persona === "human"
+                ? "bg-emerald-400"
+                : "bg-[#9147FF]"
           } animate-pulse`}
         />
-        <span className="font-semibold text-sm text-white">
+        <span className="font-medium text-xs sm:text-sm text-white/90 tracking-tight">
           {persona === "ava"
-            ? "Ava · Account Executive"
+            ? "Ava · AI Account Executive"
             : persona === "human"
-              ? `${humanJoined || "Specialist"} · Human Team`
-              : "MetaMate · AI Demo Lead"}
-        </span>
-        <span className="text-xs px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700">
-          {mode === "livekit"
-            ? lkConnected
-              ? `LiveKit Connected (${remotePeersCount + 1})`
-              : "LiveKit Connecting..."
-            : "Interactive Live Bridge"}
-        </span>
-        <span className="hidden md:inline-block text-xs text-zinc-400">
-          Screen: <code className="text-zinc-200">{currentPage}</code>
+              ? `${humanJoined || "Specialist"} · Human Teammate`
+              : "MetaMate · AI Video Agent"}
         </span>
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2">
         {audioBlocked && voiceOn && (
           <button
             type="button"
             onClick={onEnableAudio}
-            className="px-3 py-1.5 rounded-lg bg-[#FFF21A] hover:bg-[#f2e400] text-[#171717] text-xs font-bold flex items-center gap-1.5 animate-pulse"
+            className="px-3 py-1 rounded-full bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-[#9147FF]/30 animate-pulse"
           >
             <Volume2 className="h-3.5 w-3.5" />
-            Enable Agent Voice
+            Enable Audio
           </button>
         )}
-        {lastLatencyMs !== null && (
-          <span className="text-xs px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
-            {Math.round(lastLatencyMs)} ms
-          </span>
-        )}
-        <div className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1">
-          <Globe className="h-3.5 w-3.5 text-violet-400" />
+
+        <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] font-mono text-white/75">
+          <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
+          <span>REC {formatTimer(elapsedSeconds)}</span>
+        </div>
+
+        <div className="flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-full px-2.5 py-1">
+          <Globe className="h-3 w-3 text-[#C69AFF]" />
           <select
             value={language}
             onChange={(e) => onSwitchLanguage(e.target.value)}
             aria-label="Select demo language"
-            className="bg-transparent text-xs text-zinc-200 focus:outline-none"
+            className="bg-transparent text-[11px] text-white/90 focus:outline-none"
           >
             {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code} className="bg-zinc-900">
+              <option key={l.code} value={l.code} className="bg-[#11111B]">
                 {l.label}
               </option>
             ))}
           </select>
         </div>
+
         <button
           type="button"
           onClick={onToggleBrain}
-          className={`px-3 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition ${
+          title="Toggle AI Brain Telemetry"
+          className={`p-1.5 rounded-full border transition ${
             showBrain
-              ? "bg-violet-600/20 border-violet-500 text-violet-200"
-              : "bg-zinc-900 border-zinc-800 text-zinc-400"
+              ? "bg-[#9147FF]/25 border-[#9147FF]/60 text-[#E9C8FF]"
+              : "bg-white/[0.04] border-white/[0.08] text-white/55 hover:text-white"
           }`}
         >
           <Brain className="h-3.5 w-3.5" />
-          Brain View
         </button>
       </div>
     </header>

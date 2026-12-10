@@ -85,7 +85,8 @@ class MockLLM:
             ("ha", ("hausa", "sannu", "yaya", "barka", "ina kwana")),
             ("ig", ("igbo", "kedu", "ndewo", "biko", "daalu")),
             ("hi", ("hindi", "namaste", "नमस्ते", "kaise", "kya", "हिन्दी")),
-            ("en-NG", ("back to english", "in english", "speak english")),
+            ("en-IN", ("indian english",)),
+            ("en-NG", ("back to english", "in english", "speak english", "nigerian english")),
         ]
         for code, markers in lang_triggers:
             if _contains_any(lower, markers) and code != language:
@@ -332,6 +333,27 @@ class MockLLM:
             )
             return self._finish(reply, tool_calls, t0)
 
+        if _contains_any(
+            lower, ("new deal", "create deal", "create a deal", "create a new deal", "add deal")
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-create-deal",
+                    name="show_feature",
+                    arguments={"feature_id": "create_deal"},
+                )
+            )
+            reply = self._localized_demo_line(
+                language,
+                en="Watch the screen — I'm opening the Deals board and clicking + New Deal to create an opportunity in Discovery.",
+                pcm="Look screen — I dey open Deals board click New Deal make we add fresh deal sharp-sharp.",
+                yo="Ẹ wo ojú ìbòjú — mo ń ṣí Deals láti tẹ New Deal kí n fi ìṣòwò tuntun kún un báyìí.",
+                ha="Ku kalli allo — ina buɗe Deals domin danna New Deal mu ƙara sabon ciniki yanzu.",
+                ig="Lee ihuenyo — ana m emepe Deals pịa New Deal iji tinye azụmahịa ọhụrụ ugbu a.",
+                hi="स्क्रीन देखिए — मैं Deals बोर्ड खोलकर + New Deal पर क्लिक करके एक नया डील बना रहा हूँ।",
+            )
+            return self._finish(reply, tool_calls, t0)
+
         if _contains_any(lower, ("advance deal", "move deal", "pipeline stage")):
             tool_calls.append(
                 ToolCallRequest(
@@ -505,6 +527,7 @@ class MockLLM:
     ) -> str:
         return {
             "en-NG": en,
+            "en-IN": en,
             "en": en,
             "pcm": pcm,
             "yo": yo,
@@ -532,6 +555,10 @@ class LLMRouter:
     def __init__(self, config: AgentConfig | None = None) -> None:
         self.config = config or get_agent_config()
         self.mock = MockLLM()
+        self._anthropic_client: Any | None = None
+        self._anthropic_loop_id: int | None = None
+        self._openai_clients: dict[tuple[str, int], AsyncOpenAI] = {}
+        self._thinking_unsupported_models: set[str] = set()
 
     def _model_for(self, provider: str, tier: Tier) -> str:
         if provider == "groq":
@@ -547,25 +574,37 @@ class LLMRouter:
         return "mock-llm"
 
     def _openai_client(self, provider: str) -> AsyncOpenAI:
+        import asyncio
+
+        loop_id = id(asyncio.get_running_loop())
+        cache_key = (provider, loop_id)
+        cached = self._openai_clients.get(cache_key)
+        if cached is not None:
+            return cached
+
         if provider == "groq":
-            return AsyncOpenAI(
+            client = AsyncOpenAI(
                 api_key=self.config.groq_api_key.get_secret_value(),
                 base_url="https://api.groq.com/openai/v1",
                 timeout=15.0,
             )
-        if provider == "gemini":
-            return AsyncOpenAI(
+        elif provider == "gemini":
+            client = AsyncOpenAI(
                 api_key=self.config.gemini_api_key.get_secret_value(),
                 base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
                 timeout=20.0,
             )
-        if provider == "openrouter":
-            return AsyncOpenAI(
+        elif provider == "openrouter":
+            client = AsyncOpenAI(
                 api_key=self.config.openrouter_api_key.get_secret_value(),
                 base_url="https://openrouter.ai/api/v1",
                 timeout=20.0,
             )
-        raise ValueError(f"Unsupported OpenAI-compatible provider: {provider}")
+        else:
+            raise ValueError(f"Unsupported OpenAI-compatible provider: {provider}")
+
+        self._openai_clients[cache_key] = client
+        return client
 
     async def complete_turn(
         self,
@@ -576,6 +615,7 @@ class LLMRouter:
         tool_schemas: dict[str, type[BaseModel]] | None = None,
         tier: Tier = "fast",
         mock_context: dict[str, Any] | None = None,
+        max_tokens: int | None = None,
     ) -> LLMResult:
         """Run one turn with automatic provider fallback, Pydantic validation, and retry."""
         providers = self.config.available_llm_providers()
@@ -606,6 +646,9 @@ class LLMRouter:
                     messages=messages,
                     tools=tools,
                     tool_schemas=tool_schemas,
+                    max_tokens=max_tokens
+                    if max_tokens is not None
+                    else (1200 if tier == "smart" else 512),
                 )
                 res.fallback_from = first_failed_from
                 res.rate_limited = saw_rate_limit
@@ -635,6 +678,7 @@ class LLMRouter:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
         tool_schemas: dict[str, type[BaseModel]] | None,
+        max_tokens: int = 512,
     ) -> LLMResult:
         t0 = time.perf_counter()
         if provider == "anthropic":
@@ -643,7 +687,9 @@ class LLMRouter:
                 system_prompt=system_prompt,
                 messages=messages,
                 tools=tools,
+                tool_schemas=tool_schemas,
                 t0=t0,
+                max_tokens=max_tokens,
             )
 
         client = self._openai_client(provider)
@@ -655,7 +701,7 @@ class LLMRouter:
             "model": model,
             "messages": chat_messages,
             "temperature": 0.3,
-            "max_tokens": 350,
+            "max_tokens": max(350, max_tokens),
         }
         if tools:
             kwargs["tools"] = tools
@@ -713,6 +759,27 @@ class LLMRouter:
             latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
         )
 
+    @staticmethod
+    def _normalize_anthropic_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Ensure non-empty alternating user/assistant messages starting with user."""
+        normalized: list[dict[str, Any]] = []
+        for raw in messages:
+            role = "assistant" if raw.get("role") == "assistant" else "user"
+            content = str(raw.get("content") or "").strip()
+            if not content:
+                continue
+            if not normalized and role == "assistant":
+                continue
+            if normalized and normalized[-1]["role"] == role:
+                normalized[-1]["content"] = f"{normalized[-1]['content']}\n{content}"
+            else:
+                normalized.append({"role": role, "content": content})
+        if not normalized and messages:
+            last = str(messages[-1].get("content") or "").strip()
+            if last:
+                normalized.append({"role": "user", "content": last})
+        return normalized
+
     async def _call_anthropic(
         self,
         *,
@@ -720,26 +787,36 @@ class LLMRouter:
         system_prompt: str,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None,
+        tool_schemas: dict[str, type[BaseModel]] | None,
         t0: float,
+        max_tokens: int = 512,
     ) -> LLMResult:
+        import asyncio
+
         import anthropic
 
         azure_key = self.config.azure_ai_api_key.get_secret_value().strip()
         azure_url = self.config.azure_ai_base_url.strip()
         direct_key = self.config.anthropic_api_key.get_secret_value().strip()
+        loop_id = id(asyncio.get_running_loop())
 
-        if azure_key and azure_url:
-            foundry_cls = getattr(anthropic, "AsyncAnthropicFoundry", None)
-            if foundry_cls is not None:
-                client: Any = foundry_cls(api_key=azure_key, base_url=azure_url)
+        if self._anthropic_client is None or self._anthropic_loop_id != loop_id:
+            if azure_key and azure_url:
+                foundry_cls = getattr(anthropic, "AsyncAnthropicFoundry", None)
+                if foundry_cls is not None:
+                    self._anthropic_client = foundry_cls(api_key=azure_key, base_url=azure_url)
+                else:
+                    self._anthropic_client = anthropic.AsyncAnthropic(
+                        api_key=azure_key,
+                        base_url=azure_url,
+                        default_headers={"api-key": azure_key},
+                    )
             else:
-                client = anthropic.AsyncAnthropic(
-                    api_key=azure_key,
-                    base_url=azure_url,
-                    default_headers={"api-key": azure_key},
-                )
-        else:
-            client = anthropic.AsyncAnthropic(api_key=direct_key)
+                self._anthropic_client = anthropic.AsyncAnthropic(api_key=direct_key)
+            self._anthropic_loop_id = loop_id
+
+        client = self._anthropic_client
+        norm_messages = self._normalize_anthropic_messages(messages)
 
         anthropic_tools = []
         if tools:
@@ -755,7 +832,7 @@ class LLMRouter:
 
         create_kwargs: dict[str, Any] = {
             "model": model,
-            "max_tokens": 350,
+            "max_tokens": max_tokens,
             "system": [
                 {
                     "type": "text",
@@ -763,33 +840,66 @@ class LLMRouter:
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            "messages": messages,
+            "messages": norm_messages,
         }
+        if model not in self._thinking_unsupported_models and "haiku" in model.lower():
+            create_kwargs["thinking"] = {"type": "disabled"}
         if anthropic_tools:
             create_kwargs["tools"] = anthropic_tools
 
         try:
             resp = await client.messages.create(**create_kwargs)
-        finally:
-            await client.close()
+        except Exception as exc:
+            if "thinking" in str(exc).lower():
+                self._thinking_unsupported_models.add(model)
+                create_kwargs.pop("thinking", None)
+                resp = await client.messages.create(**create_kwargs)
+            else:
+                raise
 
-        text_parts: list[str] = []
-        tool_calls: list[ToolCallRequest] = []
-        for block in resp.content:
-            if block.type == "text":
-                text_parts.append(block.text)
-            elif block.type == "tool_use":
-                tool_calls.append(
-                    ToolCallRequest(
-                        id=block.id,
-                        name=block.name,
-                        arguments=dict(block.input) if isinstance(block.input, dict) else {},
+        def _extract_blocks(
+            response: Any,
+        ) -> tuple[str, list[ToolCallRequest], int, int]:
+            t_parts: list[str] = []
+            t_calls: list[ToolCallRequest] = []
+            last_user = str(norm_messages[-1]["content"]) if norm_messages else ""
+            for block in response.content:
+                if block.type == "text":
+                    t_parts.append(block.text)
+                elif block.type == "tool_use":
+                    raw_args = dict(block.input) if isinstance(block.input, dict) else {}
+                    if (
+                        block.name == "freeform_action"
+                        and not str(raw_args.get("goal") or "").strip()
+                    ):
+                        raw_args["goal"] = last_user
+                    if tool_schemas and block.name in tool_schemas:
+                        try:
+                            raw_args = (
+                                tool_schemas[block.name].model_validate(raw_args).model_dump()
+                            )
+                        except ValidationError:
+                            logger.debug("Skipping invalid Anthropic tool args for %s", block.name)
+                            continue
+                    t_calls.append(
+                        ToolCallRequest(id=block.id, name=block.name, arguments=raw_args)
                     )
-                )
-        p_tok = int(resp.usage.input_tokens or 0)
-        c_tok = int(resp.usage.output_tokens or 0)
+            in_tok = int(getattr(response.usage, "input_tokens", 0) or 0)
+            out_tok = int(getattr(response.usage, "output_tokens", 0) or 0)
+            return " ".join(t_parts).strip(), t_calls, in_tok, out_tok
+
+        final_text, tool_calls, p_tok, c_tok = _extract_blocks(resp)
+        if not final_text and not tool_calls:
+            # Guard against rare empty/thinking-only upstream reply by retrying once without tools.
+            retry_kwargs = {key: val for key, val in create_kwargs.items() if key != "tools"}
+            retry_kwargs["max_tokens"] = max_tokens
+            retry_resp = await client.messages.create(**retry_kwargs)
+            final_text, tool_calls, r_in, r_out = _extract_blocks(retry_resp)
+            p_tok += r_in
+            c_tok += r_out
+
         return LLMResult(
-            text=" ".join(text_parts).strip(),
+            text=final_text,
             tool_calls=tool_calls,
             provider="azure-anthropic" if (azure_key and azure_url) else "anthropic",
             model=model,

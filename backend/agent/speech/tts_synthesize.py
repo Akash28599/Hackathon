@@ -2,15 +2,45 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import logging
-from typing import Literal
+import re
 
 import httpx
 
 from ..config import AgentConfig, get_agent_config
+from .spitch_plugin import get_async_spitch_client, spitch_voice_for
 
 logger = logging.getLogger(__name__)
+
+_HTTP_CLIENTS: dict[int, httpx.AsyncClient] = {}
+
+
+def _format_for_tts(text: str, language: str) -> str:
+    clean = text.strip()
+    if language not in {"yo", "ha", "ig", "hi"}:
+        clean = re.sub(r"₦\s*([\d,.]+)", r"\1 Naira", clean)
+        clean = clean.replace("₦", "Naira ")
+    return clean
+
+
+def _get_http_client() -> httpx.AsyncClient:
+    """Reuse a persistent IPv4-first keep-alive client with short expiry before upstream 5s idle close."""
+    loop_id = id(asyncio.get_running_loop())
+    client = _HTTP_CLIENTS.get(loop_id)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(
+            timeout=10.0,
+            transport=httpx.AsyncHTTPTransport(local_address="0.0.0.0"),
+            limits=httpx.Limits(
+                max_connections=20,
+                max_keepalive_connections=10,
+                keepalive_expiry=3.0,
+            ),
+        )
+        _HTTP_CLIENTS[loop_id] = client
+    return client
 
 
 async def synthesize_speech_b64(
@@ -26,22 +56,21 @@ async def synthesize_speech_b64(
     if not clean_text or cfg.mock_mode == "on":
         return None, ""
 
-    # 1. Yoruba / Hausa / Igbo via Spitch
+    # 1. Yoruba / Hausa / Igbo via non-blocking AsyncSpitch with per-language native voices
     if language in {"yo", "ha", "ig"}:
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()
         if spitch_key:
             try:
-                from spitch import Spitch
-
-                voice: Literal["sade", "funmi"] = "sade" if persona == "metamate" else "funmi"
-                spitch_client = Spitch(api_key=spitch_key)
-                resp = spitch_client.speech.generate(
+                voice = spitch_voice_for(language, persona)
+                spitch_client = get_async_spitch_client(spitch_key)
+                resp = await spitch_client.speech.generate(
                     text=clean_text,
                     language=language,
                     voice=voice,
                     format="mp3",
                 )
-                return base64.b64encode(resp.read()).decode("ascii"), "audio/mpeg"
+                audio_bytes = await resp.read()
+                return base64.b64encode(audio_bytes).decode("ascii"), "audio/mpeg"
             except Exception as exc:
                 logger.warning("Spitch TTS failed (%s)", type(exc).__name__)
 
@@ -50,46 +79,54 @@ async def synthesize_speech_b64(
         sarvam_key = cfg.sarvam_api_key.get_secret_value().strip()
         if sarvam_key:
             try:
-                async with httpx.AsyncClient(timeout=10.0) as sarvam_client:
-                    r = await sarvam_client.post(
-                        "https://api.sarvam.ai/text-to-speech",
-                        headers={
-                            "api-subscription-key": sarvam_key,
-                            "Content-Type": "application/json",
-                        },
-                        json={
-                            "inputs": [clean_text],
-                            "target_language_code": "hi-IN",
-                            "speaker": "anant" if persona == "metamate" else "meera",
-                            "speech_sample_rate": 24000,
-                            "model": "bulbul:v1",
-                        },
-                    )
-                    r.raise_for_status()
-                    audios = r.json().get("audios", [])
-                    if audios:
-                        return str(audios[0]), "audio/wav"
+                sarvam_client = _get_http_client()
+                r = await sarvam_client.post(
+                    "https://api.sarvam.ai/text-to-speech",
+                    headers={
+                        "api-subscription-key": sarvam_key,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "inputs": [clean_text],
+                        "target_language_code": "hi-IN",
+                        "speaker": "anant" if persona == "metamate" else "meera",
+                        "speech_sample_rate": 24000,
+                        "model": "bulbul:v1",
+                    },
+                )
+                r.raise_for_status()
+                audios = r.json().get("audios", [])
+                if audios:
+                    return str(audios[0]), "audio/wav"
             except Exception as exc:
                 logger.warning("Sarvam TTS failed (%s)", type(exc).__name__)
 
-    # 3. Deepgram Aura-2 TTS (English / Pidgin / general fallback)
+    # 3. Deepgram Aura-2 TTS (English / Pidgin / general fallback; retry once on stale keep-alive socket)
     dg_key = cfg.deepgram_api_key.get_secret_value().strip()
     if dg_key:
         model = "aura-2-andromeda-en" if persona == "metamate" else "aura-2-luna-en"
-        try:
-            async with httpx.AsyncClient(timeout=10.0) as dg_client:
+        spoken_text = _format_for_tts(clean_text, language)
+        for attempt in range(2):
+            try:
+                dg_client = _get_http_client()
                 r = await dg_client.post(
                     f"https://api.deepgram.com/v1/speak?model={model}",
                     headers={
                         "Authorization": f"Token {dg_key}",
                         "Content-Type": "application/json",
                     },
-                    json={"text": clean_text},
+                    json={"text": spoken_text},
                 )
                 r.raise_for_status()
                 content_type = r.headers.get("content-type", "audio/mpeg").split(";")[0].strip()
                 return base64.b64encode(r.content).decode("ascii"), content_type
-        except Exception as exc:
-            logger.warning("Deepgram TTS failed (%s)", type(exc).__name__)
+            except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadTimeout) as exc:
+                if attempt == 0:
+                    _HTTP_CLIENTS.pop(id(asyncio.get_running_loop()), None)
+                    continue
+                logger.warning("Deepgram TTS failed (%s)", type(exc).__name__)
+            except Exception as exc:
+                logger.warning("Deepgram TTS failed (%s)", type(exc).__name__)
+                break
 
     return None, ""

@@ -1,7 +1,8 @@
-"""Custom LiveKit STT/TTS plugin wrapper for Spitch (Yoruba, Hausa, Igbo)."""
+"""Custom async LiveKit STT/TTS plugin wrapper and helpers for Spitch (Yoruba, Hausa, Igbo)."""
 
 from __future__ import annotations
 
+import asyncio
 import io
 import logging
 import os
@@ -52,9 +53,38 @@ SpitchVoice = Literal[
     "boma",
 ]
 
+# Verified native per-language voices in spitch.types.speech_generate_params.SpeechGenerateParams
+SPITCH_VOICES: dict[str, tuple[SpitchVoice, SpitchVoice]] = {
+    "yo": ("sade", "funmi"),
+    "ha": ("amina", "zainab"),
+    "ig": ("ngozi", "amara"),
+}
+
+_ASYNC_SPITCH_CLIENTS: dict[tuple[int, str], Any] = {}
+
+
+def spitch_voice_for(language: str, persona: str = "metamate") -> SpitchVoice:
+    """Return the native Spitch voice for Yoruba (yo), Hausa (ha), or Igbo (ig)."""
+    pair = SPITCH_VOICES.get(language, ("sade", "funmi"))
+    return pair[0] if persona == "metamate" else pair[1]
+
+
+def get_async_spitch_client(api_key: str) -> Any:
+    """Reuse an AsyncSpitch client per event loop so synthesis and STT never block screencasts."""
+    from spitch import AsyncSpitch
+
+    resolved_key = api_key or os.environ.get("SPITCH_API_KEY", "")
+    loop_id = id(asyncio.get_running_loop())
+    cache_key = (loop_id, resolved_key)
+    client = _ASYNC_SPITCH_CLIENTS.get(cache_key)
+    if client is None:
+        client = AsyncSpitch(api_key=resolved_key, timeout=15.0)
+        _ASYNC_SPITCH_CLIENTS[cache_key] = client
+    return client
+
 
 class SpitchSTT(stt.STT[Any]):
-    """LiveKit STT plugin wrapping the Spitch Python SDK for yo/ha/ig."""
+    """Async LiveKit STT plugin wrapping AsyncSpitch for yo/ha/ig."""
 
     def __init__(self, *, api_key: str, language: str = "yo") -> None:
         super().__init__(capabilities=stt.STTCapabilities(streaming=False, interim_results=False))
@@ -68,16 +98,15 @@ class SpitchSTT(stt.STT[Any]):
         language: NotGivenOr[str] = NOT_GIVEN,
         conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS,
     ) -> stt.SpeechEvent:
-        from spitch import Spitch
-
         target_lang = language if isinstance(language, str) else self._language
         wav_bytes = (
             buffer.to_wav_bytes() if hasattr(buffer, "to_wav_bytes") else _pcm_to_wav(buffer)
         )
-        client = Spitch(api_key=self._api_key or os.environ.get("SPITCH_API_KEY", ""))
-        file_obj = io.BytesIO(wav_bytes)
-        file_obj.name = "audio.wav"
-        res = client.speech.transcribe(content=file_obj, language=target_lang)
+        client = get_async_spitch_client(self._api_key)
+        res = await client.speech.transcribe(
+            content=("audio.wav", wav_bytes, "audio/wav"),
+            language=target_lang,
+        )
         text = str(getattr(res, "text", "") or "").strip()
         return stt.SpeechEvent(
             type=stt.SpeechEventType.FINAL_TRANSCRIPT,
@@ -97,35 +126,33 @@ class _SpitchChunkedStream(tts.ChunkedStream):
         self._spitch_tts = tts_instance
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
-        from spitch import Spitch
-
         output_emitter.initialize(
             request_id=f"spitch-{self._spitch_tts.language}",
             sample_rate=self._spitch_tts.sample_rate,
             num_channels=1,
             mime_type="audio/wav",
         )
-        client = Spitch(api_key=self._spitch_tts.api_key or os.environ.get("SPITCH_API_KEY", ""))
-        resp = client.speech.generate(
+        client = get_async_spitch_client(self._spitch_tts.api_key)
+        resp = await client.speech.generate(
             text=self._input_text,
             language=self._spitch_tts.language,
             voice=cast(SpitchVoice, self._spitch_tts.voice),
             format="wav",
         )
-        audio_bytes = resp.read()
+        audio_bytes = await resp.read()
         output_emitter.push(audio_bytes)
         output_emitter.flush()
 
 
 class SpitchTTS(tts.TTS[Any]):
-    """LiveKit TTS plugin wrapping Spitch speech synthesis for Yoruba, Hausa, Igbo."""
+    """Async LiveKit TTS plugin wrapping Spitch speech synthesis for Yoruba, Hausa, Igbo."""
 
     def __init__(
         self,
         *,
         api_key: str,
         language: str = "yo",
-        voice: str = "sade",
+        voice: str | None = None,
         sample_rate: int = 24000,
     ) -> None:
         super().__init__(
@@ -135,7 +162,7 @@ class SpitchTTS(tts.TTS[Any]):
         )
         self.api_key = api_key
         self.language = language
-        self.voice = voice
+        self.voice = voice or spitch_voice_for(language)
 
     def synthesize(
         self,

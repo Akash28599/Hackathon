@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { OrbState } from "@/components/orb/MetaMateOrb";
+import { API_URL, wsUrl } from "@/lib/api";
 
 interface SpeechRecResultItem {
   transcript: string;
@@ -28,11 +29,59 @@ interface BrowserSpeechRecognition {
 }
 
 function speechLangForCode(code: string): string {
+  if (code === "en-IN") return "en-IN";
   if (code === "hi") return "hi-IN";
   if (code === "yo") return "yo-NG";
   if (code === "ha") return "ha-NG";
   if (code === "ig") return "ig-NG";
   return "en-NG";
+}
+
+function pickSupportedAudioMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined" || !MediaRecorder.isTypeSupported) return undefined;
+  for (const candidate of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus"]) {
+    if (MediaRecorder.isTypeSupported(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+const NOISE_FILLERS = new Set(["uh", "um", "er", "ah", "hm", "hmm", "just", "mm", "oh"]);
+
+function downsampleFloatToInt16(input: Float32Array, inRate: number, outRate: number = 16000): Int16Array {
+  if (inRate === outRate) {
+    const out = new Int16Array(input.length);
+    for (let i = 0; i < input.length; i++) {
+      const s = Math.max(-1, Math.min(1, input[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+    return out;
+  }
+  const ratio = inRate / outRate;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const frac = pos - idx;
+    const s0 = input[idx] ?? 0;
+    const s1 = input[Math.min(input.length - 1, idx + 1)] ?? s0;
+    const sample = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return out;
+}
+
+function isLikelyAgentEcho(candidate: string, agentText: string): boolean {
+  const cleanCand = candidate.toLowerCase().trim();
+  const cleanAgent = agentText.toLowerCase();
+  if (!cleanCand || !cleanAgent) return false;
+  if (cleanCand.length >= 8 && cleanAgent.includes(cleanCand)) return true;
+  const candWords = cleanCand.split(/\s+/).filter((w) => w.length >= 3);
+  if (candWords.length >= 2) {
+    const hits = candWords.filter((w) => cleanAgent.includes(w)).length;
+    if (hits / candWords.length >= 0.75) return true;
+  }
+  return false;
 }
 
 interface UseContinuousMicOptions {
@@ -57,9 +106,16 @@ export function useContinuousMic({
   setOrbState,
 }: UseContinuousMicOptions) {
   const [micOn, setMicOn] = useState(false);
+  const [userSpeaking, setUserSpeaking] = useState(false);
   const [interimSpeech, setInterimSpeech] = useState("");
 
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const sttWsRef = useRef<WebSocket | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const pcmCleanupRef = useRef<(() => void) | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const utterancePartsRef = useRef<string[]>([]);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const languageRef = useRef(language);
 
@@ -94,7 +150,69 @@ export function useContinuousMic({
     setOrbState,
   ]);
 
-  const startRecognition = useCallback((langOverride?: string) => {
+  const flushUtteranceBuffer = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    const joined = utterancePartsRef.current.join(" ").trim();
+    utterancePartsRef.current = [];
+    setInterimSpeech("");
+    if (joined && !NOISE_FILLERS.has(joined.toLowerCase())) {
+      callbacksRef.current.onFinalUtterance(joined);
+    }
+  }, []);
+
+  const cleanupResources = useCallback(() => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (restartTimerRef.current) {
+      clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = null;
+    }
+    utterancePartsRef.current = [];
+    setUserSpeaking(false);
+    if (pcmCleanupRef.current) {
+      try {
+        pcmCleanupRef.current();
+      } catch {
+        // ignore audio context cleanup
+      }
+      pcmCleanupRef.current = null;
+    }
+    if (recorderRef.current) {
+      try {
+        if (recorderRef.current.state !== "inactive") recorderRef.current.stop();
+      } catch {
+        // ignore recorder cleanup
+      }
+      recorderRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (sttWsRef.current) {
+      try {
+        sttWsRef.current.close();
+      } catch {
+        // ignore ws cleanup
+      }
+      sttWsRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore prior recognition cleanup
+      }
+      recognitionRef.current = null;
+    }
+  }, []);
+
+  const startWebSpeechFallback = useCallback((langOverride?: string) => {
     const SpeechRec =
       (window as unknown as Record<string, unknown>).SpeechRecognition ||
       (window as unknown as Record<string, unknown>).webkitSpeechRecognition;
@@ -128,25 +246,26 @@ export function useContinuousMic({
 
       const cb = callbacksRef.current;
       const candidate = (finalChunk || interimChunk).trim();
+      const lowerCand = candidate.toLowerCase();
       const agentLower = cb.getLatestAgentText().toLowerCase();
       if (
         cb.isAgentAudioPlaying() &&
-        candidate.length >= 12 &&
-        agentLower.includes(candidate.toLowerCase())
+        candidate.length >= 10 &&
+        agentLower.includes(lowerCand)
       ) {
-        // Ignore acoustic feedback of MetaMate's own voice from laptop speakers
         return;
       }
 
-      if (candidate.length >= 2) {
+      if (candidate.length >= 3) {
         cb.onBargeIn();
         cb.setOrbState("listening");
       }
 
       setInterimSpeech(interimChunk.trim());
-      if (finalChunk.trim()) {
+      const cleanFinal = finalChunk.trim();
+      if (cleanFinal && !NOISE_FILLERS.has(cleanFinal.toLowerCase())) {
         setInterimSpeech("");
-        cb.onFinalUtterance(finalChunk.trim());
+        cb.onFinalUtterance(cleanFinal);
       }
     };
 
@@ -166,9 +285,9 @@ export function useContinuousMic({
       if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
       restartTimerRef.current = setTimeout(() => {
         if (micActiveRef.current) {
-          startRecognition();
+          startWebSpeechFallback();
         }
-      }, 120);
+      }, 140);
     };
 
     try {
@@ -176,19 +295,310 @@ export function useContinuousMic({
     } catch {
       // Handle rapid restart race cleanly
     }
-  }, []);
+  }, [micActiveRef]);
+
+  const startSpitchChunkedMic = useCallback(
+    async (targetLang: string) => {
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch {
+        micActiveRef.current = false;
+        setMicOn(false);
+        setInterimSpeech("");
+        callbacksRef.current.setOrbState("idle");
+        callbacksRef.current.onPermissionBlocked();
+        return;
+      }
+
+      if (!micActiveRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+
+      const mimeType = pickSupportedAudioMime();
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const bins = new Uint8Array(analyser.fftSize);
+
+      let chunks: Blob[] = [];
+      let speechDetected = false;
+      let lastVoiceAt = Date.now();
+      let startedAt = Date.now();
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (evt) => {
+        if (evt.data.size > 0) chunks.push(evt.data);
+      };
+
+      recorder.onstop = () => {
+        const blobParts = chunks;
+        chunks = [];
+        const hadSpeech = speechDetected;
+        speechDetected = false;
+        if (hadSpeech && blobParts.length > 0 && micActiveRef.current) {
+          const blob = new Blob(blobParts, { type: mimeType || "audio/webm" });
+          setInterimSpeech("Transcribing...");
+          void fetch(`${API_URL}/api/stt/transcribe?lang=${encodeURIComponent(targetLang)}`, {
+            method: "POST",
+            headers: { "Content-Type": mimeType || "audio/webm" },
+            body: blob,
+          })
+            .then((r) => (r.ok ? (r.json() as Promise<{ text?: string }>) : null))
+            .then((res) => {
+              setInterimSpeech("");
+              const text = (res?.text || "").trim();
+              if (text && !NOISE_FILLERS.has(text.toLowerCase())) {
+                callbacksRef.current.onFinalUtterance(text);
+              }
+            })
+            .catch(() => setInterimSpeech(""));
+        }
+        if (micActiveRef.current && recorder.state === "inactive") {
+          startedAt = Date.now();
+          try {
+            recorder.start();
+          } catch {
+            // ignore stop race
+          }
+        } else {
+          void ctx.close().catch(() => {});
+        }
+      };
+
+      recorder.start();
+
+      const poll = () => {
+        if (!micActiveRef.current) {
+          void ctx.close().catch(() => {});
+          return;
+        }
+        analyser.getByteTimeDomainData(bins);
+        let peak = 0;
+        for (let i = 0; i < bins.length; i++) {
+          const dev = Math.abs(bins[i] - 128);
+          if (dev > peak) peak = dev;
+        }
+        const now = Date.now();
+        if (peak >= 10) {
+          if (!speechDetected) {
+            speechDetected = true;
+            callbacksRef.current.onBargeIn();
+            callbacksRef.current.setOrbState("listening");
+            setInterimSpeech(`Listening (${targetLang.toUpperCase()})...`);
+          }
+          lastVoiceAt = now;
+        }
+        const elapsed = now - startedAt;
+        if ((speechDetected && now - lastVoiceAt > 1100) || elapsed > 5500) {
+          if (recorder.state === "recording") {
+            recorder.stop();
+          }
+        }
+        restartTimerRef.current = setTimeout(poll, 160);
+      };
+      restartTimerRef.current = setTimeout(poll, 160);
+    },
+    [micActiveRef]
+  );
+
+  const startStreamingMic = useCallback(
+    async (langOverride?: string) => {
+      cleanupResources();
+      const targetLang = langOverride ?? languageRef.current;
+      // Yoruba / Hausa / Igbo route through Spitch STT instead of unsupported Chrome SpeechRecognition
+      if (targetLang in { yo: true, ha: true, ig: true }) {
+        if (typeof MediaRecorder !== "undefined") {
+          await startSpitchChunkedMic(targetLang);
+        } else {
+          startWebSpeechFallback(targetLang);
+        }
+        return;
+      }
+      if (typeof MediaRecorder === "undefined") {
+        startWebSpeechFallback(targetLang);
+        return;
+      }
+
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+        });
+      } catch {
+        micActiveRef.current = false;
+        setMicOn(false);
+        setInterimSpeech("");
+        callbacksRef.current.setOrbState("idle");
+        callbacksRef.current.onPermissionBlocked();
+        return;
+      }
+
+      if (!micActiveRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      mediaStreamRef.current = stream;
+
+      const useLinearPcm =
+        typeof window !== "undefined" &&
+        Boolean(window.AudioContext || (window as unknown as { webkitAudioContext: unknown }).webkitAudioContext);
+      const encoding = useLinearPcm ? "linear16" : "webm";
+      const ws = new WebSocket(
+        wsUrl(`/ws/stt?lang=${encodeURIComponent(targetLang)}&encoding=${encoding}&sample_rate=16000`)
+      );
+      sttWsRef.current = ws;
+      let streamingReady = false;
+
+      ws.onmessage = (evt) => {
+        if (!micActiveRef.current) return;
+        try {
+          const msg = JSON.parse(evt.data as string) as {
+            type: string;
+            text?: string;
+            is_final?: boolean;
+            speech_final?: boolean;
+          };
+          if (msg.type === "unavailable") {
+            cleanupResources();
+            if (micActiveRef.current) startWebSpeechFallback(targetLang);
+            return;
+          }
+          if (msg.type === "ready") {
+            streamingReady = true;
+            if (useLinearPcm) {
+              const AudioCtx =
+                window.AudioContext ||
+                (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+              const audioCtx = new AudioCtx();
+              const source = audioCtx.createMediaStreamSource(stream);
+              const processor = audioCtx.createScriptProcessor(2048, 1, 1);
+              const zeroGain = audioCtx.createGain();
+              zeroGain.gain.value = 0;
+
+              processor.onaudioprocess = (audioEvt) => {
+                if (!micActiveRef.current || ws.readyState !== WebSocket.OPEN) return;
+                const channel = audioEvt.inputBuffer.getChannelData(0);
+                let energy = 0;
+                for (let i = 0; i < channel.length; i += 4) {
+                  energy = Math.max(energy, Math.abs(channel[i]));
+                }
+                if (energy > 0.028) {
+                  setUserSpeaking(true);
+                } else {
+                  setUserSpeaking(false);
+                }
+                const pcm16 = downsampleFloatToInt16(channel, audioCtx.sampleRate, 16000);
+                ws.send(pcm16.buffer);
+              };
+
+              source.connect(processor);
+              processor.connect(zeroGain);
+              zeroGain.connect(audioCtx.destination);
+              pcmCleanupRef.current = () => {
+                processor.disconnect();
+                source.disconnect();
+                zeroGain.disconnect();
+                void audioCtx.close().catch(() => {});
+              };
+            } else {
+              const mimeType = pickSupportedAudioMime();
+              const recorder = mimeType
+                ? new MediaRecorder(stream, { mimeType })
+                : new MediaRecorder(stream);
+              recorderRef.current = recorder;
+              recorder.ondataavailable = (chunkEvt) => {
+                if (chunkEvt.data.size > 0 && ws.readyState === WebSocket.OPEN) {
+                  ws.send(chunkEvt.data);
+                }
+              };
+              recorder.start(180);
+            }
+            return;
+          }
+          if (msg.type === "utterance_end") {
+            if (utterancePartsRef.current.length > 0) {
+              flushUtteranceBuffer();
+            }
+            return;
+          }
+          if (msg.type === "transcript" && msg.text) {
+            const cb = callbacksRef.current;
+            const piece = msg.text.trim();
+            if (!piece) return;
+            const agentLower = cb.getLatestAgentText().toLowerCase();
+            if (cb.isAgentAudioPlaying() && isLikelyAgentEcho(piece, agentLower)) {
+              return;
+            }
+            if (piece.length >= 3) {
+              cb.onBargeIn();
+              cb.setOrbState("listening");
+            }
+            if (msg.is_final) {
+              utterancePartsRef.current.push(piece);
+              setInterimSpeech(utterancePartsRef.current.join(" "));
+              if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+              if (msg.speech_final) {
+                flushUtteranceBuffer();
+              } else {
+                flushTimerRef.current = setTimeout(flushUtteranceBuffer, 850);
+              }
+            } else {
+              const preview = [...utterancePartsRef.current, piece].join(" ");
+              setInterimSpeech(preview);
+            }
+          }
+        } catch {
+          // Ignore malformed STT payloads
+        }
+      };
+
+      ws.onerror = () => {
+        if (!streamingReady && micActiveRef.current) {
+          cleanupResources();
+          startWebSpeechFallback(targetLang);
+        }
+      };
+
+      ws.onclose = () => {
+        if (!streamingReady && micActiveRef.current) {
+          cleanupResources();
+          startWebSpeechFallback(targetLang);
+        }
+      };
+    },
+    [cleanupResources, flushUtteranceBuffer, micActiveRef, startSpitchChunkedMic, startWebSpeechFallback]
+  );
 
   const toggleMic = useCallback(() => {
     if (micActiveRef.current) {
       micActiveRef.current = false;
       setMicOn(false);
       setInterimSpeech("");
-      if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore stop failure
-      }
+      cleanupResources();
       callbacksRef.current.setOrbState("idle");
       return;
     }
@@ -196,34 +606,30 @@ export function useContinuousMic({
     micActiveRef.current = true;
     setMicOn(true);
     callbacksRef.current.setOrbState("listening");
-    startRecognition();
-  }, [startRecognition]);
+    void startStreamingMic();
+  }, [cleanupResources, micActiveRef, startStreamingMic]);
 
   const restartForLanguage = useCallback(
     (newLanguage: string) => {
       languageRef.current = newLanguage;
       if (!micActiveRef.current) return;
       setTimeout(() => {
-        if (micActiveRef.current) startRecognition(newLanguage);
+        if (micActiveRef.current) void startStreamingMic(newLanguage);
       }, 150);
     },
-    [startRecognition]
+    [micActiveRef, startStreamingMic]
   );
 
   useEffect(() => {
     return () => {
       micActiveRef.current = false;
-      if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore cleanup error
-      }
+      cleanupResources();
     };
-  }, []);
+  }, [cleanupResources, micActiveRef]);
 
   return {
     micOn,
+    userSpeaking,
     micActiveRef,
     interimSpeech,
     toggleMic,

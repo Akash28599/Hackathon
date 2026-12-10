@@ -9,7 +9,10 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
-from agent.crawler.build_map import build_product_map_from_crawl
+from agent.crawler.build_map import (
+    build_product_map_from_crawl,
+    enrich_product_map_descriptions,
+)
 from agent.crawler.crawl import crawl_product
 from app.models import Product, ProductMap, RoutingRule, TeamMember
 from app.runtime import CallRuntimeManager
@@ -133,6 +136,7 @@ async def update_product_map(body: UpdateProductMapRequest, request: Request) ->
         )
         db_sess.add(new_map)
         await db_sess.commit()
+    rt.invalidate_setup_cache()
 
     return {"ok": True, "version": next_ver, "product_map": body.map_json}
 
@@ -151,6 +155,7 @@ async def update_credentials(body: UpdateCredentialsRequest, request: Request) -
             product.has_credentials = True
         product.updated_at = datetime.now(UTC)
         await db_sess.commit()
+    rt.invalidate_setup_cache()
     return {
         "ok": True,
         "url": body.url,
@@ -176,6 +181,7 @@ async def update_routing(body: UpdateRoutingRequest, request: Request) -> dict[s
                 )
             )
         await db_sess.commit()
+    rt.invalidate_setup_cache()
     return {"ok": True, "count": len(body.rules)}
 
 
@@ -192,10 +198,14 @@ async def run_crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
         max_pages=10,
     )
     _, current_map, _, _ = await rt.load_setup_context()
+    curated_ids = {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
     new_map_json = build_product_map_from_crawl(
         crawl_data,
         product_name=body.product_name,
         base_template=current_map,
+    )
+    new_map_json = await enrich_product_map_descriptions(
+        new_map_json, llm_router=rt.llm_router, curated_ids=curated_ids
     )
 
     async with rt.db.session() as db_sess:
@@ -225,6 +235,7 @@ async def run_crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
                 )
             )
             await db_sess.commit()
+    rt.invalidate_setup_cache()
 
     return {
         "ok": True,
@@ -257,8 +268,12 @@ async def crawl_websocket(websocket: WebSocket) -> None:
             on_progress=_on_progress,
         )
         _, current_map, _, _ = await rt.load_setup_context()
+        curated_ids = {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
         built = build_product_map_from_crawl(
             crawl_data, product_name=product_name, base_template=current_map
+        )
+        built = await enrich_product_map_descriptions(
+            built, llm_router=rt.llm_router, curated_ids=curated_ids
         )
 
         async with rt.db.session() as db_sess:
@@ -286,6 +301,7 @@ async def crawl_websocket(websocket: WebSocket) -> None:
                     )
                 )
                 await db_sess.commit()
+        rt.invalidate_setup_cache()
 
         await websocket.send_json(
             {

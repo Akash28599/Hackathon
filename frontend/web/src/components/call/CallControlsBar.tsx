@@ -2,10 +2,13 @@
 
 import {
   Captions,
+  MessageSquare,
   Mic,
   MicOff,
+  Monitor,
   PhoneOff,
   UserPlus,
+  Users,
   Video,
   VideoOff,
   Volume2,
@@ -21,6 +24,11 @@ interface CallControlsBarProps {
   onToggleVoice: () => void;
   showCaptions: boolean;
   onToggleCaptions: () => void;
+  viewMode: "video" | "demo";
+  hasScreen: boolean;
+  onToggleViewMode: () => void;
+  showTextInput: boolean;
+  onToggleTextInput: () => void;
   onRequestHuman: () => void;
   ending: boolean;
   onEndCall: () => void;
@@ -35,79 +43,118 @@ export function CallControlsBar({
   onToggleVoice,
   showCaptions,
   onToggleCaptions,
+  viewMode,
+  hasScreen,
+  onToggleViewMode,
+  showTextInput,
+  onToggleTextInput,
   onRequestHuman,
   ending,
   onEndCall,
 }: CallControlsBarProps) {
   return (
-    <footer className="h-16 border-t border-zinc-800/80 px-5 flex items-center justify-between bg-zinc-950">
-      <div className="flex items-center gap-2">
+    <footer className="h-16 shrink-0 px-4 flex items-center justify-center bg-transparent">
+      <div className="rounded-full bg-[#151520]/95 border border-white/[0.14] px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl">
         <button
           type="button"
           onClick={onToggleMic}
-          className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
+          title={micOn ? "Mute Mic" : "Start Mic"}
+          className={`px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 transition ${
             micOn
-              ? "bg-violet-600 border-violet-500 text-white"
-              : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800"
+              ? "bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white shadow-md shadow-[#9147FF]/30"
+              : "bg-white/[0.06] text-white/75 hover:bg-white/[0.12] hover:text-white"
           }`}
         >
           {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
-          {micOn ? "Listening" : "Mic"}
+          <span className="hidden sm:inline">{micOn ? "Mic On" : "Mic"}</span>
         </button>
 
         <button
           type="button"
           onClick={onToggleCam}
-          className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
+          title={camOn ? "Turn Camera Off" : "Turn Camera On"}
+          className={`p-2 rounded-full transition ${
             camOn
-              ? "bg-zinc-800 border-zinc-700 text-white"
-              : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:bg-zinc-800"
+              ? "bg-white/[0.18] text-white"
+              : "bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
           }`}
         >
           {camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
-          Cam
         </button>
 
         <button
           type="button"
           onClick={onToggleVoice}
-          className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
+          title={voiceOn ? "Mute AI Voice" : "Unmute AI Voice"}
+          className={`p-2 rounded-full transition ${
             voiceOn
-              ? "bg-zinc-800 border-zinc-700 text-white"
-              : "bg-zinc-900 border-zinc-800 text-zinc-400"
+              ? "bg-white/[0.08] text-[#C69AFF] hover:bg-white/[0.14]"
+              : "bg-white/[0.04] text-white/45 hover:text-white"
           }`}
         >
-          {voiceOn ? (
-            <Volume2 className="h-4 w-4 text-[#FFF21A]" />
-          ) : (
-            <VolumeX className="h-4 w-4" />
-          )}
-          {voiceOn ? "Agent Voice" : "Muted"}
+          {voiceOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
         </button>
+
+        {hasScreen && (
+          <button
+            type="button"
+            onClick={onToggleViewMode}
+            title={viewMode === "demo" ? "Switch to 2-Tile Video" : "Show Product Screen"}
+            className={`px-2.5 py-2 rounded-full text-xs font-medium flex items-center gap-1 transition ${
+              viewMode === "demo"
+                ? "bg-[#9147FF]/25 border border-[#9147FF]/50 text-[#E9C8FF]"
+                : "bg-white/[0.06] text-white/75 hover:bg-white/[0.12] hover:text-white"
+            }`}
+          >
+            {viewMode === "demo" ? (
+              <>
+                <Users className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Video View</span>
+              </>
+            ) : (
+              <>
+                <Monitor className="h-3.5 w-3.5" />
+                <span className="hidden md:inline">Product View</span>
+              </>
+            )}
+          </button>
+        )}
 
         <button
           type="button"
           onClick={onToggleCaptions}
-          className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 border transition ${
+          title="Toggle Captions"
+          className={`p-2 rounded-full transition ${
             showCaptions
-              ? "bg-zinc-800 border-zinc-700 text-white"
-              : "bg-zinc-900 border-zinc-800 text-zinc-400"
+              ? "bg-white/[0.16] text-white"
+              : "bg-white/[0.06] text-white/60 hover:text-white"
           }`}
         >
           <Captions className="h-4 w-4" />
-          Captions
         </button>
-      </div>
 
-      <div className="flex items-center gap-2.5">
+        <button
+          type="button"
+          onClick={onToggleTextInput}
+          title="Type a Message"
+          className={`p-2 rounded-full transition ${
+            showTextInput
+              ? "bg-[#9147FF]/30 text-white"
+              : "bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
+          }`}
+        >
+          <MessageSquare className="h-4 w-4" />
+        </button>
+
         <button
           type="button"
           onClick={onRequestHuman}
           data-testid="talk-to-human-btn"
-          className="px-4 py-2 rounded-xl bg-teal-600/20 hover:bg-teal-600/30 border border-teal-500/40 text-teal-200 text-xs font-semibold flex items-center gap-1.5"
+          title="Bring Human Specialist into Call"
+          className="px-3 py-2 rounded-full bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-200 text-xs font-medium flex items-center gap-1.5 transition"
         >
-          <UserPlus className="h-4 w-4" />
-          Talk to a human
+          <UserPlus className="h-3.5 w-3.5" />
+          <span className="hidden md:inline">Human</span>
         </button>
 
         <button
@@ -115,10 +162,10 @@ export function CallControlsBar({
           disabled={ending}
           onClick={onEndCall}
           data-testid="end-call-btn"
-          className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+          className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 transition shadow-lg shadow-rose-600/25"
         >
-          <PhoneOff className="h-4 w-4" />
-          {ending ? "Generating report..." : "End call"}
+          <PhoneOff className="h-3.5 w-3.5" />
+          <span>{ending ? "Ending..." : "End Call"}</span>
         </button>
       </div>
     </footer>

@@ -22,9 +22,8 @@ from playwright.async_api import (
 )
 
 from ..config import AgentConfig, get_agent_config
-from .guardrail import check_action_allowed
-from .highlight import clear_highlight, highlight_locator
-from .locate import format_elements_summary, list_interactive_elements
+from .dynamic_planner import execute_dynamic_goal
+from .highlight import smooth_human_walkthrough_scroll
 from .skills import SkillResult, execute_feature_skill
 
 logger = logging.getLogger(__name__)
@@ -50,6 +49,7 @@ class BrowserController:
         self._latest_frame_b64: str | None = None
         self._screencast_active = False
         self._lock = asyncio.Lock()
+        self._walkthrough_task: asyncio.Task[Any] | None = None
         self.current_page = "/dashboard"
 
     @property
@@ -81,6 +81,7 @@ class BrowserController:
                 self._page = await self._context.new_page()
                 await self._pre_login()
                 await self._start_screencast()
+                await self.capture_snapshot_b64()
                 return True
             except Exception as exc:
                 logger.warning("BrowserController failed to start (%s)", type(exc).__name__)
@@ -98,12 +99,12 @@ class BrowserController:
             except Exception:
                 pass
 
-    async def _pre_login(self) -> None:
+    async def _pre_login(self) -> bool:
         if self._page is None:
-            return
+            return False
         base = self.config.demo_app_url.rstrip("/")
         if not base:
-            return
+            return False
         try:
             await self._page.goto(f"{base}/login", wait_until="domcontentloaded", timeout=8000)
             email_loc = self._page.get_by_test_id("login-email")
@@ -115,13 +116,15 @@ class BrowserController:
                 await self._page.get_by_test_id("login-submit").click(timeout=5000)
                 await self._page.wait_for_url("**/dashboard**", timeout=5000)
             await self._dismiss_banners()
-            await self._page.wait_for_timeout(500)
+            await self._page.wait_for_timeout(120)
             self.current_page = urlparse(self._page.url).path or "/dashboard"
             logger.info("Pre-warmed browser session at %s", self.current_page)
+            return "/login" not in self.current_page
         except Exception as exc:
             logger.warning(
                 "Demo app pre-login did not complete (%s); continuing cleanly", type(exc).__name__
             )
+            return False
 
     async def _start_screencast(self) -> None:
         if self._page is None or self._context is None or self._screencast_active:
@@ -150,10 +153,10 @@ class BrowserController:
             "Page.startScreencast",
             {
                 "format": "jpeg",
-                "quality": 75,
+                "quality": 78,
                 "maxWidth": self.WIDTH,
                 "maxHeight": self.HEIGHT,
-                "everyNthFrame": 2,
+                "everyNthFrame": 1,
             },
         )
         self._screencast_active = True
@@ -183,10 +186,15 @@ class BrowserController:
         self,
         feature: dict[str, Any],
         *,
-        accent_hex: str = "#7C3AED",
+        accent_hex: str = "#9147FF",
         on_step: Any | None = None,
+        on_step_speak: Any | None = None,
+        is_cancelled: Any | None = None,
     ) -> SkillResult:
         """Execute a feature skill inside the shared Chromium page."""
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
+
         if self._page is None:
             started = await self.start()
             if not started or self._page is None:
@@ -203,95 +211,78 @@ class BrowserController:
             base_url=self.config.demo_app_url,
             accent_hex=accent_hex,
             on_step=on_step,
+            on_frame=self.capture_snapshot_b64,
+            on_auth_retry=self._pre_login,
+            on_step_speak=on_step_speak,
+            is_cancelled=is_cancelled,
         )
         if result.current_page:
             self.current_page = result.current_page
-        # Capture fresh screenshot fallback after action in case CDP throttled on static DOM.
+        # Capture fresh frame immediately, then run non-blocking smooth mouse glide + scroll.
         await self.capture_snapshot_b64()
+        if result.success and self._page is not None and not result.keep_highlight:
+            self._walkthrough_task = asyncio.create_task(
+                smooth_human_walkthrough_scroll(
+                    self._page,
+                    accent_hex=accent_hex,
+                    on_frame=self.capture_snapshot_b64,
+                )
+            )
         return result
 
-    async def freeform_action(self, goal: str, *, accent_hex: str = "#7C3AED") -> SkillResult:
-        """Fallback numbered-element interaction loop (max 5 steps) with guardrail enforcement."""
-        guard = check_action_allowed(goal, safe=False)
-        if not guard.allowed:
-            return SkillResult(
-                success=False,
-                feature_id="freeform",
-                message=guard.reason,
-                blocked=True,
-                error=guard.reason,
-            )
+    async def freeform_action(
+        self,
+        goal: str,
+        *,
+        accent_hex: str = "#9147FF",
+        known_pages: list[dict[str, Any]] | None = None,
+        llm_router: Any = None,
+        on_step: Any | None = None,
+        on_narration: Any | None = None,
+        on_step_speak: Any | None = None,
+        is_cancelled: Any | None = None,
+    ) -> SkillResult:
+        """Dynamic Text-to-UI planner & executor (max 3 rounds / 6 steps) with code guardrails."""
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
 
         if self._page is None:
-            return SkillResult(
-                success=False,
-                feature_id="freeform",
-                message="Browser session not active.",
-                error="Browser not started",
-            )
+            started = await self.start()
+            if not started or self._page is None:
+                return SkillResult(
+                    success=False,
+                    feature_id="freeform",
+                    message="Demo browser is unavailable right now — answering verbally.",
+                    error="Playwright browser unavailable",
+                )
 
-        elements = await list_interactive_elements(self._page)
-        goal_words = [w for w in goal.lower().split() if len(w) > 2]
-        matched: dict[str, Any] | None = None
-        for el in elements:
-            hay = f"{el.get('text', '')} {el.get('testid', '')}".lower()
-            if any(w in hay for w in goal_words):
-                matched = el
-                break
-
-        if matched is None:
-            summary = format_elements_summary(elements[:10])
-            return SkillResult(
-                success=False,
-                feature_id="freeform",
-                current_page=self.current_page,
-                message="I didn't see a matching control on this screen.",
-                error=f"No match in visible elements:\n{summary}",
-            )
-
-        step_guard = check_action_allowed(
-            f"{matched.get('text', '')} {matched.get('testid', '')}", safe=False
+        result = await execute_dynamic_goal(
+            self._page,
+            goal,
+            base_url=self.config.demo_app_url,
+            known_pages=known_pages,
+            llm_router=llm_router,
+            accent_hex=accent_hex,
+            current_page=self.current_page,
+            on_step=on_step,
+            on_frame=self.capture_snapshot_b64,
+            on_narration=on_narration,
+            on_auth_retry=self._pre_login,
+            on_step_speak=on_step_speak,
+            is_cancelled=is_cancelled,
         )
-        if not step_guard.allowed:
-            return SkillResult(
-                success=False,
-                feature_id="freeform",
-                message=step_guard.reason,
-                blocked=True,
-                error=step_guard.reason,
+        if result.current_page:
+            self.current_page = result.current_page
+        await self.capture_snapshot_b64()
+        if result.success and self._page is not None and not result.keep_highlight:
+            self._walkthrough_task = asyncio.create_task(
+                smooth_human_walkthrough_scroll(
+                    self._page,
+                    accent_hex=accent_hex,
+                    on_frame=self.capture_snapshot_b64,
+                )
             )
-
-        try:
-            loc = (
-                self._page.get_by_test_id(matched["testid"]).first
-                if matched.get("testid")
-                else self._page.get_by_text(matched["text"], exact=False).first
-            )
-            await highlight_locator(
-                self._page,
-                loc,
-                f"Clicking {matched.get('text') or matched.get('testid')}",
-                accent_hex=accent_hex,
-            )
-            await loc.click(timeout=4000)
-            await clear_highlight(self._page)
-            self.current_page = urlparse(self._page.url).path or self.current_page
-            await self.capture_snapshot_b64()
-            return SkillResult(
-                success=True,
-                feature_id="freeform",
-                steps_run=1,
-                current_page=self.current_page,
-                message=f"Opened {matched.get('text') or matched.get('testid')}.",
-            )
-        except Exception as exc:
-            return SkillResult(
-                success=False,
-                feature_id="freeform",
-                current_page=self.current_page,
-                message="That element didn't respond cleanly — let me try another route.",
-                error=str(exc),
-            )
+        return result
 
     async def capture_snapshot_b64(self) -> str | None:
         """Capture a fresh JPEG snapshot and notify frame subscribers (fallback to CDP)."""
@@ -313,6 +304,8 @@ class BrowserController:
             return self._latest_frame_b64
 
     async def close(self) -> None:
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
         async with self._lock:
             if self._cdp is not None and self._screencast_active:
                 with contextlib.suppress(Exception):

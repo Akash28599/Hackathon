@@ -27,6 +27,7 @@ export function useCallVoice({
   const [audioBlocked, setAudioBlocked] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioQueueRef = useRef<PendingVoice[]>([]);
   const voiceOnRef = useRef(true);
   const staleAudioSkipsRef = useRef(0);
   const lastSpokenKeyRef = useRef("");
@@ -38,6 +39,7 @@ export function useCallVoice({
   }, [language]);
 
   const stopPlaybackOnly = useCallback(() => {
+    audioQueueRef.current = [];
     if (audioRef.current) {
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
@@ -48,23 +50,28 @@ export function useCallVoice({
     }
   }, []);
 
-  const playVoice = useCallback(
-    (audioB64?: string | null, audioMime?: string, text?: string, turnKey?: string) => {
-      const cleanText = (text ?? "").trim();
-      latestVoiceRef.current = { b64: audioB64, mime: audioMime, text: cleanText, key: turnKey };
-      if (!voiceOnRef.current) return;
-      if (turnKey && lastSpokenKeyRef.current === turnKey) return;
-      if (turnKey) lastSpokenKeyRef.current = turnKey;
+  const startClipRef = useRef<(item: PendingVoice) => void>(() => {});
 
-      stopPlaybackOnly();
+  const finishOrAdvance = useCallback(() => {
+    const next = audioQueueRef.current.shift();
+    if (next && voiceOnRef.current) {
+      startClipRef.current(next);
+      return;
+    }
+    setOrbState(micActiveRef.current ? "listening" : "idle");
+  }, [micActiveRef, setOrbState]);
+
+  const startClip = useCallback(
+    (item: PendingVoice) => {
+      if (!voiceOnRef.current) return;
       setOrbState("speaking");
 
-      if (audioB64 && audioMime) {
-        const audio = new Audio(`data:${audioMime};base64,${audioB64}`);
+      if (item.b64 && item.mime) {
+        const audio = new Audio(`data:${item.mime};base64,${item.b64}`);
         audioRef.current = audio;
         audio.onended = () => {
           if (audioRef.current === audio) audioRef.current = null;
-          setOrbState(micActiveRef.current ? "listening" : "idle");
+          finishOrAdvance();
         };
         audio
           .play()
@@ -72,18 +79,19 @@ export function useCallVoice({
             setAudioBlocked(false);
           })
           .catch(() => {
+            if (audioRef.current === audio) audioRef.current = null;
             setAudioBlocked(true);
             setOrbState(micActiveRef.current ? "listening" : "idle");
           });
         return;
       }
 
-      if (cleanText && typeof window !== "undefined" && "speechSynthesis" in window) {
+      if (item.text && typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
-          const utt = new SpeechSynthesisUtterance(cleanText);
+          const utt = new SpeechSynthesisUtterance(item.text);
           utt.lang = languageRef.current === "hi" ? "hi-IN" : "en-NG";
-          utt.onend = () => setOrbState(micActiveRef.current ? "listening" : "idle");
-          utt.onerror = () => setOrbState(micActiveRef.current ? "listening" : "idle");
+          utt.onend = () => finishOrAdvance();
+          utt.onerror = () => finishOrAdvance();
           window.speechSynthesis.speak(utt);
           setAudioBlocked(false);
           return;
@@ -93,10 +101,51 @@ export function useCallVoice({
       }
 
       setTimeout(() => {
-        setOrbState(micActiveRef.current ? "listening" : "idle");
+        finishOrAdvance();
       }, 1400);
     },
-    [micActiveRef, setOrbState, stopPlaybackOnly]
+    [finishOrAdvance, micActiveRef, setOrbState]
+  );
+
+  useEffect(() => {
+    startClipRef.current = startClip;
+  }, [startClip]);
+
+  const playVoice = useCallback(
+    (
+      audioB64?: string | null,
+      audioMime?: string,
+      text?: string,
+      turnKey?: string,
+      queueStep: boolean = false
+    ) => {
+      const cleanText = (text ?? "").trim();
+      const item: PendingVoice = {
+        b64: audioB64,
+        mime: audioMime,
+        text: cleanText,
+        key: turnKey,
+      };
+      latestVoiceRef.current = item;
+      if (!voiceOnRef.current) return;
+      if (turnKey && lastSpokenKeyRef.current === turnKey) return;
+      if (turnKey) lastSpokenKeyRef.current = turnKey;
+
+      const isPlaying =
+        Boolean(audioRef.current && !audioRef.current.paused) ||
+        (typeof window !== "undefined" &&
+          "speechSynthesis" in window &&
+          window.speechSynthesis.speaking);
+
+      if (queueStep && isPlaying) {
+        audioQueueRef.current.push(item);
+        return;
+      }
+
+      stopPlaybackOnly();
+      startClip(item);
+    },
+    [startClip, stopPlaybackOnly]
   );
 
   const stopAgentSpeech = useCallback(

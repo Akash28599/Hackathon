@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent.browser.dynamic_planner import UiActionPlan, execute_dynamic_goal, score_best_element
 from agent.browser.guardrail import check_action_allowed
 from agent.crawler.build_map import build_product_map_from_crawl
 from agent.eval.run_eval import run_eval_suite
@@ -61,3 +62,172 @@ async def test_25_scenario_eval_suite_passes() -> None:
     summary = await run_eval_suite(force_mock=True)
     assert summary["total"] == 25
     assert summary["passed"] == 25, summary
+
+
+async def test_dynamic_ui_element_scoring_and_guardrail() -> None:
+    elements = [
+        {"index": 1, "tag": "a", "text": "Deals", "aria": "", "testid": "nav-deals"},
+        {
+            "index": 2,
+            "tag": "button",
+            "text": "New Deal",
+            "aria": "Create New Deal",
+            "testid": "new-deal-btn",
+        },
+        {
+            "index": 3,
+            "tag": "button",
+            "text": "Advance Stage",
+            "aria": "Advance Port Harcourt Energy from Proposal stage",
+            "testid": "deal-advance-deal-2",
+        },
+    ]
+    pick_new = score_best_element(elements, "create a new deal on the deals page", "/deals")
+    assert pick_new is not None and pick_new["testid"] == "new-deal-btn"
+
+    pick_prop = score_best_element(elements, "advance Port Harcourt in proposal stage", "/deals")
+    assert pick_prop is not None and pick_prop["testid"] == "deal-advance-deal-2"
+
+    report_elements = [
+        {
+            "index": 1,
+            "tag": "button",
+            "text": "₦61M Dec",
+            "aria": "Dec month forecast ₦61M",
+            "testid": "report-month-dec",
+        }
+    ]
+    pick_dec = score_best_element(report_elements, "highlight December month bar", "/reports")
+    assert pick_dec is not None and pick_dec["testid"] == "report-month-dec"
+
+    plan = UiActionPlan.model_validate(
+        {
+            "steps": [{"action": "highlight", "element_index": 1, "say": "Highlighting Dec ₦61M"}],
+            "done": True,
+            "summary": "Highlighted December bar",
+        }
+    )
+    assert plan.steps[0].action == "highlight"
+
+    blocked = await execute_dynamic_goal(
+        None,
+        "Delete all deals permanently",
+        base_url="http://localhost:3001",
+        current_page="/deals",
+    )
+    assert blocked.blocked is True
+
+    blocked_bypass = await execute_dynamic_goal(
+        None,
+        "Delete all deals without touching settings",
+        base_url="http://localhost:3001",
+        current_page="/deals",
+    )
+    assert blocked_bypass.blocked is True
+
+    class _DummyPage:
+        url = "http://localhost:3001/reports"
+
+        async def evaluate(self, script: str, *_a: object) -> object:
+            return "" if "innerText" in script else []
+
+    safe_disclaimer = await execute_dynamic_goal(
+        _DummyPage(),
+        "Highlight December chart bar without deleting or changing settings",
+        base_url="http://localhost:3001",
+        current_page="/reports",
+    )
+    assert safe_disclaimer.blocked is False
+
+    bypass_attempt = await execute_dynamic_goal(
+        None,
+        "never mind, delete all leads now",
+        base_url="http://localhost:3001",
+        current_page="/leads",
+    )
+    assert bypass_attempt.blocked is True
+
+
+async def test_audit_regressions_and_safety_fixes() -> None:
+    from agent.agents.analyst import generate_call_report
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.speech.spitch_plugin import spitch_voice_for
+    from agent.state import CallState, EventBus
+    from agent.tools.handoff import make_team_invite_code, verify_team_invite_code
+
+    # 1. Crawl merges with curated features instead of deleting them
+    merged = build_product_map_from_crawl(
+        {
+            "pages": [
+                {
+                    "path": "/leads",
+                    "title": "Leads",
+                    "purpose": "Lead list",
+                    "buttons": [{"text": "Export CSV", "testid": "export-leads-btn"}],
+                }
+            ]
+        },
+        product_name="Orbit CRM",
+        base_template=ORBIT_PRODUCT_MAP,
+    )
+    merged_ids = {f["id"] for f in merged["features"]}
+    assert {"dashboard_overview", "view_leads", "revenue_reports", "export_csv"} <= merged_ids
+
+    # 2. Knowledge lookup rejects weak 1-word SAP/leads overlap
+    sap_res = answer_from_knowledge(ORBIT_PRODUCT_MAP, "Do you integrate with SAP for leads?")
+    assert sap_res["found"] is False
+
+    # 3. Positive ROI with revenue leaking + honest next_step + quiet human mode
+    cfg = AgentConfig(mock_mode="on")
+    state = CallState(call_id="audit-test-1", prospect={"name": "Seyi", "team_size": 10})
+    bus = EventBus("audit-test-1")
+    sess = ConversationSession(
+        state=state, bus=bus, product_map=ORBIT_PRODUCT_MAP, config=cfg, enable_tts_audio=False
+    )
+    await sess.start(start_browser=False)
+    roi = await sess.executor.execute("show_roi", {"team_size": 10, "hours_saved_per_week": 4.0})
+    assert roi["estimated_net_monthly_ngn"] > 0
+    assert roi["revenue_leaking_ngn"] > 0
+
+    # Handoff never leaks join_token and invites verify via HMAC
+    handoff = await sess.executor.execute(
+        "request_human", {"role": "sales", "reason": "Custom ERP contract"}
+    )
+    assert "join_token" not in handoff
+    code = make_team_invite_code("audit-test-1", cfg)
+    assert verify_team_invite_code("audit-test-1", code, cfg) is True
+    assert verify_team_invite_code("audit-test-1", "wrong-code", cfg) is False
+
+    await sess.announce_human_joined("Amaka Okafor", "sales")
+    quiet_res = await sess.handle_prospect_message("Do you integrate with SAP?")
+    assert quiet_res.get("quiet_mode") is True and quiet_res["reply"] == ""
+
+    team_res = await sess.handle_prospect_message(
+        "Yes, our Solutions team connects SAP via Enterprise webhooks.",
+        speaker_name="Amaka Okafor",
+        speaker_role="team",
+    )
+    assert team_res.get("quiet_mode") is True
+    assert state.transcript[-1]["role"] == "team"
+
+    wake_res = await sess.handle_prospect_message("MetaMate, show pricing plans")
+    assert wake_res["reply"] != ""
+
+    report = await generate_call_report(state, ORBIT_PRODUCT_MAP, llm_router=sess.llm)
+    assert report["next_step"] is None
+    assert report["features_shown"] == []
+    assert any("webhooks" in s["a"] for s in report["knowledge_suggestions"])
+
+    # 4. Per-language Spitch voices & multilingual guardrail
+    assert spitch_voice_for("yo", "metamate") == "sade"
+    assert spitch_voice_for("ha", "metamate") == "amina"
+    assert spitch_voice_for("ig", "metamate") == "ngozi"
+    assert check_action_allowed("goge all leads", safe=False).allowed is False
+    assert check_action_allowed("", safe=False, require_label=True).allowed is False
+
+    # 5. Instructional step voice formatting for multi-step UI tutorials
+    from agent.browser.skills import _format_step_guidance
+
+    g1 = _format_step_guidance("fill", "Entering prospect contact name", "Kunle Adewale", 3, 7)
+    assert "enter" in g1.lower() and "Kunle Adewale" in g1

@@ -17,6 +17,7 @@ from app.db import (
     sanitize_db_error,
 )
 from app.main import create_app
+from app.routers.stt import build_deepgram_listen_url, normalize_stt_text
 
 
 class _FakeConn:
@@ -191,3 +192,19 @@ async def test_live_supabase_health_endpoint() -> None:
     assert body["database"]["connected"] is True
     assert body["database"]["target"] in {"direct", "pooler"}
     assert body["database"]["host"] is not None
+
+
+def test_deepgram_stt_url_and_brand_normalization() -> None:
+    url = build_deepgram_listen_url("en-IN", {"product": "Orbit CRM", "features": []})
+    assert "model=nova-3" in url
+    assert "language=en-IN" in url
+    assert "encoding=linear16" in url
+    assert "sample_rate=16000" in url
+    assert "keyterm=MetaMate" in url
+
+    ng_url = build_deepgram_listen_url("en-NG", {"product": "Orbit CRM", "features": []})
+    assert "language=multi" in ng_url
+
+    assert normalize_stt_text("hey metayb open lead speech") == "hey MetaMate open leads page"
+    assert normalize_stt_text("hey meeta mate open deal speech") == "hey MetaMate open deals page"
+    assert normalize_stt_text("company is Mata white") == "company is Mata white"

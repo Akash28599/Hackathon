@@ -1,20 +1,13 @@
 "use client";
 
-import { Send, Sparkles } from "lucide-react";
+import { useCallback } from "react";
+import { Send, Volume2 } from "lucide-react";
 import {
   LiveKitRoomBridge,
   type LiveKitParticipantSummary,
 } from "@/components/call/LiveKitRoomBridge";
-import type { AgentPersona } from "@/components/orb/MetaMateOrb";
+import type { AgentPersona, OrbState } from "@/components/orb/MetaMateOrb";
 import type { RoiOverlay, TranscriptTurn } from "@/components/call/types";
-
-const QUICK_PROMPTS = [
-  "Show me Leads",
-  "Add a new lead",
-  "Open Deals pipeline",
-  "Show pricing",
-  "Calculate ROI for 14 reps",
-];
 
 interface CallStageProps {
   mode: "mock" | "livekit";
@@ -22,25 +15,178 @@ interface CallStageProps {
   lkUrl: string;
   micOn: boolean;
   camOn: boolean;
+  camStream: MediaStream | null;
+  userSpeaking: boolean;
+  persona: AgentPersona;
+  orbState: OrbState;
+  prospectLabel: string;
+  humanJoined: string | null;
+  viewMode: "video" | "demo";
   onLkConnected: () => void;
   onParticipants: (peers: LiveKitParticipantSummary[]) => void;
   onScreenAvailable: (available: boolean) => void;
   onAgentSwitch: (persona: AgentPersona) => void;
   screenB64: string | null;
   lkScreenActive: boolean;
-  currentPage: string;
-  onQuickPrompt: (prompt: string) => void;
   roiCard: RoiOverlay | null;
   onCloseRoi: () => void;
   showCaptions: boolean;
   latestCaption: TranscriptTurn | null;
-  activeLangLabel: string;
-  activeLangShort: string;
+  showTextInput: boolean;
   inputText: string;
   onInputChange: (val: string) => void;
   interimSpeech: string;
   sending: boolean;
   onSubmitMessage: () => void;
+}
+
+function HumanVideoTile({
+  camOn,
+  camStream,
+  prospectLabel,
+  userSpeaking,
+  compact = false,
+}: {
+  camOn: boolean;
+  camStream: MediaStream | null;
+  prospectLabel: string;
+  userSpeaking: boolean;
+  compact?: boolean;
+}) {
+  const attachVideo = useCallback(
+    (node: HTMLVideoElement | null) => {
+      if (node && camStream && node.srcObject !== camStream) {
+        node.srcObject = camStream;
+      }
+    },
+    [camStream]
+  );
+
+  return (
+    <div
+      className={`relative rounded-2xl overflow-hidden bg-gradient-to-br from-[#191724] via-[#12111B] to-[#0D0D15] border transition-all duration-300 ${
+        userSpeaking
+          ? "border-[#9147FF]/80 shadow-[0_0_32px_rgba(145,71,255,0.28)]"
+          : "border-white/[0.1]"
+      } ${compact ? "h-44 sm:h-48" : "h-full min-h-[260px]"}`}
+    >
+      {camOn && camStream ? (
+        <video
+          ref={attachVideo}
+          autoPlay
+          muted
+          playsInline
+          className="w-full h-full object-cover scale-x-[-1]"
+        />
+      ) : (
+        <div className="w-full h-full flex flex-col items-center justify-center">
+          <div
+            className={`${
+              compact ? "h-16 w-16 text-lg" : "h-24 w-24 text-2xl"
+            } rounded-full bg-gradient-to-br from-amber-500/20 via-[#9147FF]/20 to-zinc-800 border border-white/15 flex items-center justify-center font-semibold text-white shadow-inner`}
+          >
+            {prospectLabel.slice(0, 1).toUpperCase()}
+          </div>
+        </div>
+      )}
+
+      {userSpeaking && (
+        <span className="absolute top-3.5 left-3.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse" />
+      )}
+
+      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md border border-white/10 text-[11px] font-medium text-white">
+        {prospectLabel} (Human)
+      </div>
+    </div>
+  );
+}
+
+function AgentVideoTile({
+  persona,
+  orbState,
+  humanJoined,
+  compact = false,
+}: {
+  persona: AgentPersona;
+  orbState: OrbState;
+  humanJoined: string | null;
+  compact?: boolean;
+}) {
+  const isSpeaking = orbState === "speaking";
+  const isThinking = orbState === "thinking";
+  const isAva = persona === "ava";
+  const isHuman = persona === "human";
+  const badgeLabel = isHuman
+    ? `${humanJoined || "Specialist"} (Teammate)`
+    : isAva
+      ? "Ava (AI Account Exec)"
+      : "MetaMate (AI Video Agent)";
+
+  return (
+    <div
+      className={`relative rounded-2xl overflow-hidden bg-[#12121C] border transition-all duration-300 ${
+        isSpeaking
+          ? isAva
+            ? "border-teal-400/80 shadow-[0_0_36px_rgba(20,184,166,0.3)]"
+            : "border-[#9147FF]/85 shadow-[0_0_36px_rgba(145,71,255,0.32)]"
+          : "border-white/[0.1]"
+      } ${compact ? "h-44 sm:h-48" : "h-full min-h-[260px]"}`}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src="/images/metamate-specialist.jpg"
+        alt={badgeLabel}
+        className={`w-full h-full object-cover object-top transition-transform duration-700 ${
+          isSpeaking ? "scale-[1.02]" : "scale-100"
+        }`}
+      />
+      <div
+        className={`pointer-events-none absolute inset-0 ${
+          isAva
+            ? "bg-gradient-to-t from-black/60 via-transparent to-teal-500/10"
+            : "bg-gradient-to-t from-black/60 via-transparent to-[#9147FF]/10"
+        }`}
+      />
+
+      {isThinking && (
+        <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[10px] font-medium text-[#E9C8FF] flex items-center gap-1.5">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#C69AFF] animate-ping" />
+          Thinking
+        </div>
+      )}
+
+      {/* Subtle studio voice activity meter (bottom-right) */}
+      <div className="absolute bottom-3 right-3 px-2 py-2 rounded-lg bg-black/55 backdrop-blur-md border border-white/10 flex flex-col items-center gap-1.5">
+        <div className="flex items-end gap-0.5 h-5">
+          <span
+            className={`w-1 rounded-full transition-all duration-150 ${
+              isSpeaking ? "h-4 bg-emerald-400 animate-pulse" : "h-1.5 bg-white/30"
+            }`}
+          />
+          <span
+            className={`w-1 rounded-full transition-all duration-200 ${
+              isSpeaking ? "h-5 bg-emerald-300 animate-pulse" : "h-2 bg-white/30"
+            }`}
+          />
+          <span
+            className={`w-1 rounded-full transition-all duration-150 ${
+              isSpeaking ? "h-3 bg-emerald-400 animate-pulse" : "h-1 bg-white/30"
+            }`}
+          />
+        </div>
+        <Volume2 className={`h-3 w-3 ${isSpeaking ? "text-emerald-300" : "text-white/60"}`} />
+      </div>
+
+      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md border border-white/10 text-[11px] font-medium text-white flex items-center gap-1.5">
+        <span
+          className={`h-1.5 w-1.5 rounded-full ${
+            isHuman ? "bg-emerald-400" : isAva ? "bg-teal-400" : "bg-[#C69AFF]"
+          }`}
+        />
+        {badgeLabel}
+      </div>
+    </div>
+  );
 }
 
 export function CallStage({
@@ -49,158 +195,181 @@ export function CallStage({
   lkUrl,
   micOn,
   camOn,
+  camStream,
+  userSpeaking,
+  persona,
+  orbState,
+  prospectLabel,
+  humanJoined,
+  viewMode,
   onLkConnected,
   onParticipants,
   onScreenAvailable,
   onAgentSwitch,
   screenB64,
   lkScreenActive,
-  currentPage,
-  onQuickPrompt,
   roiCard,
   onCloseRoi,
   showCaptions,
   latestCaption,
-  activeLangLabel,
-  activeLangShort,
+  showTextInput,
   inputText,
   onInputChange,
   interimSpeech,
   sending,
   onSubmitMessage,
 }: CallStageProps) {
+  const showProductStage = viewMode === "demo" && Boolean(screenB64 && !lkScreenActive);
+
   return (
-    <section className="lg:col-span-8 flex flex-col gap-3 min-h-[420px]">
-      <div className="relative flex-1 rounded-2xl bg-zinc-900 border border-zinc-800 overflow-hidden flex items-center justify-center">
-        {mode === "livekit" && lkToken && lkUrl && (
-          <LiveKitRoomBridge
-            serverUrl={lkUrl}
-            token={lkToken}
-            audio={micOn}
-            video={camOn}
-            onConnected={onLkConnected}
-            onParticipants={onParticipants}
-            onScreenAvailable={onScreenAvailable}
-            onDataEvent={(evt) => {
-              if (evt.type === "agent.switched" && evt.data) {
-                const d = evt.data as Record<string, unknown>;
-                if (d.agent) onAgentSwitch(d.agent as AgentPersona);
-              }
-            }}
-          />
-        )}
-        {screenB64 && !lkScreenActive ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={`data:image/jpeg;base64,${screenB64}`}
-            alt="Live shared Orbit CRM product screen"
-            className="w-full h-full object-contain bg-slate-950"
-          />
+    <section className="relative flex-1 min-h-0 flex flex-col gap-3">
+      {mode === "livekit" && lkToken && lkUrl && (
+        <LiveKitRoomBridge
+          serverUrl={lkUrl}
+          token={lkToken}
+          audio={micOn}
+          video={camOn}
+          onConnected={onLkConnected}
+          onParticipants={onParticipants}
+          onScreenAvailable={onScreenAvailable}
+          onDataEvent={(evt) => {
+            if (evt.type === "agent.switched" && evt.data) {
+              const d = evt.data as Record<string, unknown>;
+              if (d.agent) onAgentSwitch(d.agent as AgentPersona);
+            }
+          }}
+        />
+      )}
+
+      {/* Main Studio Frame */}
+      <div className="relative flex-1 min-h-0 rounded-3xl bg-[#0D0D15] border border-white/[0.14] p-3.5 sm:p-4 shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
+        {!showProductStage ? (
+          /* State 1: Side-by-Side Face-to-Face Video Call (Human + AI Video Agent) */
+          <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
+            <HumanVideoTile
+              camOn={camOn}
+              camStream={camStream}
+              prospectLabel={prospectLabel}
+              userSpeaking={userSpeaking}
+            />
+            <AgentVideoTile persona={persona} orbState={orbState} humanJoined={humanJoined} />
+          </div>
         ) : (
-          <div className="text-center p-8 space-y-3 max-w-md">
-            <Sparkles className="h-8 w-8 text-violet-400 mx-auto animate-pulse" />
-            <div className="text-sm font-medium text-zinc-200">
-              Live Product Browser Ready ({currentPage})
+          /* State 2: Shared Live Product Walkthrough + Video Call Tiles */
+          <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+            <div className="lg:col-span-9 relative rounded-2xl overflow-hidden bg-[#090910] border border-white/[0.1] flex items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`data:image/jpeg;base64,${screenB64}`}
+                alt="Live shared product walkthrough"
+                className="w-full h-full object-contain"
+              />
+
+              {/* ROI Overlay Card */}
+              {roiCard && (
+                <div className="absolute top-3.5 right-3.5 w-76 rounded-2xl bg-zinc-950/95 border border-teal-500/40 p-4 shadow-2xl backdrop-blur">
+                  <div className="flex items-center justify-between mb-1.5">
+                    <span className="text-[11px] font-semibold text-teal-300 uppercase tracking-wider">
+                      Estimated Naira ROI
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onCloseRoi}
+                      className="text-[11px] text-zinc-400 hover:text-white"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="text-xl font-bold text-white">
+                    ₦{roiCard.estimated_monthly_value_ngn.toLocaleString()}
+                    <span className="text-xs font-normal text-zinc-400"> / mo total impact</span>
+                  </div>
+                  {roiCard.revenue_leaking_ngn != null && roiCard.revenue_leaking_ngn > 0 && (
+                    <div className="mt-1 text-xs font-medium text-amber-300">
+                      Revenue leaking recovered: ₦{roiCard.revenue_leaking_ngn.toLocaleString()}/mo
+                    </div>
+                  )}
+                  <div className="text-[11px] text-zinc-300 mt-1.5 space-y-0.5">
+                    <div>
+                      {roiCard.team_size} reps · {roiCard.total_weekly_hours_saved} hrs/wk recovered
+                    </div>
+                    <div className="font-semibold text-emerald-300">
+                      Net ROI: {roiCard.estimated_net_monthly_ngn >= 0 ? "+" : "-"}₦
+                      {Math.abs(roiCard.estimated_net_monthly_ngn).toLocaleString()}/mo
+                      {roiCard.payback_days ? ` (~${roiCard.payback_days}d payback)` : ""}
+                    </div>
+                  </div>
+                  <p className="text-[10px] text-zinc-400 mt-2 border-t border-zinc-800 pt-1.5">
+                    {roiCard.note}
+                  </p>
+                </div>
+              )}
             </div>
-            <p className="text-xs text-zinc-400">
-              Ask MetaMate to &ldquo;show leads&rdquo;, &ldquo;add a new lead&rdquo;,
-              &ldquo;open deals pipeline&rdquo;, or &ldquo;show revenue reports&rdquo; to drive
-              Orbit CRM live on screen.
-            </p>
-            <div className="flex flex-wrap justify-center gap-2 pt-2">
-              {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  type="button"
-                  onClick={() => onQuickPrompt(prompt)}
-                  className="text-xs px-3 py-1.5 rounded-full bg-zinc-800 hover:bg-violet-600/30 border border-zinc-700 text-zinc-200 transition"
-                >
-                  {prompt}
-                </button>
-              ))}
+
+            <div className="lg:col-span-3 flex flex-row lg:flex-col gap-3 min-h-0 justify-center">
+              <AgentVideoTile
+                persona={persona}
+                orbState={orbState}
+                humanJoined={humanJoined}
+                compact
+              />
+              <HumanVideoTile
+                camOn={camOn}
+                camStream={camStream}
+                prospectLabel={prospectLabel}
+                userSpeaking={userSpeaking}
+                compact
+              />
             </div>
           </div>
         )}
 
-        {/* ROI Overlay Card */}
-        {roiCard && (
-          <div className="absolute top-4 right-4 w-72 rounded-2xl bg-zinc-950/95 border border-teal-500/40 p-4 shadow-2xl backdrop-blur">
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-semibold text-teal-300 uppercase tracking-wider">
-                Estimated Naira ROI
-              </span>
-              <button
-                type="button"
-                onClick={onCloseRoi}
-                className="text-[11px] text-zinc-400 hover:text-white"
-              >
-                Close
-              </button>
+        {/* Sleek Captions Pill (when enabled and speech exists) */}
+        {showCaptions && (latestCaption || interimSpeech) && (
+          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,660px)] z-10">
+            <div className="rounded-xl bg-black/75 border border-white/[0.12] px-4 py-2 backdrop-blur-md shadow-xl text-center">
+              {interimSpeech ? (
+                <p className="text-xs sm:text-sm text-[#E9C8FF] truncate">{interimSpeech}</p>
+              ) : latestCaption ? (
+                <p className="text-xs sm:text-sm text-white/95 line-clamp-2 leading-snug">
+                  <span className="font-semibold text-[#C69AFF] mr-1.5">
+                    {latestCaption.speaker}:
+                  </span>
+                  {latestCaption.text}
+                </p>
+              ) : null}
             </div>
-            <div className="text-2xl font-bold text-white">
-              ₦{roiCard.estimated_monthly_value_ngn.toLocaleString()}
-              <span className="text-xs font-normal text-zinc-400"> / mo value</span>
-            </div>
-            <div className="text-xs text-zinc-300 mt-2 space-y-1">
-              <div>Team size: {roiCard.team_size} reps</div>
-              <div>Time recovered: {roiCard.total_weekly_hours_saved} hrs/week</div>
-              <div>Growth plan est.: ₦{roiCard.estimated_plan_cost_ngn.toLocaleString()}/mo</div>
-            </div>
-            <p className="text-[10px] text-zinc-400 mt-2 border-t border-zinc-800 pt-2">
-              {roiCard.note}
-            </p>
-          </div>
-        )}
-
-        {/* Live captions bar */}
-        {showCaptions && latestCaption && (
-          <div className="absolute bottom-4 left-4 right-4 rounded-xl bg-zinc-950/88 border border-zinc-800 px-4 py-3 backdrop-blur-md">
-            <div className="flex items-center gap-2 mb-1">
-              <span className="text-[11px] font-semibold text-violet-300">
-                {latestCaption.speaker}
-              </span>
-              <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300">
-                {activeLangShort}
-              </span>
-            </div>
-            <p className="text-sm text-zinc-100 leading-snug">{latestCaption.text}</p>
           </div>
         )}
       </div>
 
-      {/* Quick prompts + message input (mock STT / fallback chat) */}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSubmitMessage();
-        }}
-        className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl p-2"
-      >
-        <input
-          data-testid="call-chat-input"
-          value={inputText}
-          onChange={(e) => onInputChange(e.target.value)}
-          placeholder={
-            interimSpeech
-              ? `Hearing: "${interimSpeech}"...`
-              : `Speak or type in ${activeLangLabel}... (e.g. "Show me leads", "Go to reports", "Show pricing")`
-          }
-          className="flex-1 bg-transparent px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none"
-        />
-        {interimSpeech && (
-          <span className="hidden sm:inline-block text-[11px] px-2 py-1 rounded bg-[#A66BFF]/20 text-[#A66BFF] truncate max-w-[200px]">
-            Listening: &ldquo;{interimSpeech}&rdquo;
-          </span>
-        )}
-        <button
-          data-testid="call-chat-send"
-          type="submit"
-          className="rounded-lg bg-[#FFF21A] hover:bg-[#f2e400] px-4 py-2 text-xs font-bold text-[#171717] flex items-center gap-1.5"
+      {/* Optional Minimal Text Input Popover (toggled from dock) */}
+      {(showTextInput || sending) && (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSubmitMessage();
+          }}
+          className="mx-auto w-full max-w-xl shrink-0 flex items-center gap-2 bg-[#141420]/95 border border-white/[0.14] focus-within:border-[#9147FF]/70 rounded-full px-4 py-1.5 shadow-xl"
         >
-          <Send className="h-3.5 w-3.5" />
-          {sending ? "Interrupt / Send" : "Send"}
-        </button>
-      </form>
+          <input
+            data-testid="call-chat-input"
+            value={inputText}
+            onChange={(e) => onInputChange(e.target.value)}
+            placeholder="Type a question..."
+            className="flex-1 bg-transparent py-1 text-sm text-white placeholder:text-white/40 focus:outline-none"
+          />
+          <button
+            data-testid="call-chat-send"
+            type="submit"
+            disabled={!inputText.trim() && !sending}
+            className="px-4 py-1.5 rounded-full bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 transition"
+          >
+            <Send className="h-3 w-3" />
+            {sending ? "Stop" : "Send"}
+          </button>
+        </form>
+      )}
     </section>
   );
 }

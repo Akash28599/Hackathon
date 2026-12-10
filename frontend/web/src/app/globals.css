@@ -2,16 +2,26 @@
 
 :root {
   color-scheme: dark;
+  --mm-bg: #090910;
+  --mm-bg-secondary: #11111b;
+  --mm-card: #171722;
+  --mm-purple: #9147ff;
+  --mm-lavender: #c69aff;
+  --mm-highlight: #e9c8ff;
+  --mm-text: #ffffff;
+  --mm-text-muted: #a5a2b5;
   --brand-lemon: #fff21a;
-  --brand-charcoal: #171717;
-  --brand-lavender: #a66bff;
   --brand-teal: #14b8a6;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
-  background-color: #171717;
-  color: #f4f4f5;
-  font-family: Inter, system-ui, -apple-system, sans-serif;
+  background-color: #090910;
+  color: #ffffff;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
 @media print {

@@ -17,6 +17,7 @@ interface CallReportResponse {
     language: string;
     intent_score: number;
     is_after_hours: boolean;
+    started_at?: string;
   };
   report: {
     summary: string;
@@ -28,13 +29,24 @@ interface CallReportResponse {
     bant: Record<string, string>;
     intent_score: number;
     buying_signals: string[];
-    next_step: Record<string, unknown>;
+    next_step: Record<string, unknown> | null;
     owner: string;
     follow_up_email: string;
-    knowledge_suggestions: Array<{ q: string; a: string }>;
+    knowledge_suggestions: Array<{ q: string; a: string; source_quote?: string }>;
   } | null;
   transcript: Array<{ speaker: string; role: string; text: string; lang: string; latency_ms?: number }>;
   quality: { avg_latency_ms: number; total_cost_usd: number };
+}
+
+function formatOffset(startedAt?: string, eventTs?: string): string | null {
+  if (!startedAt || !eventTs) return null;
+  const startMs = Date.parse(startedAt);
+  const evtMs = Date.parse(eventTs);
+  if (Number.isNaN(startMs) || Number.isNaN(evtMs)) return null;
+  const totalSec = Math.max(0, Math.round((evtMs - startMs) / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `+${mins}:${String(secs).padStart(2, "0")}`;
 }
 
 export default function CallReportPage() {
@@ -107,17 +119,27 @@ export default function CallReportPage() {
                   {rep.questions.length === 0 ? (
                     <p className="text-xs text-zinc-500">No explicit questions logged.</p>
                   ) : (
-                    rep.questions.map((q, i) => (
-                      <div
-                        key={i}
-                        className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs flex items-center justify-between"
-                      >
-                        <span className="text-zinc-200">{q.text}</span>
-                        <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 ml-2 shrink-0">
-                          {q.answered_by}
-                        </span>
-                      </div>
-                    ))
+                    rep.questions.map((q, i) => {
+                      const offset = formatOffset(data?.call.started_at, q.ts);
+                      return (
+                        <div
+                          key={i}
+                          className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div className="text-zinc-200">
+                            {offset && (
+                              <span className="font-mono text-[11px] text-violet-400 mr-2">
+                                {offset}
+                              </span>
+                            )}
+                            <span>{q.text}</span>
+                          </div>
+                          <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 shrink-0">
+                            {q.answered_by}
+                          </span>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
 
@@ -127,15 +149,23 @@ export default function CallReportPage() {
                       <AlertTriangle className="h-3.5 w-3.5" />
                       Confusion Points Detected
                     </div>
-                    {rep.confusion_points.map((cp, i) => (
-                      <div
-                        key={i}
-                        className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-100"
-                      >
-                        <div className="font-semibold">{cp.reason}</div>
-                        <div className="opacity-80 mt-0.5">&ldquo;{cp.quote}&rdquo;</div>
-                      </div>
-                    ))}
+                    {rep.confusion_points.map((cp, i) => {
+                      const offset = formatOffset(data?.call.started_at, cp.ts);
+                      return (
+                        <div
+                          key={i}
+                          className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-100"
+                        >
+                          <div className="font-semibold flex items-center justify-between gap-2">
+                            <span>{cp.reason}</span>
+                            {offset && (
+                              <span className="font-mono text-[11px] text-amber-300">{offset}</span>
+                            )}
+                          </div>
+                          <div className="opacity-80 mt-0.5">&ldquo;{cp.quote}&rdquo;</div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
@@ -145,14 +175,24 @@ export default function CallReportPage() {
                       <UserCheck className="h-3.5 w-3.5" />
                       Human Handoffs
                     </div>
-                    {rep.handoffs.map((h, i) => (
-                      <div
-                        key={i}
-                        className="rounded-xl bg-teal-500/10 border border-teal-500/30 p-3 text-xs text-teal-100"
-                      >
-                        <strong>{h.person}</strong> ({h.role}) — {h.reason}
-                      </div>
-                    ))}
+                    {rep.handoffs.map((h, i) => {
+                      const offset = formatOffset(data?.call.started_at, h.ts);
+                      return (
+                        <div
+                          key={i}
+                          className="rounded-xl bg-teal-500/10 border border-teal-500/30 p-3 text-xs text-teal-100 flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <strong>{h.person}</strong> ({h.role}) — {h.reason}
+                          </div>
+                          {offset && (
+                            <span className="font-mono text-[11px] text-teal-300 shrink-0">
+                              {offset}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -180,13 +220,19 @@ export default function CallReportPage() {
             <div className="lg:col-span-5 space-y-6">
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
                 <h2 className="text-sm font-semibold text-white">Next Step & Owner</h2>
-                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                  <span>
-                    <strong>{String(rep.next_step?.type ?? "proposal").toUpperCase()}</strong> · Owner:{" "}
-                    {rep.owner}
-                  </span>
-                </div>
+                {rep.next_step ? (
+                  <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>
+                      <strong>{String(rep.next_step.type ?? "Next Step").toUpperCase()}</strong> ·{" "}
+                      {String(rep.next_step.when || "Confirmed")} · Owner: {rep.owner}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 text-xs text-zinc-400">
+                    No next step confirmed yet · Owner: {rep.owner}
+                  </div>
+                )}
                 <div className="text-xs text-zinc-400 space-y-1">
                   <div>
                     <strong>Intent Score:</strong> {rep.intent_score}/100

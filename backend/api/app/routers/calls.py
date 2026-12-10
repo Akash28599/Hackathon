@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
-from agent.tools.handoff import generate_livekit_token
+from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
 from app.models import (
     Call,
     CallEvent,
@@ -41,11 +41,13 @@ class JoinCallRequest(BaseModel):
     role: str = "prospect"  # prospect | team
     persona_role: str = ""
     team_member_id: str | None = None
+    invite_code: str = ""
 
 
 class ProspectMessageRequest(BaseModel):
     text: str
     speaker_name: str | None = None
+    speaker_role: str = "prospect"
 
 
 def _rt(request: Request) -> CallRuntimeManager:
@@ -55,7 +57,8 @@ def _rt(request: Request) -> CallRuntimeManager:
 @router.post("/api/calls")
 async def create_call(body: CreateCallRequest, request: Request) -> dict[str, Any]:
     rt = _rt(request)
-    product_id, _, _, _ = await rt.load_setup_context()
+    setup_ctx = await rt.load_setup_context()
+    product_id = setup_ctx[0]
     call_id = str(uuid4())
     room_name = f"metamate-{call_id[:8]}"
     has_lk = rt.agent_config.has_livekit()
@@ -96,7 +99,19 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         role="prospect",
         config=rt.agent_config,
     )
-    greeting = await rt.start_call_session(call_row=call_row, start_browser=body.start_browser)
+    greeting = await rt.start_call_session(
+        call_row=call_row,
+        start_browser=body.start_browser,
+        setup_context=setup_ctx,
+        participants=[
+            {
+                "identity": prospect_identity,
+                "name": participant.name,
+                "role": participant.role,
+                "persona_role": participant.persona_role,
+            }
+        ],
+    )
 
     return {
         "call_id": call_id,
@@ -143,6 +158,42 @@ async def list_calls(request: Request) -> dict[str, Any]:
 @router.get("/api/calls/{call_id}")
 async def get_call(call_id: str, request: Request) -> dict[str, Any]:
     rt = _rt(request)
+    session = rt.sessions.get(call_id)
+    meta = rt.active_call_meta.get(call_id)
+    if session is not None and meta is not None:
+        latest_frame = session.browser.latest_frame_b64 if session.browser else None
+        st = session.state
+        return {
+            "call": {
+                "id": call_id,
+                "room_name": meta["room_name"],
+                "status": "active",
+                "mode": meta["mode"],
+                "language": st.language,
+                "prospect_name": str(st.prospect.get("name", "")),
+                "prospect_company": str(st.prospect.get("company", "")),
+                "prospect_role": str(st.prospect.get("role", "")),
+                "team_size": st.prospect.get("team_size"),
+                "bant": st.bant,
+                "intent_score": st.intent_score,
+                "active_agent": st.active_agent,
+                "current_page": st.current_page,
+                "features_shown": st.features_shown,
+                "next_step": st.next_step,
+                "started_at": meta["started_at"],
+                "ended_at": None,
+            },
+            "participants": meta.get("participants", []),
+            "transcript": st.transcript,
+            "events": rt.active_call_events.get(call_id, []),
+            "handoffs": st.handoffs,
+            "latest_frame_b64": latest_frame,
+            "latest_audio_b64": session.latest_audio_b64,
+            "latest_audio_mime": session.latest_audio_mime,
+            "has_report": False,
+            "has_proposal": False,
+        }
+
     async with rt.db.session() as db_sess:
         call_row = (
             await db_sess.execute(select(Call).where(col(Call.id) == call_id))
@@ -271,6 +322,28 @@ async def join_call(call_id: str, body: JoinCallRequest, request: Request) -> di
         if call_row is None:
             raise HTTPException(status_code=404, detail="Call not found")
 
+        if body.role == "team":
+            has_valid_code = bool(body.invite_code) and verify_team_invite_code(
+                call_id, body.invite_code, rt.agent_config
+            )
+            if body.invite_code and not has_valid_code:
+                raise HTTPException(status_code=403, detail="Invalid team invite code")
+            if not has_valid_code:
+                member_match = (
+                    await db_sess.execute(
+                        select(TeamMember).where(
+                            col(TeamMember.id) == body.team_member_id
+                            if body.team_member_id
+                            else col(TeamMember.name) == body.name
+                        )
+                    )
+                ).scalar_one_or_none()
+                if member_match is None:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Team join requires valid invite code or roster identity",
+                    )
+
         identity = f"{body.role}-{str(uuid4())[:6]}"
         db_sess.add(
             Participant(
@@ -319,6 +392,25 @@ async def join_call(call_id: str, body: JoinCallRequest, request: Request) -> di
     )
 
     session = rt.sessions.get(call_id)
+    meta = rt.active_call_meta.get(call_id)
+    if meta is not None:
+        meta_parts = meta.setdefault("participants", [])
+        part_entry = {
+            "identity": identity,
+            "name": body.name,
+            "role": body.role,
+            "persona_role": body.persona_role,
+        }
+        meta_parts.append(part_entry)
+    if session is not None:
+        session.state.participants.append(
+            {
+                "identity": identity,
+                "name": body.name,
+                "role": body.role,
+                "persona_role": body.persona_role,
+            }
+        )
     intro_data = None
     if body.role == "team" and session is not None:
         intro_data = await session.announce_human_joined(
@@ -352,7 +444,11 @@ async def post_message(
     session = rt.sessions.get(call_id)
     if session is None:
         raise HTTPException(status_code=404, detail="Active call session not found")
-    return await session.handle_prospect_message(body.text, speaker_name=body.speaker_name)
+    return await session.handle_prospect_message(
+        body.text,
+        speaker_name=body.speaker_name,
+        speaker_role=body.speaker_role,
+    )
 
 
 @router.post("/api/calls/{call_id}/end")
@@ -398,11 +494,15 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 text = str(msg.get("text", "")).strip()
                 if text:
                     await session.handle_prospect_message(
-                        text, speaker_name=msg.get("speaker_name")
+                        text,
+                        speaker_name=msg.get("speaker_name"),
+                        speaker_role=str(msg.get("speaker_role", "prospect")),
                     )
             elif msg_type == "language.set":
                 code = str(msg.get("code", "en-NG"))
                 await session.executor.execute("set_language", {"code": code})
+            elif msg_type == "turn.cancel":
+                session.cancel_active_turn()
             elif msg_type == "human.request":
                 await session.executor.execute(
                     "request_human",

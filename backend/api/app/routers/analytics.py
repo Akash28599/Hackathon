@@ -38,14 +38,43 @@ async def get_analytics_overview(request: Request) -> dict[str, Any]:
         handoffs = (await db_sess.execute(select(Handoff))).scalars().all()
         costs = (await db_sess.execute(select(UsageCost))).scalars().all()
         turns = (await db_sess.execute(select(TranscriptTurn))).scalars().all()
+        demo_events = (
+            (
+                await db_sess.execute(
+                    select(CallEvent)
+                    .where(col(CallEvent.event_type) == "skill.executed")
+                    .order_by(col(CallEvent.ts))
+                )
+            )
+            .scalars()
+            .all()
+        )
 
     total_demos = len(calls)
     after_hours = sum(1 for c in calls if c.is_after_hours)
     next_steps = sum(1 for c in calls if c.next_step_json)
     avg_intent = round(sum(c.intent_score for c in calls) / total_demos, 1) if total_demos else 0.0
 
-    latencies = [float(t.latency_ms) for t in turns if t.latency_ms is not None]
+    # Measure only real turn latencies (greetings have None / omitted latency_ms).
+    latencies = [
+        float(t.latency_ms) for t in turns if t.latency_ms is not None and t.latency_ms > 0
+    ]
     avg_latency_ms = round(sum(latencies) / len(latencies), 1) if latencies else 0.0
+
+    first_demo_by_call: dict[str, Any] = {}
+    for ev in demo_events:
+        if ev.call_id not in first_demo_by_call:
+            first_demo_by_call[ev.call_id] = ev.ts
+    time_to_demo_samples = [
+        max(0.1, (first_demo_by_call[c.id] - c.started_at).total_seconds())
+        for c in calls
+        if c.id in first_demo_by_call and first_demo_by_call[c.id] >= c.started_at
+    ]
+    time_to_demo_seconds = (
+        round(sum(time_to_demo_samples) / len(time_to_demo_samples), 1)
+        if time_to_demo_samples
+        else None
+    )
 
     total_cost_usd = round(sum(float(c.estimated_cost_usd) for c in costs), 5)
     avg_cost_usd = round(total_cost_usd / total_demos, 5) if total_demos else 0.0
@@ -72,7 +101,7 @@ async def get_analytics_overview(request: Request) -> dict[str, Any]:
             "avg_cost_per_call_usd": avg_cost_usd,
             "rate_limit_hits": rate_limit_hits,
             "fallbacks_count": fallbacks,
-            "time_to_demo_seconds": 3.0,
+            "time_to_demo_seconds": time_to_demo_seconds,
         },
         "calls": [
             {

@@ -22,6 +22,7 @@ export default function CallRoomPage() {
 
   const participantRole = searchParams.get("role") === "team" ? "team" : "prospect";
   const memberName = searchParams.get("member") || "Amaka Okafor";
+  const inviteCode = searchParams.get("code") || "";
 
   const [mode, setMode] = useState<"mock" | "livekit">("mock");
   const [language, setLanguage] = useState("en-NG");
@@ -38,36 +39,44 @@ export default function CallRoomPage() {
   const [handoffToast, setHandoffToast] = useState<string | null>(null);
   const [humanJoined, setHumanJoined] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(true);
-  const [showBrain, setShowBrain] = useState(true);
+  const [showBrain, setShowBrain] = useState(false);
+  const [showTextInput, setShowTextInput] = useState(false);
+  const [viewMode, setViewMode] = useState<"video" | "demo">("video");
   const [camOn, setCamOn] = useState(false);
+  const [camStream, setCamStream] = useState<MediaStream | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [prospectName, setProspectName] = useState("You");
   const [inputText, setInputText] = useState("");
   const [sending, setSending] = useState(false);
   const [ending, setEnding] = useState(false);
   const [lkToken, setLkToken] = useState<string>("");
   const [lkUrl, setLkUrl] = useState<string>(process.env.NEXT_PUBLIC_LIVEKIT_URL || "");
-  const [lkConnected, setLkConnected] = useState(false);
+  const [, setLkConnected] = useState(false);
   const [lkScreenActive, setLkScreenActive] = useState(false);
-  const [remotePeers, setRemotePeers] = useState<LiveKitParticipantSummary[]>([]);
+  const [, setRemotePeers] = useState<LiveKitParticipantSummary[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const camStreamRef = useRef<MediaStream | null>(null);
   const micActiveRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const turnSeqRef = useRef(0);
 
   const pushTrace = useCallback(
     (kind: BrainTraceItem["kind"], label: string, detail: string) => {
-      setBrainTraces((prev) => [
-        {
-          id: `${Date.now()}-${Math.random()}`,
-          kind,
-          label,
-          detail,
-          ts: new Date().toLocaleTimeString(),
-        },
-        ...prev.slice(0, 24),
-      ]);
+      setBrainTraces((prev) => {
+        if (prev[0]?.label === label && prev[0]?.detail === detail) {
+          return prev;
+        }
+        return [
+          {
+            id: `${Date.now()}-${Math.random()}`,
+            kind,
+            label,
+            detail,
+            ts: new Date().toLocaleTimeString(),
+          },
+          ...prev.slice(0, 24),
+        ];
+      });
     },
     []
   );
@@ -96,6 +105,9 @@ export default function CallRoomPage() {
       if (!clean) return;
       const mySeq = ++turnSeqRef.current;
       stopAgentSpeech(abortControllerRef.current !== null);
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: "turn.cancel" }));
+      }
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -108,7 +120,8 @@ export default function CallRoomPage() {
           signal: controller.signal,
           body: JSON.stringify({
             text: clean,
-            speaker_name: participantRole === "team" ? memberName : undefined,
+            speaker_name: humanJoined || participantRole === "team" ? memberName : undefined,
+            speaker_role: humanJoined ? "team" : "prospect",
           }),
         });
       } catch {
@@ -130,7 +143,7 @@ export default function CallRoomPage() {
     sendMessageRef.current = sendProspectMessage;
   }, [sendProspectMessage]);
 
-  const { micOn, interimSpeech, toggleMic, restartForLanguage } = useContinuousMic({
+  const { micOn, userSpeaking, interimSpeech, toggleMic, restartForLanguage } = useContinuousMic({
     language,
     micActiveRef,
     isAgentAudioPlaying: () => Boolean(audioRef.current && !audioRef.current.paused),
@@ -160,11 +173,20 @@ export default function CallRoomPage() {
     }>(`/api/calls/${callId}`)
       .then((data) => {
         if (!active) return;
-        setMode(data.call.mode);
-        setLanguage(data.call.language || "en-NG");
-        setPersona(data.call.active_agent || "metamate");
-        setIntentScore(data.call.intent_score ?? 35);
-        setCurrentPage(data.call.current_page || "/dashboard");
+        const callRec = data.call as {
+          mode: "mock" | "livekit";
+          language: string;
+          active_agent: AgentPersona;
+          intent_score: number;
+          current_page: string;
+          prospect_name?: string;
+        };
+        setMode(callRec.mode);
+        setLanguage(callRec.language || "en-NG");
+        setPersona(callRec.active_agent || "metamate");
+        setIntentScore(callRec.intent_score ?? 35);
+        setCurrentPage(callRec.current_page || "/dashboard");
+        if (callRec.prospect_name) setProspectName(callRec.prospect_name);
         const list = data.transcript ?? [];
         setTranscript(list);
         if (data.latest_frame_b64) setScreenB64(data.latest_frame_b64);
@@ -181,7 +203,12 @@ export default function CallRoomPage() {
     if (participantRole === "team") {
       void apiFetch<{ token?: string; livekit_url?: string }>(`/api/calls/${callId}/join`, {
         method: "POST",
-        body: JSON.stringify({ name: memberName, role: "team", persona_role: "specialist" }),
+        body: JSON.stringify({
+          name: memberName,
+          role: "team",
+          persona_role: "specialist",
+          invite_code: inviteCode,
+        }),
       })
         .then((res) => {
           if (!active) return;
@@ -191,7 +218,9 @@ export default function CallRoomPage() {
             setLkUrl(res.livekit_url);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (active) setHumanJoined(null);
+        });
     } else {
       const saved = sessionStorage.getItem(`metamate_lk_${callId}`);
       if (saved) {
@@ -228,7 +257,7 @@ export default function CallRoomPage() {
     return () => {
       active = false;
     };
-  }, [callId, memberName, participantRole, playVoice]);
+  }, [callId, inviteCode, memberName, participantRole, playVoice]);
 
   // Real-time WebSocket call room connection
   useEffect(() => {
@@ -271,14 +300,22 @@ export default function CallRoomPage() {
           if (typeof data.latest_frame_b64 === "string") setScreenB64(data.latest_frame_b64);
         } else if (msg.type === "transcript.turn") {
           const turn = data as unknown as TranscriptTurn;
-          setTranscript((prev) => [...prev, turn]);
+          setTranscript((prev) =>
+            prev.some((t) => t.ts === turn.ts && t.text === turn.text) ? prev : [...prev, turn]
+          );
           if (typeof turn.latency_ms === "number") setLastLatencyMs(turn.latency_ms);
           if (turn.role === "metamate" || turn.role === "ava") {
             if (staleAudioSkipsRef.current > 0) {
               staleAudioSkipsRef.current -= 1;
             } else {
               const turnKey = `${turn.ts || ""}:${turn.text}`;
-              playVoice(turn.audio_b64, turn.audio_mime, turn.text, turnKey);
+              playVoice(
+                turn.audio_b64,
+                turn.audio_mime,
+                turn.text,
+                turnKey,
+                Boolean(turn.step_sync)
+              );
             }
           }
         } else if (msg.type === "orb.state") {
@@ -295,6 +332,7 @@ export default function CallRoomPage() {
           setLanguage(code);
           pushTrace("switch", "Language Switch", `Active language: ${String(data.label || code)}`);
         } else if (msg.type === "roi.overlay") {
+          setViewMode("demo");
           setRoiCard(data as unknown as RoiOverlay);
           pushTrace(
             "tool",
@@ -304,12 +342,14 @@ export default function CallRoomPage() {
         } else if (msg.type === "guardrail.blocked") {
           pushTrace("guardrail", "Guardrail Blocked", String(data.reason || "Restricted action"));
         } else if (msg.type === "skill.step") {
-          pushTrace(
-            "tool",
-            `Step ${String(data.step)}/${String(data.total)}`,
-            String(data.caption || data.action)
-          );
+          setViewMode("demo");
+          const stepTitle =
+            data.action === "plan" || data.step === "Think & Plan"
+              ? String(data.step || "Think & Plan")
+              : `Step ${String(data.step)}/${String(data.total)}`;
+          pushTrace("tool", stepTitle, String(data.caption || data.action));
         } else if (msg.type === "skill.executed") {
+          setViewMode("demo");
           setCurrentPage(String(data.page || "/dashboard"));
           pushTrace(
             "tool",
@@ -319,10 +359,13 @@ export default function CallRoomPage() {
         } else if (msg.type === "handoff.requested") {
           const person = String(data.person || "Sales Specialist");
           const slot = data.calendar_slot as string | undefined;
+          const status = String(data.status || "");
           setHandoffToast(
             slot
               ? `Teammate busy — booked for ${slot}, calendar invite sent`
-              : `${person} (${String(data.role || "sales")}) notified on Slack & joining (~1 min)`
+              : status === "calendar_unavailable"
+                ? `${person} notified on Slack (calendar availability unverified)`
+                : `${person} (${String(data.role || "sales")}) notified on Slack & joining (~1 min)`
           );
           setOrbState("handing_off");
           pushTrace("handoff", `Handoff -> ${person}`, String(data.reason || ""));
@@ -352,23 +395,42 @@ export default function CallRoomPage() {
     };
   }, [callId, playVoice, pushTrace, staleAudioSkipsRef]);
 
+  // Live recording elapsed timer (00:00)
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   // Optional local webcam preview when user toggles Camera
   useEffect(() => {
     if (!camOn) {
-      camStreamRef.current?.getTracks().forEach((t) => t.stop());
-      camStreamRef.current = null;
+      setCamStream((prev) => {
+        prev?.getTracks().forEach((t) => t.stop());
+        return null;
+      });
       return;
     }
+    let cancelled = false;
+    let activeStream: MediaStream | null = null;
     navigator.mediaDevices
       ?.getUserMedia({ video: true, audio: false })
       .then((stream) => {
-        camStreamRef.current = stream;
-        if (videoRef.current) videoRef.current.srcObject = stream;
+        if (cancelled) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        activeStream = stream;
+        setCamStream(stream);
       })
-      .catch(() => setCamOn(false));
+      .catch(() => {
+        if (!cancelled) setCamOn(false);
+      });
 
     return () => {
-      camStreamRef.current?.getTracks().forEach((t) => t.stop());
+      cancelled = true;
+      activeStream?.getTracks().forEach((t) => t.stop());
     };
   }, [camOn]);
 
@@ -415,21 +477,16 @@ export default function CallRoomPage() {
     () => (transcript.length ? transcript[transcript.length - 1] : null),
     [transcript]
   );
-  const activeLangObj = LANGUAGES.find((l) => l.code === language) ?? LANGUAGES[0];
 
   return (
-    <div className="min-h-screen bg-[#171717] text-zinc-100 flex flex-col">
+    <div className="h-screen overflow-hidden bg-[#090910] bg-[radial-gradient(ellipse_at_top_left,_rgba(145,71,255,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(198,154,255,0.12),_transparent_55%)] text-white flex flex-col">
       <CallHeader
         persona={persona}
         humanJoined={humanJoined}
-        mode={mode}
-        lkConnected={lkConnected}
-        remotePeersCount={remotePeers.length}
-        currentPage={currentPage}
+        elapsedSeconds={elapsedSeconds}
         audioBlocked={audioBlocked}
         voiceOn={voiceOn}
         onEnableAudio={replayPendingVoice}
-        lastLatencyMs={lastLatencyMs}
         language={language}
         onSwitchLanguage={switchLanguage}
         showBrain={showBrain}
@@ -437,7 +494,7 @@ export default function CallRoomPage() {
       />
 
       {handoffToast && (
-        <div className="mx-5 mt-3 rounded-xl bg-teal-500/15 border border-teal-500/40 px-4 py-2.5 text-xs text-teal-200 flex items-center justify-between">
+        <div className="mx-5 mt-1 rounded-xl bg-teal-500/15 border border-teal-500/40 px-4 py-2 text-xs text-teal-200 flex items-center justify-between">
           <span className="flex items-center gap-2 font-medium">
             <UserPlus className="h-4 w-4 text-teal-300" />
             {handoffToast}
@@ -452,27 +509,31 @@ export default function CallRoomPage() {
         </div>
       )}
 
-      <main className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4 p-4 min-h-0">
+      <main className="flex-1 flex flex-col lg:flex-row gap-3.5 px-4 pb-2 min-h-0 overflow-hidden max-w-7xl w-full mx-auto">
         <CallStage
           mode={mode}
           lkToken={lkToken}
           lkUrl={lkUrl}
           micOn={micOn}
           camOn={camOn}
+          camStream={camStream}
+          userSpeaking={userSpeaking}
+          persona={persona}
+          orbState={orbState}
+          prospectLabel={participantRole === "team" ? memberName : prospectName || "You"}
+          humanJoined={humanJoined}
+          viewMode={viewMode}
           onLkConnected={() => setLkConnected(true)}
           onParticipants={setRemotePeers}
           onScreenAvailable={setLkScreenActive}
           onAgentSwitch={setPersona}
           screenB64={screenB64}
           lkScreenActive={lkScreenActive}
-          currentPage={currentPage}
-          onQuickPrompt={(prompt) => void sendProspectMessage(prompt)}
           roiCard={roiCard}
           onCloseRoi={() => setRoiCard(null)}
           showCaptions={showCaptions}
           latestCaption={latestCaption}
-          activeLangLabel={activeLangObj.label}
-          activeLangShort={activeLangObj.short}
+          showTextInput={showTextInput}
           inputText={inputText}
           onInputChange={setInputText}
           interimSpeech={interimSpeech}
@@ -483,11 +544,6 @@ export default function CallRoomPage() {
         <BrainViewPanel
           orbState={orbState}
           persona={persona}
-          camOn={camOn}
-          videoRef={videoRef}
-          participantRole={participantRole}
-          memberName={memberName}
-          humanJoined={humanJoined}
           showBrain={showBrain}
           providerLabel={providerLabel}
           intentScore={intentScore}
@@ -504,6 +560,11 @@ export default function CallRoomPage() {
         onToggleVoice={() => setVoiceOn((v) => !v)}
         showCaptions={showCaptions}
         onToggleCaptions={() => setShowCaptions((v) => !v)}
+        viewMode={viewMode}
+        hasScreen={Boolean(screenB64 && !lkScreenActive)}
+        onToggleViewMode={() => setViewMode((m) => (m === "video" ? "demo" : "video"))}
+        showTextInput={showTextInput}
+        onToggleTextInput={() => setShowTextInput((v) => !v)}
         onRequestHuman={() => void requestHumanNow()}
         ending={ending}
         onEndCall={() => void endDemoCall()}

@@ -5,29 +5,54 @@ from __future__ import annotations
 from typing import Any
 
 
-async def list_interactive_elements(page: Any, limit: int = 35) -> list[dict[str, Any]]:
-    """Collect visible interactive elements with numbered indices and stable selector hints."""
+async def list_interactive_elements(page: Any, limit: int = 55) -> list[dict[str, Any]]:
+    """Collect visible interactive controls and highlightable page landmarks."""
     try:
         elements: list[dict[str, Any]] = await page.evaluate(
             """(maxItems) => {
-                const nodes = Array.from(
-                    document.querySelectorAll('a, button, input, select, textarea, [role="button"], [data-testid]')
-                );
+                const interactiveSel = 'a, button, input, select, textarea, [role="button"], [data-testid]';
+                const landmarkSel = 'h2, h3, tr, [role="listitem"], [role="region"]';
+                const modals = Array.from(
+                    document.querySelectorAll('[role="dialog"], [aria-modal="true"], .fixed.inset-0.z-50')
+                ).filter((m) => {
+                    const st = window.getComputedStyle(m);
+                    const r = m.getBoundingClientRect();
+                    return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                });
+                const scopeRoot = modals.length > 0 ? modals[modals.length - 1] : document;
+                let nodes = Array.from(scopeRoot.querySelectorAll(interactiveSel));
+                if (nodes.length === 0 && scopeRoot !== document) {
+                    nodes = Array.from(document.querySelectorAll(interactiveSel));
+                }
+                const seenNodes = new Set(nodes);
+                if (modals.length === 0) {
+                    for (const lm of scopeRoot.querySelectorAll(landmarkSel)) {
+                        if (!seenNodes.has(lm)) {
+                            nodes.push(lm);
+                            seenNodes.add(lm);
+                        }
+                    }
+                }
                 const visible = [];
                 for (const el of nodes) {
                     const rect = el.getBoundingClientRect();
                     if (rect.width <= 0 || rect.height <= 0) continue;
                     const style = window.getComputedStyle(el);
                     if (style.visibility === 'hidden' || style.display === 'none') continue;
-                    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().slice(0, 60);
+                    const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().slice(0, 90);
+                    const rawText = (el.innerText || aria || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
+                    const text = rawText.slice(0, 70);
                     const testid = el.getAttribute('data-testid') || '';
                     const href = el.getAttribute('href') || '';
-                    if (!text && !testid) continue;
+                    const title = (el.getAttribute('title') || '').trim().slice(0, 70);
+                    if (!text && !testid && !aria) continue;
                     visible.push({
                         index: visible.length + 1,
                         tag: el.tagName.toLowerCase(),
                         role: el.getAttribute('role') || '',
                         text,
+                        aria,
+                        title,
                         testid,
                         href,
                     });
@@ -46,7 +71,30 @@ def format_elements_summary(elements: list[dict[str, Any]]) -> str:
     """Format numbered interactive elements cleanly for LLM free-form selection."""
     lines: list[str] = []
     for item in elements:
-        label = item.get("text") or item.get("testid")
+        label = item.get("text") or item.get("aria") or item.get("testid")
         tid = f" [testid={item['testid']}]" if item.get("testid") else ""
-        lines.append(f'[{item["index"]}] {item["tag"]} "{label}"{tid}')
+        aria = f" ({item['aria']})" if item.get("aria") and item.get("aria") != label else ""
+        lines.append(f'[{item["index"]}] {item["tag"]} "{label}"{aria}{tid}')
     return "\n".join(lines)
+
+
+async def get_visible_page_text(page: Any, limit: int = 900) -> str:
+    """Return compact visible screen text so the planner can spot charts, KPIs, or labels dynamically."""
+    try:
+        raw: str = await page.evaluate(
+            """(maxLen) => {
+                const modals = Array.from(
+                    document.querySelectorAll('[role="dialog"], [aria-modal="true"], .fixed.inset-0.z-50')
+                ).filter((m) => {
+                    const st = window.getComputedStyle(m);
+                    const r = m.getBoundingClientRect();
+                    return st.display !== 'none' && st.visibility !== 'hidden' && r.width > 0 && r.height > 0;
+                });
+                const root = modals.length > 0 ? modals[modals.length - 1] : document.body;
+                return ((root && root.innerText) || '').replace(/\\s+/g, ' ').trim().slice(0, maxLen);
+            }""",
+            limit,
+        )
+        return raw.strip()
+    except Exception:
+        return ""

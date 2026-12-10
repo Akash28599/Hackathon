@@ -25,6 +25,7 @@ from agent.agents.deal_desk import generate_proposal  # noqa: E402
 from agent.agents.session_runner import ConversationSession  # noqa: E402
 from agent.browser.controller import BrowserController  # noqa: E402
 from agent.config import AgentConfig  # noqa: E402
+from agent.llm import LLMRouter  # noqa: E402
 from agent.state import CallState, EventBus, mask_pii  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DatabaseManager  # noqa: E402
@@ -55,11 +56,26 @@ class CallRuntimeManager:
         self.settings = settings
         self.db = db
         self.agent_config = AgentConfig()
+        self.llm_router = LLMRouter(self.agent_config)
         self.sessions: dict[str, ConversationSession] = {}
         self.call_sockets: dict[str, set[WebSocket]] = {}
         self.team_sockets: set[WebSocket] = set()
         self._last_frame_sent: dict[str, float] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        self._setup_lock = asyncio.Lock()
+        self._setup_cache: (
+            tuple[
+                float,
+                tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]],
+            ]
+            | None
+        ) = None
+        self._setup_ttl_seconds = 60.0
+        self.active_call_meta: dict[str, dict[str, Any]] = {}
+        self.active_call_events: dict[str, list[dict[str, Any]]] = {}
+
+    def invalidate_setup_cache(self) -> None:
+        self._setup_cache = None
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.create_task(coro)
@@ -89,54 +105,89 @@ class CallRuntimeManager:
 
     async def load_setup_context(
         self,
+        *,
+        force_refresh: bool = False,
     ) -> tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
-        async with self.db.session() as db_sess:
-            prod = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
-            pmap_row = (
-                await db_sess.execute(
-                    select(ProductMap)
-                    .where(col(ProductMap.is_active).is_(True))
-                    .order_by(desc(col(ProductMap.version)))
-                    .limit(1)
-                )
-            ).scalar_one_or_none()
-            team_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
-            rule_rows = (await db_sess.execute(select(RoutingRule))).scalars().all()
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and self._setup_cache is not None
+            and (now - self._setup_cache[0]) < self._setup_ttl_seconds
+        ):
+            return self._setup_cache[1]
 
-        product_id = prod.id if prod else None
-        product_map = dict(pmap_row.map_json) if pmap_row else dict(ORBIT_PRODUCT_MAP)
-        team_members = [
-            {
-                "id": m.id,
-                "name": m.name,
-                "role": m.role,
-                "email": m.email,
-                "calendar_id": m.calendar_id,
-                "slack_handle": m.slack_handle,
-                "is_available": m.is_available,
-            }
-            for m in team_rows
-        ]
-        routing_rules = [
-            {
-                "id": r.id,
-                "topic": r.topic,
-                "role": r.role,
-                "team_member_id": r.team_member_id,
-                "priority": r.priority,
-            }
-            for r in rule_rows
-        ]
-        return product_id, product_map, team_members, routing_rules
+        async with self._setup_lock:
+            now = time.monotonic()
+            if (
+                not force_refresh
+                and self._setup_cache is not None
+                and (now - self._setup_cache[0]) < self._setup_ttl_seconds
+            ):
+                return self._setup_cache[1]
+
+            async with self.db.session() as db_sess:
+                prod = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
+                pmap_row = (
+                    await db_sess.execute(
+                        select(ProductMap)
+                        .where(col(ProductMap.is_active).is_(True))
+                        .order_by(desc(col(ProductMap.version)))
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                team_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
+                rule_rows = (await db_sess.execute(select(RoutingRule))).scalars().all()
+
+            product_id = prod.id if prod else None
+            product_map = dict(pmap_row.map_json) if pmap_row else dict(ORBIT_PRODUCT_MAP)
+            team_members = [
+                {
+                    "id": m.id,
+                    "name": m.name,
+                    "role": m.role,
+                    "email": m.email,
+                    "calendar_id": m.calendar_id,
+                    "slack_handle": m.slack_handle,
+                    "is_available": m.is_available,
+                }
+                for m in team_rows
+            ]
+            routing_rules = [
+                {
+                    "id": r.id,
+                    "topic": r.topic,
+                    "role": r.role,
+                    "team_member_id": r.team_member_id,
+                    "priority": r.priority,
+                }
+                for r in rule_rows
+            ]
+            result = (product_id, product_map, team_members, routing_rules)
+            self._setup_cache = (time.monotonic(), result)
+            return result
 
     async def start_call_session(
         self,
         *,
         call_row: Call,
         start_browser: bool = True,
+        setup_context: (
+            tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None
+        ) = None,
+        participants: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Initialize ConversationSession + BrowserController and return initial greeting."""
-        _, product_map, team_members, routing_rules = await self.load_setup_context()
+        _, product_map, team_members, routing_rules = (
+            setup_context if setup_context is not None else await self.load_setup_context()
+        )
+        self.active_call_meta[call_row.id] = {
+            "id": call_row.id,
+            "room_name": call_row.room_name,
+            "status": call_row.status,
+            "mode": call_row.mode,
+            "started_at": call_row.started_at.isoformat(),
+            "participants": list(participants or []),
+        }
         state = CallState(
             call_id=call_row.id,
             room_name=call_row.room_name,
@@ -154,6 +205,22 @@ class CallRuntimeManager:
         bus = EventBus(call_row.id)
 
         async def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+            clean_evt_data = {
+                k: v
+                for k, v in (payload.get("data") or {}).items()
+                if k not in {"audio_b64", "audio_mime"}
+            }
+            ev_list = self.active_call_events.setdefault(call_row.id, [])
+            ev_list.append(
+                {
+                    "id": f"mem-{len(ev_list) + 1}",
+                    "type": event_type,
+                    "data": clean_evt_data,
+                    "ts": datetime.now(UTC).isoformat(),
+                }
+            )
+            if len(ev_list) > 40:
+                del ev_list[:-40]
             await self.broadcast_call(call_row.id, payload)
             if event_type in {
                 "handoff.requested",
@@ -175,7 +242,9 @@ class CallRuntimeManager:
             async def _on_frame(b64_jpeg: str) -> None:
                 now = time.monotonic()
                 prev = self._last_frame_sent.get(call_row.id, 0.0)
-                if now - prev < 0.09:  # cap ~11 fps over WebSocket
+                if (
+                    now - prev < 0.08
+                ):  # smooth ~12 fps cursor & scroll over WebSocket without saturating event loop
                     return
                 self._last_frame_sent[call_row.id] = now
                 await self.broadcast_call(
@@ -193,6 +262,7 @@ class CallRuntimeManager:
             team_members=team_members,
             routing_rules=routing_rules,
             config=self.agent_config,
+            llm_router=self.llm_router,
         )
         self.sessions[call_row.id] = session
         greeting = await session.start(start_browser=start_browser)
@@ -282,6 +352,8 @@ class CallRuntimeManager:
 
     async def end_call_session(self, call_id: str) -> dict[str, Any]:
         """Generate post-call Analyst report + Deal Desk proposal, persist, and reset demo sandbox."""
+        self.active_call_meta.pop(call_id, None)
+        self.active_call_events.pop(call_id, None)
         session = self.sessions.pop(call_id, None)
         _, product_map, _, _ = await self.load_setup_context()
 
@@ -434,6 +506,8 @@ class CallRuntimeManager:
         return now_lagos.hour < 8 or now_lagos.hour >= 18
 
     async def shutdown(self) -> None:
+        self.active_call_meta.clear()
+        self.active_call_events.clear()
         for cid in list(self.sessions):
             sess = self.sessions.pop(cid, None)
             if sess is not None:

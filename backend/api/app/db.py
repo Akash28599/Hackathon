@@ -122,8 +122,8 @@ def build_async_engine(raw_url: str) -> tuple[AsyncEngine, NormalizedDbConfig]:
     if cfg.use_null_pool:
         engine_kwargs["poolclass"] = NullPool
     else:
-        engine_kwargs["pool_size"] = 5
-        engine_kwargs["max_overflow"] = 5
+        engine_kwargs["pool_size"] = 2
+        engine_kwargs["max_overflow"] = 2
     return create_async_engine(cfg.sqlalchemy_url, **engine_kwargs), cfg
 
 

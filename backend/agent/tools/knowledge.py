@@ -79,41 +79,89 @@ def _tokens(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", text.lower()))
 
 
+_SPECIALIZED_QUERY_TERMS = frozenset(
+    {
+        "sap",
+        "erp",
+        "netsuite",
+        "workday",
+        "salesforce",
+        "hubspot",
+        "zoho",
+        "iso",
+        "hipaa",
+        "pci",
+        "gdpr",
+        "soc2",
+        "sso",
+        "saml",
+        "crypto",
+        "blockchain",
+        "bitcoin",
+        "hardware",
+        "drones",
+        "oauth",
+        "webhook",
+        "webhooks",
+    }
+)
+
+
 def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[str, Any]:
-    """Answer strictly from approved FAQ, public plans, features, or objections."""
+    """Answer strictly from approved FAQ, public plans, or matching features with strong overlap."""
     q_words = {w for w in _tokens(question) if len(w) > 2 and w not in _STOPWORDS}
+    special_terms = q_words & _SPECIALIZED_QUERY_TERMS
+    min_score = 2 if len(q_words) >= 3 else 1
 
     best_score = 0
     best_answer: str | None = None
     best_source = "approved_faq"
+    best_hay: set[str] = set()
 
     for faq in product_map.get("approved_faq", []):
         hay_tokens = _tokens(f"{faq.get('q', '')} {faq.get('a', '')}")
         score = len(q_words & hay_tokens)
-        if score > best_score:
+        if (
+            score >= min_score
+            and (not special_terms or (special_terms & hay_tokens))
+            and score > best_score
+        ):
             best_score = score
             best_answer = str(faq.get("a", ""))
             best_source = str(faq.get("source", "human-approved"))
+            best_hay = hay_tokens
 
     for obj in product_map.get("objections", []):
         hay_tokens = _tokens(f"{obj.get('type', '')} {obj.get('approved_answer', '')}")
         score = len(q_words & hay_tokens)
-        if score > best_score:
+        if (
+            score >= min_score
+            and (not special_terms or (special_terms & hay_tokens))
+            and score > best_score
+        ):
             best_score = score
             best_answer = str(obj.get("approved_answer", ""))
             best_source = "approved_objections"
+            best_hay = hay_tokens
 
     for feat in product_map.get("features", []):
         hay_tokens = _tokens(
             f"{feat.get('name', '')} {feat.get('description', '')} {feat.get('benefit', '')}"
         )
         score = len(q_words & hay_tokens)
-        if score > best_score:
+        if special_terms and not (special_terms & hay_tokens):
+            continue
+        if score >= min_score and score > best_score:
             best_score = score
             best_answer = f"{feat.get('name')}: {feat.get('description')} ({feat.get('benefit')})"
             best_source = "product_map"
+            best_hay = hay_tokens
 
-    if best_score == 0 or not best_answer:
+    if (
+        best_score < min_score
+        or not best_answer
+        or (special_terms and not (special_terms & best_hay))
+    ):
         return {
             "found": False,
             "answer": (

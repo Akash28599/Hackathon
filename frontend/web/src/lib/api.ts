@@ -24,6 +24,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
 export const LANGUAGES = [
   { code: "en-NG", label: "Nigerian English", short: "EN-NG", beta: false },
+  { code: "en-IN", label: "Indian English", short: "EN-IN", beta: false },
   { code: "pcm", label: "Nigerian Pidgin", short: "Pidgin", beta: true },
   { code: "yo", label: "Yorùbá", short: "YO", beta: false },
   { code: "ha", label: "Hausa", short: "HA", beta: true },

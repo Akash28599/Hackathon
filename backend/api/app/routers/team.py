@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
+from agent.tools.handoff import make_team_invite_code
 from app.models import Call, Handoff, KnowledgeSuggestion, ProductMap, RoutingRule, TeamMember
 from app.runtime import CallRuntimeManager
 
@@ -82,6 +83,7 @@ async def team_overview(request: Request) -> dict[str, Any]:
                 "slack_card": h.slack_payload_json,
                 "requested_at": h.requested_at.isoformat(),
                 "joined_at": h.joined_at.isoformat() if h.joined_at else None,
+                "team_invite_code": make_team_invite_code(h.call_id, rt.agent_config),
                 "call": {
                     "prospect_name": call_by_id[h.call_id].prospect_name,
                     "prospect_company": call_by_id[h.call_id].prospect_company,
@@ -246,6 +248,7 @@ async def review_knowledge_suggestion(
                     )
                 )
         await db_sess.commit()
+    rt.invalidate_setup_cache()
 
     return {"ok": True, "id": suggestion_id, "status": body.decision}
 

@@ -67,6 +67,7 @@ class CallState(BaseModel):
     recording_consent: bool = False
     unsure_count: int = 0
     coach_hint: str = ""
+    team_invite_code: str = ""
     usage: dict[str, Any] = Field(
         default_factory=lambda: {
             "prompt_tokens": 0,

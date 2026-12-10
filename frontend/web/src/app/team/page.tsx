@@ -29,6 +29,7 @@ interface TeamOverview {
     slack_card: Record<string, unknown>;
     requested_at: string;
     joined_at: string | null;
+    team_invite_code?: string;
     call: {
       prospect_name: string;
       prospect_company: string;
@@ -205,7 +206,7 @@ export default function TeamConsolePage() {
                     </div>
 
                     <Link
-                      href={`/call/${h.call_id}?role=team&member=${encodeURIComponent(h.person_name || "Amaka Okafor")}`}
+                      href={`/call/${h.call_id}?role=team&member=${encodeURIComponent(h.person_name || "Amaka Okafor")}&code=${encodeURIComponent(h.team_invite_code || "")}`}
                       className="rounded-xl bg-teal-600 hover:bg-teal-500 px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />

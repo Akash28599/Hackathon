@@ -9,6 +9,7 @@ const STAGES: DealStage[] = ["Discovery", "Proposal", "Negotiation", "Closed Won
 
 export default function DealsPage() {
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [notice, setNotice] = useState("");
 
   async function loadDeals() {
     const res = await fetch("/api/deals");
@@ -20,12 +21,13 @@ export default function DealsPage() {
     void loadDeals();
   }, []);
 
-  async function advanceDeal(id: string) {
+  async function advanceDeal(deal: Deal) {
     await fetch("/api/deals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "advance", id }),
+      body: JSON.stringify({ action: "advance", id: deal.id }),
     });
+    setNotice(`Moved "${deal.title}" to the next pipeline stage.`);
     await loadDeals();
   }
 
@@ -39,6 +41,7 @@ export default function DealsPage() {
         valueNgn: 6800000,
       }),
     });
+    setNotice('Created deal "Ikoyi Tech Fleet Expansion" (₦6,800,000) in Discovery.');
     await loadDeals();
   }
 
@@ -47,9 +50,17 @@ export default function DealsPage() {
       title="Kanban Deals Pipeline"
       subtitle="Move deals from Discovery to Closed Won and update live forecasts"
     >
-      <div className="flex justify-end mb-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div className="min-h-6 text-xs font-medium text-emerald-700">
+          {notice && (
+            <span className="inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1">
+              {notice}
+            </span>
+          )}
+        </div>
         <button
           data-testid="new-deal-btn"
+          aria-label="Create New Deal"
           type="button"
           onClick={createDeal}
           className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium flex items-center gap-2"
@@ -84,8 +95,9 @@ export default function DealsPage() {
                     {stage !== "Closed Won" && (
                       <button
                         data-testid={idx === 0 && stage === "Discovery" ? "deal-advance-btn" : `deal-advance-${deal.id}`}
+                        aria-label={`Advance ${deal.title} from ${stage} stage`}
                         type="button"
-                        onClick={() => advanceDeal(deal.id)}
+                        onClick={() => advanceDeal(deal)}
                         className="mt-3 w-full rounded-md bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-medium py-1.5 flex items-center justify-center gap-1"
                       >
                         Advance Stage

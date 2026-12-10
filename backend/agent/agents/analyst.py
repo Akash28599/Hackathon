@@ -23,50 +23,82 @@ async def generate_call_report(
     company = state.prospect.get("company") or "the prospect's team"
     prospect_name = state.prospect.get("name") or "there"
     owner_name = (state.owner or {}).get("name") or "Amaka Okafor"
-    features = state.features_shown or ["dashboard_overview"]
+    features = list(state.features_shown)
 
-    # Deterministic baseline report guarantees valid schema even offline/free-tier limit.
+    def _find_teammate_answer(after_ts: str | None) -> tuple[str, str] | None:
+        saw_anchor = after_ts is None
+        for idx, t in enumerate(state.transcript):
+            if not saw_anchor and str(t.get("ts", "")) >= str(after_ts or ""):
+                saw_anchor = True
+            if saw_anchor and t.get("role") == "team":
+                speaker = str(t.get("speaker") or owner_name)
+                ans_text = str(t.get("text") or "").strip()
+                if ans_text and not ans_text.lower().startswith(("metamate,", "@metamate")):
+                    return speaker, ans_text
+            # Also handle prospect follow-up right after a teammate joined cleanly
+            if saw_anchor and t.get("role") == "prospect" and "?" in str(t.get("text", "")):
+                for nxt in state.transcript[idx + 1 : idx + 3]:
+                    if nxt.get("role") == "team":
+                        return str(nxt.get("speaker") or owner_name), str(
+                            nxt.get("text") or ""
+                        ).strip()
+        return None
+
     questions = list(state.questions)
-    for turn in state.transcript:
+    for idx, turn in enumerate(state.transcript):
         if turn.get("role") == "prospect" and "?" in str(turn.get("text", "")):
             txt = str(turn["text"])
             if not any(q.get("text") == txt for q in questions):
-                questions.append(
-                    {
-                        "ts": turn.get("ts"),
-                        "text": txt,
-                        "answered_by": "human" if state.handoffs else state.active_agent,
-                    }
+                nxt_role = (
+                    state.transcript[idx + 1].get("role")
+                    if idx + 1 < len(state.transcript)
+                    else state.active_agent
                 )
+                ans_by = "human" if (nxt_role == "team" or state.handoffs) else str(nxt_role)
+                questions.append({"ts": turn.get("ts"), "text": txt, "answered_by": ans_by})
 
     knowledge_suggestions: list[dict[str, str]] = []
     for q in questions:
         if q.get("answered_by") in {"human", "human_needed"}:
-            knowledge_suggestions.append(
-                {
-                    "q": str(q.get("text", "")),
-                    "a": (
-                        f"Handled by {owner_name} during live handoff. Review and approve the "
-                        "official answer to add it to approved FAQ."
-                    ),
-                    "source_quote": str(q.get("text", "")),
-                }
-            )
+            team_ans = _find_teammate_answer(str(q.get("ts") or ""))
+            if team_ans is not None:
+                teammate, real_answer = team_ans
+                knowledge_suggestions.append(
+                    {
+                        "q": str(q.get("text", "")),
+                        "a": real_answer,
+                        "source_quote": f"{teammate}: {real_answer}",
+                    }
+                )
+            else:
+                knowledge_suggestions.append(
+                    {
+                        "q": str(q.get("text", "")),
+                        "a": (
+                            f"[Needs human review] Escalated to {owner_name} — add approved answer before publishing to FAQ."
+                        ),
+                        "source_quote": str(q.get("text", "")),
+                    }
+                )
 
     if state.handoffs and not knowledge_suggestions:
         first_h = state.handoffs[0]
-        knowledge_suggestions.append(
-            {
-                "q": str(first_h.get("reason", "Commercial/integration question")),
-                "a": f"Escalated to {first_h.get('person', owner_name)} ({first_h.get('role', 'sales')}). Add approved guidance if recurring.",
-                "source_quote": str(first_h.get("reason", "")),
-            }
-        )
+        team_ans = _find_teammate_answer(str(first_h.get("ts") or ""))
+        if team_ans is not None:
+            teammate, real_answer = team_ans
+            knowledge_suggestions.append(
+                {
+                    "q": str(first_h.get("reason", "Specialist handoff question")),
+                    "a": real_answer,
+                    "source_quote": f"{teammate}: {real_answer}",
+                }
+            )
 
+    shown_summary = ", ".join(features) if features else "initial discovery"
     baseline: dict[str, Any] = {
         "summary": (
             f"Live interactive demo for {company} in {state.language}. "
-            f"Showed {', '.join(features)} (intent score {state.intent_score}/100). "
+            f"Covered {shown_summary} (intent score {state.intent_score}/100). "
             + (
                 f"Handed off to {owner_name} for specialist follow-up."
                 if state.handoffs
@@ -89,13 +121,17 @@ async def generate_call_report(
         "bant": state.bant,
         "intent_score": state.intent_score,
         "buying_signals": state.buying_signals,
-        "next_step": state.next_step
-        or {"type": "proposal", "when": "Sent after call", "owner": owner_name},
-        "owner": owner_name,
+        "next_step": state.next_step,
+        "owner": owner_name if state.owner or state.handoffs or state.next_step else "Unassigned",
         "follow_up_email": (
             f"Hi {prospect_name},\n\nThank you for exploring {product_map.get('product', 'Orbit CRM')} "
-            f"with us today. We covered {', '.join(features)} tailored to {company}.\n\n"
-            f"Your dedicated owner {owner_name} will follow up on your next step.\n\nBest regards,\nMetaMate & {product_map.get('product', 'Orbit CRM')} Team"
+            f"with us today. We covered {shown_summary} tailored to {company}.\n\n"
+            + (
+                f"Your dedicated owner {owner_name} will follow up on your next step."
+                if state.next_step or state.handoffs
+                else "Reply to this note whenever you are ready to schedule a walkthrough with our team."
+            )
+            + f"\n\nBest regards,\nMetaMate & {product_map.get('product', 'Orbit CRM')} Team"
         ),
         "knowledge_suggestions": knowledge_suggestions,
     }

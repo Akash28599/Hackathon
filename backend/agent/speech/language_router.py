@@ -7,7 +7,7 @@ from typing import Any
 
 from ..config import AgentConfig, get_agent_config
 from .sarvam_plugin import SarvamSTT, SarvamTTS
-from .spitch_plugin import SpitchSTT, SpitchTTS
+from .spitch_plugin import SpitchSTT, SpitchTTS, spitch_voice_for
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +15,12 @@ SUPPORTED_LANGUAGES: dict[str, dict[str, Any]] = {
     "en-NG": {
         "label": "Nigerian English",
         "short": "EN-NG",
+        "provider": "deepgram/cartesia",
+        "beta": False,
+    },
+    "en-IN": {
+        "label": "Indian English",
+        "short": "EN-IN",
         "provider": "deepgram/cartesia",
         "beta": False,
     },
@@ -44,7 +50,7 @@ def build_speech_engines(
     if code in {"yo", "ha", "ig"}:
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()
         if spitch_key:
-            voice = "sade" if agent_persona == "metamate" else "funmi"
+            voice = spitch_voice_for(code, agent_persona)
             return SpitchSTT(api_key=spitch_key, language=code), SpitchTTS(
                 api_key=spitch_key, language=code, voice=voice
             )
@@ -74,7 +80,8 @@ def build_speech_engines(
                     api_key=dg_key,
                 )
             else:
-                stt_plugin = deepgram.STT(api_key=dg_key, language="en")
+                dg_lang = "en-IN" if code == "en-IN" else "en"
+                stt_plugin = deepgram.STT(api_key=dg_key, language=dg_lang)
         except Exception as exc:
             logger.warning("Deepgram STT init failed (%s)", type(exc).__name__)
     elif cfg.has_livekit():
