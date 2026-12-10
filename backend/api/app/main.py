@@ -64,9 +64,12 @@ def create_app(
     application.state.db = db
     application.state.runtime = runtime
 
+    configured_origins = [
+        o.strip().rstrip("/") for o in cfg.web_url.split(",") if o.strip()
+    ]
     cors_origins = list(
         {
-            cfg.web_url,
+            *configured_origins,
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         }
