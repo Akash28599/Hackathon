@@ -21,6 +21,14 @@ interface CallReportResponse {
   };
   report: {
     summary: string;
+    key_topics?: string[];
+    action_items?: string[];
+    speaker_stats?: {
+      user_turns?: number;
+      agent_turns?: number;
+      team_turns?: number;
+      total_turns?: number;
+    };
     questions: Array<{ ts?: string; text: string; answered_by: string }>;
     confusion_points: Array<{ ts?: string; reason: string; quote: string }>;
     objections: Array<{ type: string; text: string; resolved: boolean }>;
@@ -53,6 +61,8 @@ export default function CallReportPage() {
   const params = useParams<{ callId: string }>();
   const [data, setData] = useState<CallReportResponse | null>(null);
   const [copied, setCopied] = useState(false);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
+  const [speakerFilter, setSpeakerFilter] = useState<"all" | "user" | "agent">("all");
 
   useEffect(() => {
     void apiFetch<CallReportResponse>(`/api/analytics/${params.callId}`).then(setData);
@@ -66,6 +76,22 @@ export default function CallReportPage() {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   }
+
+  function copyTranscript() {
+    if (!data?.transcript?.length) return;
+    const text = data.transcript
+      .map((t) => `${t.role === "prospect" ? "You" : t.speaker}: ${t.text}`)
+      .join("\n");
+    void navigator.clipboard.writeText(text);
+    setCopiedTranscript(true);
+    setTimeout(() => setCopiedTranscript(false), 2000);
+  }
+
+  const filteredTranscript = (data?.transcript ?? []).filter((t) => {
+    if (speakerFilter === "user") return t.role === "prospect";
+    if (speakerFilter === "agent") return t.role !== "prospect";
+    return true;
+  });
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -96,8 +122,36 @@ export default function CallReportPage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-7 space-y-6">
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-                <h2 className="text-sm font-semibold text-white mb-2">Executive Summary</h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <h2 className="text-sm font-semibold text-white">Executive Summary & Analytics</h2>
+                  {rep.speaker_stats && (
+                    <span className="text-[11px] text-zinc-400">
+                      {rep.speaker_stats.user_turns ?? 0} User · {rep.speaker_stats.agent_turns ?? 0} AI
+                      {rep.speaker_stats.team_turns ? ` · ${rep.speaker_stats.team_turns} Team` : ""} turns
+                    </span>
+                  )}
+                </div>
                 <p className="text-sm text-zinc-300 leading-relaxed">{rep.summary}</p>
+                {rep.key_topics && rep.key_topics.length > 0 && (
+                  <div className="mt-4 pt-3 border-t border-zinc-800 space-y-1.5">
+                    <div className="text-xs font-medium text-zinc-400">Key Topics Discussed</div>
+                    <ul className="list-disc list-inside text-xs text-zinc-300 space-y-1">
+                      {rep.key_topics.map((topic, idx) => (
+                        <li key={idx}>{topic}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {rep.action_items && rep.action_items.length > 0 && (
+                  <div className="mt-3 pt-3 border-t border-zinc-800 space-y-1.5">
+                    <div className="text-xs font-medium text-teal-300">Action Items</div>
+                    <ul className="list-disc list-inside text-xs text-zinc-300 space-y-1">
+                      {rep.action_items.map((item, idx) => (
+                        <li key={idx}>{item}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
                 <div className="mt-4 flex flex-wrap gap-2">
                   {rep.features_shown.map((f) => (
                     <span
@@ -199,15 +253,43 @@ export default function CallReportPage() {
 
               {/* Transcript */}
               <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-                <h2 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
-                  <MessageSquare className="h-4 w-4 text-violet-400" />
-                  Masked Transcript
-                </h2>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <MessageSquare className="h-4 w-4 text-violet-400" />
+                    Stored Call Transcript ({filteredTranscript.length} turns)
+                  </h2>
+                  <div className="flex items-center gap-2">
+                    <div className="flex rounded-lg bg-zinc-950 border border-zinc-800 p-0.5 text-[11px]">
+                      {(["all", "user", "agent"] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setSpeakerFilter(f)}
+                          className={`px-2 py-0.5 rounded-md capitalize ${
+                            speakerFilter === f ? "bg-violet-600 text-white" : "text-zinc-400"
+                          }`}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={copyTranscript}
+                      className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center gap-1"
+                    >
+                      <Copy className="h-3 w-3" />
+                      {copiedTranscript ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                </div>
                 <div className="space-y-2.5 max-h-96 overflow-y-auto">
-                  {data?.transcript.map((t, i) => (
+                  {filteredTranscript.map((t, i) => (
                     <div key={i} className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs">
                       <div className="flex justify-between text-zinc-400 mb-1">
-                        <strong className="text-zinc-200">{t.speaker}</strong>
+                        <strong className={t.role === "prospect" ? "text-emerald-300" : "text-violet-300"}>
+                          {t.role === "prospect" ? "You" : t.speaker}
+                        </strong>
                         <span>{t.lang}</span>
                       </div>
                       <p className="text-zinc-300">{t.text}</p>

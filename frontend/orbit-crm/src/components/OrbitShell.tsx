@@ -56,18 +56,25 @@ export function OrbitShell({
             );
           })}
         </nav>
-        <div className="p-4 border-t border-slate-800 text-xs text-slate-400">
-          Fictional Sandbox Workspace
+        <div className="p-4 border-t border-slate-800 space-y-1.5 text-xs text-slate-400">
+          <div className="flex items-center gap-2 text-emerald-400 font-medium">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            PostgreSQL Synced
+          </div>
+          <div>Nigerian B2B Revenue Suite</div>
         </div>
       </aside>
 
       <main className="flex-1 min-w-0">
-        <header className="bg-white border-b border-slate-200 px-8 py-5 flex items-center justify-between">
+        <header className="bg-white border-b border-slate-200 px-8 py-5 flex flex-wrap items-center justify-between gap-4">
           <div>
             <h1 className="text-2xl font-semibold tracking-tight text-slate-900">{title}</h1>
             <p className="text-sm text-slate-500 mt-0.5">{subtitle}</p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <span className="inline-flex items-center rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 border border-violet-200">
+              Live Database
+            </span>
             <span className="inline-flex items-center rounded-full bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-700 border border-emerald-200">
               NGN Default · Africa/Lagos
             </span>

@@ -20,6 +20,10 @@ function readRootEnvValue(key: string): string | undefined {
   return undefined;
 }
 
+export function getEnvValue(key: string): string | undefined {
+  return readRootEnvValue(key);
+}
+
 export function getDemoCredentials(): { user: string; pass: string; resetToken: string } {
   return {
     user: readRootEnvValue("DEMO_USER") ?? "demo@orbitcrm.test",

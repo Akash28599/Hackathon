@@ -1,16 +1,39 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Compass, KeyRound, Play, Save, Waypoints } from "lucide-react";
+import { useRouter } from "next/navigation";
+import {
+  CheckCircle2,
+  Compass,
+  ExternalLink,
+  KeyRound,
+  Play,
+  Plus,
+  RotateCcw,
+  Save,
+  Trash2,
+  Users,
+  Waypoints,
+} from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { KnowledgeGraph3D, type GraphNode } from "@/components/graph/KnowledgeGraph3D";
 import { apiFetch, wsUrl } from "@/lib/api";
+
+interface EditableTeamMember {
+  id?: string;
+  name: string;
+  role: string;
+  email: string;
+  calendar_id: string;
+  slack_handle: string;
+  is_available: boolean;
+}
 
 interface SetupPayload {
   product: { name: string; url: string; demo_user: string; demo_pass_masked: string };
   product_map: Record<string, unknown>;
   version: number;
-  team_members: Array<{ id: string; name: string; role: string }>;
+  team_members: EditableTeamMember[];
   routing_rules: Array<{ id: string; topic: string; role: string; team_member_id: string | null }>;
   integrations: {
     mock_mode: string;
@@ -20,16 +43,20 @@ interface SetupPayload {
 }
 
 export default function SetupPage() {
+  const router = useRouter();
   const [setup, setSetup] = useState<SetupPayload | null>(null);
   const [crawlUrl, setCrawlUrl] = useState("http://localhost:3001");
   const [productName, setProductName] = useState("Orbit CRM");
   const [crawling, setCrawling] = useState(false);
+  const [launchingSite, setLaunchingSite] = useState(false);
   const [crawlStatus, setCrawlStatus] = useState("");
   const [livePages, setLivePages] = useState<Array<{ path: string; title: string; purpose?: string }>>([]);
   const [selectedNode, setSelectedNode] = useState<GraphNode | null>(null);
   const [mapDraft, setMapDraft] = useState("");
   const [demoUser, setDemoUser] = useState("");
   const [demoPass, setDemoPass] = useState("");
+  const [teamDraft, setTeamDraft] = useState<EditableTeamMember[]>([]);
+  const [savingTeam, setSavingTeam] = useState(false);
   const [saveToast, setSaveToast] = useState("");
 
   async function loadSetup() {
@@ -39,6 +66,13 @@ export default function SetupPage() {
     setProductName(res.product.name || "Orbit CRM");
     setDemoUser(res.product.demo_user || "");
     setMapDraft(JSON.stringify(res.product_map, null, 2));
+    setTeamDraft(
+      (res.team_members || []).map((m) => ({
+        ...m,
+        calendar_id: m.calendar_id || m.email || "",
+        is_available: m.is_available !== false,
+      }))
+    );
   }
 
   useEffect(() => {
@@ -122,6 +156,64 @@ export default function SetupPage() {
     setTimeout(() => setSaveToast(""), 2500);
   }
 
+  async function launchDemoOnUrl() {
+    if (launchingSite || !crawlUrl.trim()) return;
+    setLaunchingSite(true);
+    try {
+      const res = await apiFetch<{ call_id: string }>("/api/calls", {
+        method: "POST",
+        body: JSON.stringify({
+          prospect_name: "Demo Guest",
+          prospect_company: productName || "Website Review",
+          team_size: 10,
+          language: "en-NG",
+          target_url: crawlUrl.trim(),
+          product_name: productName.trim(),
+          start_browser: true,
+        }),
+      });
+      router.push(`/call/${res.call_id}`);
+    } finally {
+      setLaunchingSite(false);
+    }
+  }
+
+  async function restoreOrbitDefault() {
+    await apiFetch("/api/setup/restore-orbit", { method: "POST" });
+    setSaveToast("Restored Orbit CRM default product map");
+    await loadSetup();
+    setTimeout(() => setSaveToast(""), 2500);
+  }
+
+  async function saveTeamRoster() {
+    setSavingTeam(true);
+    try {
+      await apiFetch("/api/setup/team", {
+        method: "PUT",
+        body: JSON.stringify({ members: teamDraft }),
+      });
+      setSaveToast("Saved Team Roster & Calendar IDs to PostgreSQL");
+      await loadSetup();
+      setTimeout(() => setSaveToast(""), 3000);
+    } finally {
+      setSavingTeam(false);
+    }
+  }
+
+  function addTeamMemberRow() {
+    setTeamDraft((prev) => [
+      ...prev,
+      {
+        name: "",
+        role: "sales,marketing",
+        email: "",
+        calendar_id: "",
+        slack_handle: "",
+        is_available: true,
+      },
+    ]);
+  }
+
   return (
     <div className="min-h-screen bg-[#171717] text-zinc-100">
       <AppNav />
@@ -174,6 +266,24 @@ export default function SetupPage() {
           >
             <Play className="h-4 w-4" />
             {crawling ? "Crawling..." : "Crawl & Build Map"}
+          </button>
+          <button
+            type="button"
+            disabled={launchingSite}
+            onClick={() => void launchDemoOnUrl()}
+            data-testid="setup-launch-demo-btn"
+            className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+          >
+            <ExternalLink className="h-4 w-4" />
+            {launchingSite ? "Launching..." : "Demo This URL"}
+          </button>
+          <button
+            type="button"
+            onClick={() => void restoreOrbitDefault()}
+            className="rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3.5 py-2.5 text-xs font-medium text-zinc-200 flex items-center gap-1.5"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            Restore Orbit CRM
           </button>
           {crawlStatus && <div className="w-full text-xs text-teal-300">{crawlStatus}</div>}
         </div>
@@ -317,6 +427,121 @@ export default function SetupPage() {
                 })}
               </div>
             </div>
+          </div>
+        </div>
+
+        {/* Team Roster & Multi-Candidate Calendar Configuration */}
+        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold text-white flex items-center gap-2">
+                <Users className="h-4 w-4 text-teal-400" />
+                Team Roster & Calendar Schedule (Sales · Marketing · BA)
+              </h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                MetaMate checks all matching teammates&apos; calendars and rings whoever is free right
+                now. Set real emails/Calendar IDs or toggle Free/Busy live.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={addTeamMemberRow}
+                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 text-xs font-medium text-white flex items-center gap-1"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Teammate
+              </button>
+              <button
+                type="button"
+                disabled={savingTeam}
+                data-testid="setup-save-team-btn"
+                onClick={() => void saveTeamRoster()}
+                className="rounded-lg bg-teal-600 hover:bg-teal-500 px-4 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingTeam ? "Saving..." : "Save Team Roster"}
+              </button>
+            </div>
+          </div>
+
+          <div className="space-y-2.5 overflow-x-auto">
+            {teamDraft.map((m, idx) => (
+              <div
+                key={m.id || `new-${idx}`}
+                className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs"
+              >
+                <input
+                  value={m.name}
+                  placeholder="Name (e.g. Mrunali)"
+                  onChange={(e) =>
+                    setTeamDraft((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row))
+                    )
+                  }
+                  className="md:col-span-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-white"
+                />
+                <input
+                  value={m.role}
+                  placeholder="Roles (sales,marketing,ba)"
+                  onChange={(e) =>
+                    setTeamDraft((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, role: e.target.value } : row))
+                    )
+                  }
+                  className="md:col-span-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-200"
+                />
+                <input
+                  value={m.email}
+                  placeholder="Email (name@company.com)"
+                  onChange={(e) =>
+                    setTeamDraft((prev) =>
+                      prev.map((row, i) => (i === idx ? { ...row, email: e.target.value } : row))
+                    )
+                  }
+                  className="md:col-span-3 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-200"
+                />
+                <input
+                  value={m.calendar_id}
+                  placeholder="Google Calendar ID"
+                  onChange={(e) =>
+                    setTeamDraft((prev) =>
+                      prev.map((row, i) =>
+                        i === idx ? { ...row, calendar_id: e.target.value } : row
+                      )
+                    )
+                  }
+                  className="md:col-span-3 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-300"
+                />
+                <div className="md:col-span-2 flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setTeamDraft((prev) =>
+                        prev.map((row, i) =>
+                          i === idx ? { ...row, is_available: !row.is_available } : row
+                        )
+                      )
+                    }
+                    className={`px-2.5 py-1 rounded-full font-medium border ${
+                      m.is_available
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                    }`}
+                  >
+                    {m.is_available ? "Free Now" : "Busy"}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${m.name || "member"}`}
+                    onClick={() => setTeamDraft((prev) => prev.filter((_, i) => i !== idx))}
+                    className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </main>

@@ -77,9 +77,38 @@ async def test_full_call_lifecycle_and_team_approval(sample_settings: Settings) 
         assert end_body["report"]["intent_score"] >= 0
         assert end_body["proposal"]["company"] == "Ikeja Pay Ltd"
 
-        # 6. Analytics & proposal fetch
+        # 6. Analytics, transcript DB storage & proposal fetch
         ana = await client.get(f"/api/analytics/{call_id}")
         assert ana.status_code == 200
-        assert ana.json()["report"] is not None
+        ana_body = ana.json()
+        assert ana_body["report"] is not None
+        assert len(ana_body["transcript"]) >= 4
+        assert ana_body["report"]["speaker_stats"]["total_turns"] >= 4
+        assert len(ana_body["report"]["key_topics"]) >= 1
         prop = await client.get(f"/api/proposals/{call_id}")
         assert prop.status_code == 200
+
+        # 7. Orbit CRM PostgreSQL Lead -> Convert -> Deal -> Reset persistence
+        lead_res = await client.post(
+            "/api/crm/leads",
+            json={
+                "name": "Chinedu Okafor",
+                "company": "VI Mobility Ltd",
+                "email": "",
+                "valueNgn": 3600000,
+                "owner": "Joy",
+            },
+        )
+        assert lead_res.status_code == 201
+        created_lead = lead_res.json()["lead"]
+        assert created_lead["name"] == "Chinedu Okafor"
+        leads_list = (await client.get("/api/crm/leads")).json()["leads"]
+        assert any(row["id"] == created_lead["id"] for row in leads_list)
+
+        conv_res = await client.post(f"/api/crm/leads/{created_lead['id']}/convert")
+        assert conv_res.status_code == 201
+        assert conv_res.json()["lead"]["stage"] == "Converted"
+
+        reset_res = await client.post("/api/crm/reset")
+        assert reset_res.status_code == 200
+        assert reset_res.json()["leads_count"] == 4

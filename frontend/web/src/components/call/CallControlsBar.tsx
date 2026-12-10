@@ -1,7 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import {
   Captions,
+  ChevronUp,
   MessageSquare,
   Mic,
   MicOff,
@@ -29,7 +31,7 @@ interface CallControlsBarProps {
   onToggleViewMode: () => void;
   showTextInput: boolean;
   onToggleTextInput: () => void;
-  onRequestHuman: () => void;
+  onRequestHuman: (role?: string) => void;
   ending: boolean;
   onEndCall: () => void;
 }
@@ -52,6 +54,8 @@ export function CallControlsBar({
   ending,
   onEndCall,
 }: CallControlsBarProps) {
+  const [humanMenuOpen, setHumanMenuOpen] = useState(false);
+
   return (
     <footer className="h-16 shrink-0 px-4 flex items-center justify-center bg-transparent">
       <div className="rounded-full bg-[#151520]/95 border border-white/[0.14] px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl">
@@ -146,16 +150,40 @@ export function CallControlsBar({
           <MessageSquare className="h-4 w-4" />
         </button>
 
-        <button
-          type="button"
-          onClick={onRequestHuman}
-          data-testid="talk-to-human-btn"
-          title="Bring Human Specialist into Call"
-          className="px-3 py-2 rounded-full bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-200 text-xs font-medium flex items-center gap-1.5 transition"
-        >
-          <UserPlus className="h-3.5 w-3.5" />
-          <span className="hidden md:inline">Human</span>
-        </button>
+        <div className="relative">
+          {humanMenuOpen && (
+            <div className="absolute bottom-12 right-0 w-44 rounded-xl bg-[#151522] border border-white/[0.16] p-1.5 shadow-2xl z-30">
+              {[
+                { role: "sales", label: "Sales Team" },
+                { role: "marketing", label: "Marketing Team" },
+                { role: "ba", label: "BA / Solutions" },
+              ].map((opt) => (
+                <button
+                  key={opt.role}
+                  type="button"
+                  onClick={() => {
+                    setHumanMenuOpen(false);
+                    onRequestHuman(opt.role);
+                  }}
+                  className="w-full text-left px-3 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-teal-500/20 hover:text-teal-200 transition"
+                >
+                  Check {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setHumanMenuOpen((v) => !v)}
+            data-testid="talk-to-human-btn"
+            title="Check Team Calendar & Call Human Specialist"
+            className="px-3 py-2 rounded-full bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-200 text-xs font-medium flex items-center gap-1.5 transition"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Human</span>
+            <ChevronUp className="h-3 w-3 opacity-70" />
+          </button>
+        </div>
 
         <button
           type="button"

@@ -1,4 +1,4 @@
-export type LeadStage = "New" | "Qualified" | "Contacted";
+export type LeadStage = "New" | "Contacted" | "Qualified" | "Converted";
 export type DealStage = "Discovery" | "Proposal" | "Negotiation" | "Closed Won";
 
 export interface Lead {
@@ -6,10 +6,14 @@ export interface Lead {
   name: string;
   company: string;
   email: string;
+  phone?: string;
+  region?: string;
   source: string;
   stage: LeadStage;
   valueNgn: number;
   owner: string;
+  notes?: string;
+  createdAt?: string;
 }
 
 export interface Deal {
@@ -20,6 +24,10 @@ export interface Deal {
   valueNgn: number;
   owner: string;
   probability: number;
+  region?: string;
+  notes?: string;
+  leadId?: string | null;
+  createdAt?: string;
 }
 
 interface OrbitState {
@@ -33,40 +41,52 @@ const INITIAL_LEADS: Lead[] = [
     name: "Toluwanimi Bankole",
     company: "Lagos Logistics Hub",
     email: "tolu@lagoslogistics.example",
+    phone: "+234 803 000 1101",
+    region: "Lagos",
     source: "Website Demo",
     stage: "Qualified",
     valueNgn: 4800000,
-    owner: "Amaka Okafor",
+    owner: "Joy",
+    notes: "Requested 14-seat Naira fleet CRM rollout this quarter.",
   },
   {
     id: "lead-2",
     name: "Ibrahim Danjuma",
     company: "Abuja FinServe Ltd",
     email: "ibrahim@abujafinserve.example",
+    phone: "+234 809 000 2202",
+    region: "Abuja",
     source: "LinkedIn",
     stage: "New",
     valueNgn: 7200000,
-    owner: "Tunde Adeyemi",
+    owner: "Amaka Okafor",
+    notes: "Evaluating enterprise security & multi-branch pipeline approvals.",
   },
   {
     id: "lead-3",
     name: "Ngozi Nwosu",
     company: "Enugu Retail Group",
     email: "ngozi@enuguretail.example",
+    phone: "+234 802 000 3303",
+    region: "Port Harcourt & East",
     source: "Referral",
     stage: "Contacted",
     valueNgn: 3100000,
-    owner: "Amaka Okafor",
+    owner: "Mrunali",
+    notes: "Campaign tracking across 6 regional retail outlets.",
   },
   {
     id: "lead-4",
     name: "Amina Musa",
     company: "Zaria AgroTech",
     email: "amina@zariaagrotech.example",
+    phone: "+234 805 000 4404",
+    region: "Abuja & Kano",
     source: "WhatsApp Inbound",
     stage: "Qualified",
     valueNgn: 5400000,
-    owner: "Priya Nair",
+    owner: "Veera",
+    notes: "Needs ERP & inventory webhook integration spec with BA.",
   },
 ];
 
@@ -77,8 +97,10 @@ const INITIAL_DEALS: Deal[] = [
     company: "KongaPay Solutions",
     stage: "Discovery",
     valueNgn: 14250000,
-    owner: "Amaka Okafor",
+    owner: "Joy",
     probability: 35,
+    region: "Lagos",
+    notes: "Executive sponsor discovery scheduled this week.",
   },
   {
     id: "deal-2",
@@ -86,8 +108,10 @@ const INITIAL_DEALS: Deal[] = [
     company: "Port Harcourt Energy",
     stage: "Proposal",
     valueNgn: 18500000,
-    owner: "Tunde Adeyemi",
+    owner: "Veera",
     probability: 60,
+    region: "Port Harcourt & Kano",
+    notes: "Growth + BA custom API proposal delivered.",
   },
   {
     id: "deal-3",
@@ -97,6 +121,8 @@ const INITIAL_DEALS: Deal[] = [
     valueNgn: 9600000,
     owner: "Amaka Okafor",
     probability: 80,
+    region: "Lagos",
+    notes: "Annual billing review with Sales leadership.",
   },
   {
     id: "deal-4",
@@ -106,6 +132,8 @@ const INITIAL_DEALS: Deal[] = [
     valueNgn: 6250000,
     owner: "Priya Nair",
     probability: 100,
+    region: "Abuja",
+    notes: "Signed 12-month renewal across 3 clinics.",
   },
 ];
 

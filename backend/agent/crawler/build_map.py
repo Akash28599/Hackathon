@@ -27,6 +27,8 @@ def build_product_map_from_crawl(
     template = base_template or {}
 
     pages_out: list[dict[str, str]] = []
+    website_facts: list[dict[str, Any]] = list(template.get("website_facts", []) or [])
+    plans_out: list[dict[str, Any]] = list(template.get("plans", []) or [])
     seen_paths: set[str] = set()
     for existing_page in template.get("pages", []) or []:
         p_path = str(existing_page.get("path", "")).strip() or "/"
@@ -68,6 +70,29 @@ def build_product_map_from_crawl(
         if path not in seen_paths:
             seen_paths.add(path)
             pages_out.append({"path": path, "title": title, "purpose": purpose})
+
+        facts = [str(f).strip() for f in (page.get("facts") or []) if str(f).strip()]
+        headings = [str(h).strip() for h in (page.get("headings") or []) if str(h).strip()]
+        if facts or headings:
+            website_facts.append(
+                {
+                    "source_url": path,
+                    "title": title,
+                    "headings": headings[:6],
+                    "facts": facts[:10],
+                }
+            )
+        if base_template is None:
+            for p_line in page.get("pricing_snippets", []) or []:
+                line = str(p_line).strip()
+                if line and len(plans_out) < 5:
+                    plans_out.append(
+                        {
+                            "name": f"Plan ({path})",
+                            "public_price": line[:160],
+                            "includes": [f"Extracted from public page {path}"],
+                        }
+                    )
 
         # Create primary navigation feature only if no curated feature already opens this screen.
         nav_id = _slugify(f"open_{path.strip('/') or 'home'}")
@@ -130,11 +155,15 @@ def build_product_map_from_crawl(
 
     return {
         "product": product_name,
+        "target_url": crawl_data.get("root_url", ""),
+        "mode": "external" if base_template is None else "orbit",
+        "blocked_by_bot": bool(crawl_data.get("blocked_by_bot", False)),
         "summary": template.get("summary")
-        or f"Auto-discovered product map for {product_name} ({len(pages_out)} pages, {len(features_out)} features).",
+        or f"Public website overview of {product_name} learned from {len(pages_out)} live pages.",
         "pages": pages_out,
         "features": features_out,
-        "plans": template.get("plans", []),
+        "website_facts": website_facts[:16],
+        "plans": plans_out,
         "approved_faq": template.get("approved_faq", []),
         "objections": template.get("objections", []),
     }

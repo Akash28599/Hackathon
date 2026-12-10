@@ -119,8 +119,8 @@ def build_deepgram_listen_url(
         ("smart_format", "true"),
         ("punctuate", "true"),
         ("interim_results", "true"),
-        ("endpointing", "420"),
-        ("utterance_end_ms", "1050"),
+        ("endpointing", "780"),
+        ("utterance_end_ms", "1400"),
         ("vad_events", "true"),
     ]
     if encoding == "linear16":
@@ -225,6 +225,11 @@ async def stt_websocket(
                 with contextlib.suppress(Exception):
                     await dg_ws.send(json.dumps({"type": "CloseStream"}))
 
+            async def _keepalive_deepgram() -> None:
+                while True:
+                    await asyncio.sleep(4.0)
+                    await dg_ws.send(json.dumps({"type": "KeepAlive"}))
+
             async def _deepgram_to_client() -> None:
                 async for raw in dg_ws:
                     if not isinstance(raw, str):
@@ -238,7 +243,7 @@ async def stt_websocket(
                         alts = (data.get("channel") or {}).get("alternatives") or []
                         conf = float(alts[0].get("confidence", 1.0) or 1.0) if alts else 1.0
                         is_final = bool(data.get("is_final", False))
-                        if is_final and conf < 0.42:
+                        if is_final and conf < 0.48:
                             continue
                         transcript = normalize_stt_text(
                             str(alts[0].get("transcript", "")) if alts else ""
@@ -257,9 +262,14 @@ async def stt_websocket(
 
             t1 = asyncio.create_task(_client_to_deepgram())
             t2 = asyncio.create_task(_deepgram_to_client())
-            _, pending = await asyncio.wait({t1, t2}, return_when=asyncio.FIRST_COMPLETED)
+            t3 = asyncio.create_task(_keepalive_deepgram())
+            done, pending = await asyncio.wait({t1, t2, t3}, return_when=asyncio.FIRST_COMPLETED)
             for p in pending:
                 p.cancel()
+            await asyncio.gather(*pending, return_exceptions=True)
+            for d in done:
+                with contextlib.suppress(Exception):
+                    d.result()
     except WebSocketDisconnect:
         return
     except Exception as exc:

@@ -6,11 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import col, desc, select
+from sqlmodel import col, delete, desc, select
 
 from app.models import (
     Call,
     CallEvent,
+    CrmDeal,
+    CrmLead,
     Handoff,
     KnowledgeSuggestion,
     Objection,
@@ -177,7 +179,30 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
                 {
                     "action": "click",
                     "target": {"testid": "new-deal-btn"},
-                    "say": "Clicking + New Deal to add an opportunity to Discovery",
+                    "say": "Opening the New Deal modal",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "deal-title-input"},
+                    "value": "Ikoyi Tech Fleet Expansion",
+                    "say": "Entering the deal title",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "deal-company-input"},
+                    "value": "Ikoyi Logistics Ltd",
+                    "say": "Entering the company name",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "deal-value-input"},
+                    "value": "6800000",
+                    "say": "Setting the deal value in Naira",
+                },
+                {
+                    "action": "click",
+                    "target": {"testid": "deal-save-btn"},
+                    "say": "Saving the new deal to the pipeline database",
                 },
             ],
             "safe": True,
@@ -294,6 +319,123 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
 }
 
 
+SEED_CRM_LEADS: list[dict[str, Any]] = [
+    {
+        "id": "lead-1",
+        "name": "Toluwanimi Bankole",
+        "company": "Lagos Logistics Hub",
+        "email": "tolu@lagoslogistics.example",
+        "phone": "+234 803 000 1101",
+        "region": "Lagos",
+        "source": "Website Demo",
+        "stage": "Qualified",
+        "value_ngn": 4800000,
+        "owner": "Joy",
+        "notes": "Requested 14-seat Naira fleet CRM rollout this quarter.",
+    },
+    {
+        "id": "lead-2",
+        "name": "Ibrahim Danjuma",
+        "company": "Abuja FinServe Ltd",
+        "email": "ibrahim@abujafinserve.example",
+        "phone": "+234 809 000 2202",
+        "region": "Abuja",
+        "source": "LinkedIn",
+        "stage": "New",
+        "value_ngn": 7200000,
+        "owner": "Amaka Okafor",
+        "notes": "Evaluating enterprise security & multi-branch pipeline approvals.",
+    },
+    {
+        "id": "lead-3",
+        "name": "Ngozi Nwosu",
+        "company": "Enugu Retail Group",
+        "email": "ngozi@enuguretail.example",
+        "phone": "+234 802 000 3303",
+        "region": "Port Harcourt & East",
+        "source": "Referral",
+        "stage": "Contacted",
+        "value_ngn": 3100000,
+        "owner": "Mrunali",
+        "notes": "Campaign tracking across 6 regional retail outlets.",
+    },
+    {
+        "id": "lead-4",
+        "name": "Amina Musa",
+        "company": "Zaria AgroTech",
+        "email": "amina@zariaagrotech.example",
+        "phone": "+234 805 000 4404",
+        "region": "Abuja & Kano",
+        "source": "WhatsApp Inbound",
+        "stage": "Qualified",
+        "value_ngn": 5400000,
+        "owner": "Veera",
+        "notes": "Needs ERP & inventory webhook integration spec with BA.",
+    },
+]
+
+SEED_CRM_DEALS: list[dict[str, Any]] = [
+    {
+        "id": "deal-1",
+        "title": "KongaPay Enterprise Rollout (25 seats)",
+        "company": "KongaPay Solutions",
+        "stage": "Discovery",
+        "value_ngn": 14250000,
+        "owner": "Joy",
+        "probability": 35,
+        "region": "Lagos",
+        "notes": "Executive sponsor discovery scheduled this week.",
+    },
+    {
+        "id": "deal-2",
+        "title": "Port Harcourt Energy Field CRM",
+        "company": "Port Harcourt Energy",
+        "stage": "Proposal",
+        "value_ngn": 18500000,
+        "owner": "Veera",
+        "probability": 60,
+        "region": "Port Harcourt & Kano",
+        "notes": "Growth + BA custom API proposal delivered.",
+    },
+    {
+        "id": "deal-3",
+        "title": "Lagos Logistics Fleet Expansion",
+        "company": "Lagos Logistics Hub",
+        "stage": "Negotiation",
+        "value_ngn": 9600000,
+        "owner": "Amaka Okafor",
+        "probability": 80,
+        "region": "Lagos",
+        "notes": "Annual billing review with Sales leadership.",
+    },
+    {
+        "id": "deal-4",
+        "title": "Ikeja MedTech Renewal",
+        "company": "Ikeja MedTech",
+        "stage": "Closed Won",
+        "value_ngn": 6250000,
+        "owner": "Priya Nair",
+        "probability": 100,
+        "region": "Abuja",
+        "notes": "Signed 12-month renewal across 3 clinics.",
+    },
+]
+
+
+async def reset_crm_seed_data(session: AsyncSession) -> tuple[int, int]:
+    """Reset Orbit CRM PostgreSQL tables cleanly back to fictional Nigerian B2B seed records."""
+    await session.execute(delete(CrmDeal))
+    await session.execute(delete(CrmLead))
+    await session.flush()
+    for row in SEED_CRM_LEADS:
+        session.add(CrmLead(**row))
+    await session.flush()
+    for row in SEED_CRM_DEALS:
+        session.add(CrmDeal(**row))
+    await session.flush()
+    return len(SEED_CRM_LEADS), len(SEED_CRM_DEALS)
+
+
 async def seed_initial_data(session: AsyncSession, demo_app_url: str, demo_user: str) -> None:
     """Idempotently seed Orbit CRM product, team roster, routing rules, and 1 sample Lagos call."""
     existing_product = (
@@ -355,6 +497,30 @@ async def seed_initial_data(session: AsyncSession, demo_app_url: str, demo_user:
                 is_available=True,
             ),
             TeamMember(
+                name="Mrunali",
+                role="marketing,sales",
+                email="mrunali@orbitcrm.test",
+                calendar_id="mrunali@orbitcrm.test",
+                slack_handle="@mrunali",
+                is_available=False,
+            ),
+            TeamMember(
+                name="Joy",
+                role="sales,marketing",
+                email="joy@orbitcrm.test",
+                calendar_id="joy@orbitcrm.test",
+                slack_handle="@joy",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Veera",
+                role="ba,sales",
+                email="veera@orbitcrm.test",
+                calendar_id="veera@orbitcrm.test",
+                slack_handle="@veera",
+                is_available=True,
+            ),
+            TeamMember(
                 name="Tunde Adeyemi",
                 role="ba",
                 email="tunde@orbitcrm.test",
@@ -390,43 +556,102 @@ async def seed_initial_data(session: AsyncSession, demo_app_url: str, demo_user:
         session.add_all(members)
         await session.flush()
 
-        by_role = {m.role: m for m in members}
+        by_name = {m.name.lower(): m for m in members}
         rules = [
             RoutingRule(
                 topic="discounts, custom pricing, contracts, legal, security",
                 role="sales",
-                team_member_id=by_role["sales"].id,
+                team_member_id=by_name["amaka okafor"].id,
+                priority=1,
+            ),
+            RoutingRule(
+                topic="campaigns, lead generation, demand gen, content, marketing",
+                role="marketing",
+                team_member_id=by_name["mrunali"].id,
                 priority=1,
             ),
             RoutingRule(
                 topic="custom requirements, integrations, ERP/API",
                 role="ba",
-                team_member_id=by_role["ba"].id,
+                team_member_id=by_name["veera"].id,
                 priority=1,
             ),
             RoutingRule(
                 topic="existing customer, renewal, expansion",
                 role="account_manager",
-                team_member_id=by_role["account_manager"].id,
+                team_member_id=by_name["priya nair"].id,
                 priority=1,
             ),
             RoutingRule(
                 topic="roadmap, feature requests",
                 role="product",
-                team_member_id=by_role["product"].id,
+                team_member_id=by_name["chidi eze"].id,
                 priority=1,
             ),
             RoutingRule(
                 topic="onboarding, data migration, delivery timeline",
                 role="operations",
-                team_member_id=by_role["operations"].id,
+                team_member_id=by_name["zainab bello"].id,
                 priority=1,
             ),
         ]
         session.add_all(rules)
         await session.flush()
+        by_role = {m.role.split(",")[0]: m for m in members}
     else:
-        by_role = {m.role: m for m in existing_team}
+        # Ensure Mrunali, Joy, Veera and marketing routing rule exist idempotently on existing DBs
+        existing_names = {m.name.strip().lower(): m for m in existing_team}
+        added_members: list[TeamMember] = []
+        defaults = [
+            TeamMember(
+                name="Mrunali",
+                role="marketing,sales",
+                email="mrunali@orbitcrm.test",
+                calendar_id="mrunali@orbitcrm.test",
+                slack_handle="@mrunali",
+                is_available=False,
+            ),
+            TeamMember(
+                name="Joy",
+                role="sales,marketing",
+                email="joy@orbitcrm.test",
+                calendar_id="joy@orbitcrm.test",
+                slack_handle="@joy",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Veera",
+                role="ba,sales",
+                email="veera@orbitcrm.test",
+                calendar_id="veera@orbitcrm.test",
+                slack_handle="@veera",
+                is_available=True,
+            ),
+        ]
+        for candidate in defaults:
+            if candidate.name.lower() not in existing_names:
+                added_members.append(candidate)
+                existing_names[candidate.name.lower()] = candidate
+        if added_members:
+            session.add_all(added_members)
+            await session.flush()
+        existing_rules = (await session.execute(select(RoutingRule))).scalars().all()
+        if not any(r.role == "marketing" for r in existing_rules):
+            mkt_owner = existing_names.get("mrunali") or existing_names.get("joy")
+            session.add(
+                RoutingRule(
+                    topic="campaigns, lead generation, demand gen, content, marketing",
+                    role="marketing",
+                    team_member_id=mkt_owner.id if mkt_owner else None,
+                    priority=1,
+                )
+            )
+            await session.flush()
+        by_role = {m.role.split(",")[0]: m for m in existing_team}
+
+    existing_leads = (await session.execute(select(CrmLead).limit(1))).scalar_one_or_none()
+    if existing_leads is None:
+        await reset_crm_seed_data(session)
 
     existing_calls = (await session.execute(select(Call))).scalars().all()
     if not existing_calls:

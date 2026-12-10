@@ -5,12 +5,15 @@ import Link from "next/link";
 import {
   BellRing,
   Bot,
+  CalendarCheck,
   Check,
   ExternalLink,
   Lightbulb,
+  PhoneIncoming,
   Play,
   Sparkles,
   UserCheck,
+  Volume2,
   X,
 } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
@@ -48,7 +51,15 @@ interface TeamOverview {
     language: string;
     features_shown: string[];
   }>;
-  team_members: Array<{ id: string; name: string; role: string; email: string; slack_handle: string }>;
+  team_members: Array<{
+    id: string;
+    name: string;
+    role: string;
+    email: string;
+    calendar_id?: string;
+    slack_handle: string;
+    is_available?: boolean;
+  }>;
   knowledge_suggestions: Array<{
     id: string;
     call_id: string | null;
@@ -76,6 +87,29 @@ export default function TeamConsolePage() {
   const [whispers, setWhispers] = useState<WhisperMessage[]>([]);
   const [selectedCallId, setSelectedCallId] = useState<string>("");
   const [commandToast, setCommandToast] = useState<string>("");
+  const [ringEnabled, setRingEnabled] = useState(true);
+
+  function playIncomingRing() {
+    if (!ringEnabled || typeof window === "undefined") return;
+    try {
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      [0, 0.28].forEach((offset) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = offset === 0 ? 740 : 988;
+        gain.gain.setValueAtTime(0.08, ctx.currentTime + offset);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + offset);
+        osc.stop(ctx.currentTime + offset + 0.25);
+      });
+    } catch {
+      // Ignore autoplay blocks
+    }
+  }
 
   async function refresh() {
     const res = await apiFetch<TeamOverview>("/api/team/overview");
@@ -108,6 +142,9 @@ export default function TeamConsolePage() {
             },
             ...prev.slice(0, 15),
           ]);
+        }
+        if (msg.type === "handoff.requested") {
+          playIncomingRing();
         }
         if (msg.type === "handoff.requested" || msg.type === "call.started" || msg.type === "call.ended") {
           void refresh();
@@ -159,7 +196,19 @@ export default function TeamConsolePage() {
             </p>
           </div>
           {data && (
-            <div className="flex items-center gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setRingEnabled((v) => !v)}
+                className={`px-3 py-1 rounded-full border flex items-center gap-1.5 ${
+                  ringEnabled
+                    ? "bg-teal-500/15 border-teal-500/40 text-teal-300"
+                    : "bg-zinc-900 border-zinc-800 text-zinc-400"
+                }`}
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                Ring Sound: {ringEnabled ? "On" : "Muted"}
+              </button>
               <span className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
                 Slack: {data.integrations_mocked.slack ? "Mock Console Mode" : "Live Webhook"}
               </span>
@@ -169,6 +218,65 @@ export default function TeamConsolePage() {
             </div>
           )}
         </div>
+
+        {/* Incoming Call Ring Alert Banner */}
+        {data &&
+          data.handoffs
+            .filter((h) => h.call?.status === "active" && (h.status === "notified" || h.status === "requested"))
+            .slice(0, 1)
+            .map((incoming) => (
+              <div
+                key={`ring-${incoming.id}`}
+                className="rounded-2xl bg-gradient-to-r from-teal-950/90 via-zinc-900 to-violet-950/90 border border-teal-500/50 p-5 flex flex-wrap items-center justify-between gap-4 shadow-[0_0_32px_rgba(20,184,166,0.22)]"
+              >
+                <div className="flex items-start gap-3.5">
+                  <div className="h-11 w-11 rounded-full bg-teal-500/20 border border-teal-400/50 flex items-center justify-center shrink-0 animate-pulse">
+                    <PhoneIncoming className="h-5 w-5 text-teal-300" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-semibold uppercase tracking-wider text-teal-300">
+                      Incoming Live Call Handoff · Ringing {incoming.person_name}
+                    </div>
+                    <div className="text-base font-bold text-white mt-0.5">
+                      {incoming.call?.prospect_company || "Live Prospect"} ({incoming.role})
+                    </div>
+                    <p className="text-xs text-zinc-300 mt-0.5">{incoming.reason}</p>
+                  </div>
+                </div>
+                <Link
+                  href={`/call/${incoming.call_id}?role=team&member=${encodeURIComponent(incoming.person_name || "Joy")}&code=${encodeURIComponent(incoming.team_invite_code || "")}`}
+                  className="rounded-xl bg-teal-500 hover:bg-teal-400 px-5 py-2.5 text-sm font-bold text-zinc-950 flex items-center gap-2 shadow-lg"
+                >
+                  <PhoneIncoming className="h-4 w-4" />
+                  Answer & Join Live Call
+                </Link>
+              </div>
+            ))}
+
+        {/* Team Calendar Status Strip */}
+        {data && data.team_members.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {data.team_members.map((m) => (
+              <div
+                key={m.id}
+                className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs flex items-center gap-2"
+              >
+                <CalendarCheck className="h-3.5 w-3.5 text-zinc-400" />
+                <span className="font-medium text-white">{m.name}</span>
+                <span className="text-zinc-400">({m.role})</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    m.is_available !== false
+                      ? "bg-emerald-500/15 text-emerald-300"
+                      : "bg-amber-500/15 text-amber-300"
+                  }`}
+                >
+                  {m.is_available !== false ? "Free" : "Busy"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Incoming Handoffs */}

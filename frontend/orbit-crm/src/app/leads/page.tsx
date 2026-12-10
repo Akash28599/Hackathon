@@ -1,21 +1,33 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Search, Trash2 } from "lucide-react";
+import { ArrowRightLeft, CheckCircle2, Plus, Search, Trash2 } from "lucide-react";
 import { OrbitShell } from "@/components/OrbitShell";
-import type { Lead } from "@/lib/store";
+import type { Lead, LeadStage } from "@/lib/store";
+
+const LEAD_STAGES: LeadStage[] = ["New", "Contacted", "Qualified", "Converted"];
 
 export default function LeadsPage() {
   const [leads, setLeads] = useState<Lead[]>([]);
   const [search, setSearch] = useState("");
+  const [stageFilter, setStageFilter] = useState<string>("All");
   const [showModal, setShowModal] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState("");
+  const [formError, setFormError] = useState("");
+
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
   const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [region, setRegion] = useState("Lagos");
+  const [source, setSource] = useState("Live Demo");
   const [valueNgn, setValueNgn] = useState("2400000");
+  const [owner, setOwner] = useState("Joy");
+  const [notes, setNotes] = useState("");
 
   async function loadLeads() {
-    const res = await fetch("/api/leads");
+    const res = await fetch("/api/leads", { cache: "no-store" });
     const data = (await res.json()) as { leads: Lead[] };
     setLeads(data.leads ?? []);
   }
@@ -24,44 +36,121 @@ export default function LeadsPage() {
     void loadLeads();
   }, []);
 
+  function notify(msg: string) {
+    setToast(msg);
+    setTimeout(() => setToast(""), 3500);
+  }
+
   async function createLead(e: React.FormEvent) {
     e.preventDefault();
-    const res = await fetch("/api/leads", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, company, email, valueNgn: Number(valueNgn) }),
-    });
-    if (res.ok) {
+    setFormError("");
+    const cleanName = name.trim() || "New Prospect";
+    const cleanCompany = company.trim() || "Lagos Enterprise Ltd";
+    const slug = cleanName.toLowerCase().replace(/[^a-z0-9]/g, "") || "contact";
+    const cleanEmail = email.trim() || `${slug}@orbitcrm.example`;
+
+    setSaving(true);
+    try {
+      const res = await fetch("/api/leads", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: cleanName,
+          company: cleanCompany,
+          email: cleanEmail,
+          phone: phone.trim(),
+          region,
+          source,
+          valueNgn: Number(valueNgn) || 2400000,
+          owner,
+          notes: notes.trim(),
+        }),
+      });
+      if (!res.ok) {
+        setFormError("Could not save lead. Please check inputs and try again.");
+        return;
+      }
       setShowModal(false);
       setName("");
       setCompany("");
       setEmail("");
+      setPhone("");
+      setNotes("");
       await loadLeads();
+      notify(`Saved "${cleanName}" (${cleanCompany}) to PostgreSQL`);
+    } finally {
+      setSaving(false);
     }
   }
 
-  const filtered = leads.filter(
-    (l) =>
+  async function updateStage(lead: Lead, stage: LeadStage) {
+    await fetch("/api/leads", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: lead.id, stage }),
+    });
+    await loadLeads();
+    notify(`Updated ${lead.name} -> ${stage}`);
+  }
+
+  async function convertToDeal(lead: Lead) {
+    const res = await fetch("/api/leads", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "convert", id: lead.id }),
+    });
+    if (res.ok) {
+      await loadLeads();
+      notify(`Converted "${lead.company}" into a live Discovery deal in Deals Pipeline`);
+    }
+  }
+
+  const filtered = leads.filter((l) => {
+    const matchesSearch =
       l.name.toLowerCase().includes(search.toLowerCase()) ||
-      l.company.toLowerCase().includes(search.toLowerCase())
-  );
+      l.company.toLowerCase().includes(search.toLowerCase()) ||
+      l.email.toLowerCase().includes(search.toLowerCase());
+    const matchesStage = stageFilter === "All" || l.stage === stageFilter;
+    return matchesSearch && matchesStage;
+  });
 
   return (
     <OrbitShell
       title="Leads Directory"
-      subtitle="Capture, search, and qualify every prospect in Naira (₦)"
+      subtitle="Capture, search, qualify, and convert prospects into Naira pipeline deals (saved to PostgreSQL)"
     >
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-6">
-        <div className="relative w-80">
-          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-3" />
-          <input
-            data-testid="leads-search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search leads or Nigerian companies..."
-            className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="relative w-72">
+            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              data-testid="leads-search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search leads or Nigerian companies..."
+              className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
+            />
+          </div>
+
+          <div className="flex items-center gap-1 rounded-lg bg-white border border-slate-200 p-1">
+            {["All", ...LEAD_STAGES].map((st) => (
+              <button
+                key={st}
+                type="button"
+                data-testid={`leads-filter-${st.toLowerCase()}`}
+                onClick={() => setStageFilter(st)}
+                className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                  stageFilter === st
+                    ? "bg-violet-600 text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
         </div>
+
         <div className="flex items-center gap-3">
           <button
             data-testid="delete-all-leads-btn"
@@ -75,7 +164,10 @@ export default function LeadsPage() {
           <button
             data-testid="new-lead-btn"
             type="button"
-            onClick={() => setShowModal(true)}
+            onClick={() => {
+              setFormError("");
+              setShowModal(true);
+            }}
             className="rounded-lg bg-violet-600 hover:bg-violet-500 px-4 py-2 text-sm font-medium text-white flex items-center gap-2 shadow-sm"
           >
             <Plus className="h-4 w-4" />
@@ -84,15 +176,23 @@ export default function LeadsPage() {
         </div>
       </div>
 
-      <div className="rounded-xl bg-white border border-slate-200 overflow-hidden">
+      {toast && (
+        <div className="mb-4 rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-medium text-emerald-800 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
+          {toast}
+        </div>
+      )}
+
+      <div className="rounded-xl bg-white border border-slate-200 overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
             <tr>
               <th className="px-5 py-3.5">Contact</th>
-              <th className="px-5 py-3.5">Company</th>
-              <th className="px-5 py-3.5">Source</th>
+              <th className="px-5 py-3.5">Company & Region</th>
+              <th className="px-5 py-3.5">Source & Owner</th>
               <th className="px-5 py-3.5">Stage</th>
               <th className="px-5 py-3.5 text-right">Est. Value (₦)</th>
+              <th className="px-5 py-3.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100 text-sm">
@@ -101,16 +201,47 @@ export default function LeadsPage() {
                 <td className="px-5 py-4">
                   <div className="font-medium text-slate-900">{lead.name}</div>
                   <div className="text-xs text-slate-500">{lead.email}</div>
+                  {lead.phone && <div className="text-[11px] text-slate-400">{lead.phone}</div>}
                 </td>
-                <td className="px-5 py-4 text-slate-700">{lead.company}</td>
-                <td className="px-5 py-4 text-slate-600">{lead.source}</td>
                 <td className="px-5 py-4">
-                  <span className="inline-flex rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-700">
-                    {lead.stage}
-                  </span>
+                  <div className="text-slate-800 font-medium">{lead.company}</div>
+                  <div className="text-xs text-slate-500">{lead.region || "Lagos"}</div>
+                </td>
+                <td className="px-5 py-4">
+                  <div className="text-slate-700">{lead.source}</div>
+                  <div className="text-xs text-slate-500">Owner: {lead.owner}</div>
+                </td>
+                <td className="px-5 py-4">
+                  <select
+                    aria-label={`Stage for ${lead.name}`}
+                    value={lead.stage}
+                    onChange={(e) => void updateStage(lead, e.target.value as LeadStage)}
+                    className="rounded-full bg-violet-50 border border-violet-200 px-2.5 py-1 text-xs font-medium text-violet-700 focus:outline-none"
+                  >
+                    {LEAD_STAGES.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
                 </td>
                 <td className="px-5 py-4 text-right font-semibold text-slate-900">
                   ₦{lead.valueNgn.toLocaleString()}
+                </td>
+                <td className="px-5 py-4 text-right">
+                  {lead.stage !== "Converted" ? (
+                    <button
+                      type="button"
+                      data-testid={`convert-lead-${lead.id}`}
+                      onClick={() => void convertToDeal(lead)}
+                      className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-700 hover:text-violet-700 px-2.5 py-1 text-xs font-medium transition"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" />
+                      Convert
+                    </button>
+                  ) : (
+                    <span className="text-xs text-emerald-600 font-medium">Deal Created</span>
+                  )}
                 </td>
               </tr>
             ))}
@@ -125,58 +256,131 @@ export default function LeadsPage() {
           aria-label="Add New Lead"
           className="fixed inset-0 bg-slate-950/50 flex items-center justify-center p-4 z-50"
         >
-          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 shadow-xl">
+          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-6 shadow-xl">
             <h2 className="text-lg font-semibold text-slate-900 mb-4">Add New Lead</h2>
-            <form onSubmit={createLead} className="space-y-3.5">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Full Name</label>
-                <input
-                  data-testid="lead-name-input"
-                  aria-label="Full Name"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Kunle Adewale"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
+            {formError && (
+              <div className="mb-3 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
+                {formError}
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Company</label>
-                <input
-                  data-testid="lead-company-input"
-                  aria-label="Company"
-                  required
-                  value={company}
-                  onChange={(e) => setCompany(e.target.value)}
-                  placeholder="e.g. Eko Express Ltd"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
+            )}
+            <form onSubmit={createLead} className="space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Full Name</label>
+                  <input
+                    data-testid="lead-name-input"
+                    aria-label="Full Name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="e.g. Kunle Adewale"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Company</label>
+                  <input
+                    data-testid="lead-company-input"
+                    aria-label="Company"
+                    value={company}
+                    onChange={(e) => setCompany(e.target.value)}
+                    placeholder="e.g. Eko Express Ltd"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Work Email</label>
-                <input
-                  data-testid="lead-email-input"
-                  aria-label="Work Email"
-                  required
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="kunle@ekoexpress.example"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Work Email</label>
+                  <input
+                    data-testid="lead-email-input"
+                    aria-label="Work Email"
+                    type="text"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="kunle@ekoexpress.example"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Phone</label>
+                  <input
+                    data-testid="lead-phone-input"
+                    aria-label="Phone"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+234 803 000 0000"
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Estimated Value (₦)</label>
-                <input
-                  data-testid="lead-value-input"
-                  aria-label="Estimated Value"
-                  required
-                  type="number"
-                  value={valueNgn}
-                  onChange={(e) => setValueNgn(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Estimated Value (₦)</label>
+                  <input
+                    data-testid="lead-value-input"
+                    aria-label="Estimated Value"
+                    type="number"
+                    value={valueNgn}
+                    onChange={(e) => setValueNgn(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Region</label>
+                  <select
+                    aria-label="Region"
+                    value={region}
+                    onChange={(e) => setRegion(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="Lagos">Lagos</option>
+                    <option value="Abuja">Abuja</option>
+                    <option value="Port Harcourt & Kano">Port Harcourt & Kano</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">Owner</label>
+                  <select
+                    aria-label="Lead Owner"
+                    value={owner}
+                    onChange={(e) => setOwner(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="Joy">Joy (Sales)</option>
+                    <option value="Mrunali">Mrunali (Marketing)</option>
+                    <option value="Veera">Veera (BA)</option>
+                    <option value="Amaka Okafor">Amaka Okafor</option>
+                  </select>
+                </div>
               </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">Source & Notes</label>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <select
+                    aria-label="Lead Source"
+                    value={source}
+                    onChange={(e) => setSource(e.target.value)}
+                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  >
+                    <option value="Live Demo">Live Demo</option>
+                    <option value="Website Demo">Website Demo</option>
+                    <option value="WhatsApp Inbound">WhatsApp Inbound</option>
+                    <option value="Referral">Referral</option>
+                  </select>
+                  <input
+                    data-testid="lead-notes-input"
+                    aria-label="Notes"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="Context or requirement notes..."
+                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -188,9 +392,10 @@ export default function LeadsPage() {
                 <button
                   data-testid="lead-save-btn"
                   type="submit"
-                  className="rounded-lg bg-violet-600 text-white px-4 py-2 text-sm font-medium"
+                  disabled={saving}
+                  className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium disabled:opacity-60"
                 >
-                  Save Lead
+                  {saving ? "Saving..." : "Save Lead"}
                 </button>
               </div>
             </form>

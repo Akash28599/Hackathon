@@ -231,3 +231,116 @@ async def test_audit_regressions_and_safety_fixes() -> None:
 
     g1 = _format_step_guidance("fill", "Entering prospect contact name", "Kunle Adewale", 3, 7)
     assert "enter" in g1.lower() and "Kunle Adewale" in g1
+
+
+async def test_meta_commentary_guard_multi_calendar_and_external_site_mode() -> None:
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.state import CallState, EventBus
+    from agent.tools.handoff import check_team_calendars_and_route_async
+
+    # 1. Third-person meta-commentary is stripped/rewritten into direct 1st-person speech
+    cfg = AgentConfig(mock_mode="on")
+    sess = ConversationSession(
+        state=CallState(call_id="meta-guard-1"),
+        bus=EventBus("meta-guard-1"),
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+    meta = (
+        'The user is speaking Tamil (mixed with English), asking about "small small accuracy" — '
+        "likely asking about accuracy of the forecast figures."
+    )
+    assert sess._is_meta_commentary(meta) is True
+    cleaned = sess._clean_agent_reply(meta, tool_outputs=[])
+    assert not sess._is_meta_commentary(cleaned)
+    assert "sorry" in cleaned.lower()
+
+    # 2. Multi-candidate calendar check across Mrunali (busy), Joy (free), Veera (BA free)
+    roster = [
+        {
+            "id": "m1",
+            "name": "Mrunali",
+            "role": "marketing,sales",
+            "email": "mrunali@orbitcrm.test",
+            "calendar_id": "mrunali@orbitcrm.test",
+            "is_available": False,
+        },
+        {
+            "id": "m2",
+            "name": "Joy",
+            "role": "sales,marketing",
+            "email": "joy@orbitcrm.test",
+            "calendar_id": "joy@orbitcrm.test",
+            "is_available": True,
+        },
+        {
+            "id": "m3",
+            "name": "Veera",
+            "role": "ba,sales",
+            "email": "veera@orbitcrm.test",
+            "calendar_id": "veera@orbitcrm.test",
+            "is_available": True,
+        },
+    ]
+    mkt_route = await check_team_calendars_and_route_async(
+        role="marketing",
+        team_members=roster,
+        routing_rules=None,
+        prospect_email="guest@lagos.example",
+        reason="Need marketing team campaign walkthrough",
+        config=cfg,
+    )
+    assert mkt_route["member"]["name"] == "Joy"
+    assert mkt_route["is_free_now"] is True
+    checked_names = [c["name"] for c in mkt_route["checked_candidates"]]
+    assert checked_names == ["Mrunali", "Joy"]
+
+    ba_route = await check_team_calendars_and_route_async(
+        role="ba",
+        team_members=roster,
+        routing_rules=None,
+        prospect_email="guest@lagos.example",
+        reason="Custom SAP architecture review",
+        config=cfg,
+    )
+    assert ba_route["member"]["name"] == "Veera"
+
+    # 3. External public website mode builds grounded facts with source URLs
+    ext_map = build_product_map_from_crawl(
+        {
+            "root_url": "https://example.com",
+            "pages": [
+                {
+                    "path": "/pricing",
+                    "title": "Acme Pricing",
+                    "purpose": "Transparent plans for startups",
+                    "headings": ["Pro Plan", "Enterprise SLA"],
+                    "facts": [
+                        "Pro plan costs $49 per seat monthly with unlimited projects and webhooks."
+                    ],
+                    "pricing_snippets": ["Pro Plan: $49 / seat / month"],
+                    "buttons": [{"text": "Start Free Trial", "testid": ""}],
+                }
+            ],
+        },
+        product_name="Acme SaaS",
+        base_template=None,
+    )
+    assert ext_map["mode"] == "external"
+    ans = answer_from_knowledge(ext_map, "How much does the Pro plan cost monthly?")
+    assert ans["found"] is True
+    assert "public website (/pricing)" in ans["source"] or "public pricing" in ans["source"]
+
+    # 4. External URL normalization & private-host guard in explore_website
+    from agent.tools.demo_tools import DemoToolExecutor
+
+    u_ok, is_orb, u_err = DemoToolExecutor._normalize_external_url(
+        "munchitnigeria.ng", "http://localhost:3001"
+    )
+    assert u_ok == "https://munchitnigeria.ng" and not is_orb and u_err is None
+    _, _, priv_err = DemoToolExecutor._normalize_external_url(
+        "http://127.0.0.1:8001", "http://localhost:3001"
+    )
+    assert priv_err is not None

@@ -95,6 +95,31 @@ async def generate_call_report(
             )
 
     shown_summary = ", ".join(features) if features else "initial discovery"
+    user_turns = sum(1 for t in state.transcript if t.get("role") == "prospect")
+    agent_turns = sum(1 for t in state.transcript if t.get("role") in {"metamate", "ava"})
+    team_turns = sum(1 for t in state.transcript if t.get("role") == "team")
+    key_topics: list[str] = []
+    for f in features:
+        key_topics.append(f"Demonstrated {f.replace('_', ' ')}")
+    for q in questions[:5]:
+        q_txt = str(q.get("text", "")).strip()
+        if q_txt:
+            key_topics.append(f"Question: {q_txt[:110]}")
+    if not key_topics:
+        key_topics = ["Product overview & live discovery conversation"]
+
+    action_items: list[str] = []
+    if state.next_step:
+        action_items.append(
+            f"Follow up on {state.next_step.get('type', 'next step')} ({state.next_step.get('when', 'Pending')}) — Owner: {owner_name}"
+        )
+    for h in state.handoffs:
+        action_items.append(
+            f"Specialist {h.get('person', owner_name)} ({h.get('role', 'sales')}) follow-up: {h.get('reason', '')}"
+        )
+    if not action_items:
+        action_items.append(f"Send tailored summary & proposal for {company}")
+
     baseline: dict[str, Any] = {
         "summary": (
             f"Live interactive demo for {company} in {state.language}. "
@@ -105,6 +130,14 @@ async def generate_call_report(
                 else "Handled end-to-end by AI demo specialists."
             )
         ),
+        "key_topics": key_topics,
+        "action_items": action_items,
+        "speaker_stats": {
+            "user_turns": user_turns,
+            "agent_turns": agent_turns,
+            "team_turns": team_turns,
+            "total_turns": len(state.transcript),
+        },
         "questions": questions,
         "confusion_points": state.confusion_flags,
         "objections": state.objections,
@@ -137,14 +170,17 @@ async def generate_call_report(
     }
 
     providers = router.config.available_llm_providers()
-    if providers and providers[0] != "mock":
+    if providers and providers[0] != "mock" and state.transcript:
         try:
             transcript_excerpt = "\n".join(
-                f"{t['speaker']}: {t['text']}" for t in state.transcript[-18:]
+                f"{t['speaker']}: {t['text']}" for t in state.transcript[-24:]
             )
             prompt = (
                 "Summarize this completed sales demo call into valid JSON with keys: "
-                "summary (str), follow_up_email (str). Keep facts strictly grounded in transcript."
+                "summary (str, 2-3 clear sentences covering everything spoken), "
+                "key_topics (array of 3-5 concise strings), "
+                "action_items (array of 2-4 concise strings), "
+                "follow_up_email (str). Keep all facts strictly grounded in transcript."
             )
             res = await router.complete_turn(
                 system_prompt=prompt,
@@ -158,6 +194,10 @@ async def generate_call_report(
             if isinstance(parsed, dict):
                 if parsed.get("summary"):
                     baseline["summary"] = str(parsed["summary"])
+                if isinstance(parsed.get("key_topics"), list) and parsed["key_topics"]:
+                    baseline["key_topics"] = [str(x) for x in parsed["key_topics"][:6]]
+                if isinstance(parsed.get("action_items"), list) and parsed["action_items"]:
+                    baseline["action_items"] = [str(x) for x in parsed["action_items"][:6]]
                 if parsed.get("follow_up_email"):
                     baseline["follow_up_email"] = str(parsed["follow_up_email"])
         except Exception as exc:

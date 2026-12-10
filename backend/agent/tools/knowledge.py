@@ -157,6 +157,38 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
             best_source = "product_map"
             best_hay = hay_tokens
 
+    # Search public crawled website facts (used in "Explore any website" mode) with strict source tagging.
+    for wf in product_map.get("website_facts", []) or []:
+        src_path = str(wf.get("source_url") or "/")
+        src_label = f"from public website ({src_path})"
+        snippets = [str(s) for s in (wf.get("facts") or [])] + [
+            str(h) for h in (wf.get("headings") or [])
+        ]
+        for snippet in snippets:
+            hay_tokens = _tokens(f"{wf.get('title', '')} {snippet}")
+            score = len(q_words & hay_tokens)
+            if special_terms and not (special_terms & hay_tokens):
+                continue
+            if score >= min_score and score > best_score:
+                best_score = score
+                best_answer = f"{snippet} [Source: {src_label}]"
+                best_source = src_label
+                best_hay = hay_tokens
+
+    for plan in product_map.get("plans", []) or []:
+        plan_text = f"{plan.get('name', '')} {plan.get('public_price', '')} {' '.join(plan.get('includes') or [])}"
+        hay_tokens = _tokens(plan_text)
+        score = len(q_words & hay_tokens)
+        if special_terms and not (special_terms & hay_tokens):
+            continue
+        if score >= min_score and score > best_score:
+            best_score = score
+            best_answer = f"{plan.get('name')}: {plan.get('public_price')}"
+            best_source = (
+                "from public pricing" if product_map.get("mode") == "external" else "approved_plans"
+            )
+            best_hay = hay_tokens
+
     if (
         best_score < min_score
         or not best_answer

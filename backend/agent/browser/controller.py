@@ -37,8 +37,21 @@ class BrowserController:
     WIDTH = 1280
     HEIGHT = 720
 
-    def __init__(self, config: AgentConfig | None = None) -> None:
+    def __init__(
+        self,
+        config: AgentConfig | None = None,
+        *,
+        base_url: str | None = None,
+        demo_user: str | None = None,
+        demo_pass: str | None = None,
+    ) -> None:
         self.config = config or get_agent_config()
+        self.base_url = (base_url or self.config.demo_app_url).rstrip("/")
+        self.demo_user = demo_user if demo_user is not None else self.config.demo_user
+        self.demo_pass = (
+            demo_pass if demo_pass is not None else self.config.demo_pass.get_secret_value()
+        )
+        self.bot_blocked = False
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
@@ -50,7 +63,7 @@ class BrowserController:
         self._screencast_active = False
         self._lock = asyncio.Lock()
         self._walkthrough_task: asyncio.Task[Any] | None = None
-        self.current_page = "/dashboard"
+        self.current_page = "/" if base_url else "/dashboard"
 
     @property
     def page(self) -> Page | None:
@@ -102,27 +115,58 @@ class BrowserController:
     async def _pre_login(self) -> bool:
         if self._page is None:
             return False
-        base = self.config.demo_app_url.rstrip("/")
+        base = self.base_url.rstrip("/")
         if not base:
             return False
+        orbit_base = self.config.demo_app_url.rstrip("/")
+        is_orbit_sandbox = base == orbit_base
         try:
-            await self._page.goto(f"{base}/login", wait_until="domcontentloaded", timeout=8000)
-            email_loc = self._page.get_by_test_id("login-email")
-            if await email_loc.is_visible(timeout=2000):
-                await email_loc.fill(self.config.demo_user)
-                pass_loc = self._page.get_by_test_id("login-password")
-                # Secret stays exclusively inside Playwright fill; never logged or sent to LLM.
-                await pass_loc.fill(self.config.demo_pass.get_secret_value())
-                await self._page.get_by_test_id("login-submit").click(timeout=5000)
-                await self._page.wait_for_url("**/dashboard**", timeout=5000)
+            if is_orbit_sandbox:
+                await self._page.goto(f"{base}/login", wait_until="domcontentloaded", timeout=8000)
+                email_loc = self._page.get_by_test_id("login-email")
+                if await email_loc.is_visible(timeout=2000):
+                    await email_loc.fill(self.demo_user)
+                    # Secret stays exclusively inside Playwright fill; never logged or sent to LLM.
+                    await self._page.get_by_test_id("login-password").fill(self.demo_pass)
+                    await self._page.get_by_test_id("login-submit").click(timeout=5000)
+                    await self._page.wait_for_url("**/dashboard**", timeout=5000)
+            else:
+                await self._page.goto(base, wait_until="domcontentloaded", timeout=10000)
+                page_text = (await self._page.inner_text("body") or "")[:900].lower()
+                if any(
+                    sig in page_text
+                    for sig in (
+                        "verify you are human",
+                        "checking your browser",
+                        "just a moment...",
+                        "cloudflare",
+                    )
+                ):
+                    self.bot_blocked = True
+                    logger.warning("Target site %s appears protected by anti-bot challenge", base)
+                    return False
+                if self.demo_user and self.demo_pass:
+                    pwd_loc = self._page.locator('input[type="password"]:visible').first
+                    if await pwd_loc.is_visible(timeout=800):
+                        usr_loc = self._page.locator(
+                            'input[type="email"]:visible, input[type="text"]:visible'
+                        ).first
+                        if await usr_loc.is_visible(timeout=800):
+                            await usr_loc.fill(self.demo_user)
+                        await pwd_loc.fill(self.demo_pass)
+                        submit_loc = self._page.locator('button[type="submit"]:visible').first
+                        if await submit_loc.is_visible(timeout=800):
+                            await submit_loc.click(timeout=3500)
+                            await self._page.wait_for_load_state("domcontentloaded", timeout=3500)
             await self._dismiss_banners()
             await self._page.wait_for_timeout(120)
-            self.current_page = urlparse(self._page.url).path or "/dashboard"
-            logger.info("Pre-warmed browser session at %s", self.current_page)
+            self.current_page = urlparse(self._page.url).path or "/"
+            logger.info("Pre-warmed browser session at %s (%s)", base, self.current_page)
             return "/login" not in self.current_page
         except Exception as exc:
             logger.warning(
-                "Demo app pre-login did not complete (%s); continuing cleanly", type(exc).__name__
+                "Target site session open did not complete (%s); continuing cleanly",
+                type(exc).__name__,
             )
             return False
 
@@ -208,7 +252,7 @@ class BrowserController:
         result = await execute_feature_skill(
             self._page,
             feature,
-            base_url=self.config.demo_app_url,
+            base_url=self.base_url,
             accent_hex=accent_hex,
             on_step=on_step,
             on_frame=self.capture_snapshot_b64,
@@ -259,7 +303,7 @@ class BrowserController:
         result = await execute_dynamic_goal(
             self._page,
             goal,
-            base_url=self.config.demo_app_url,
+            base_url=self.base_url,
             known_pages=known_pages,
             llm_router=llm_router,
             accent_hex=accent_hex,
@@ -283,6 +327,41 @@ class BrowserController:
                 )
             )
         return result
+
+    async def open_site(
+        self, url: str, *, demo_user: str = "", demo_pass: str = ""
+    ) -> dict[str, Any]:
+        """Switch live shared browser to a new site URL (external public site or Orbit CRM)."""
+        self.base_url = url.rstrip("/")
+        self.demo_user = demo_user
+        self.demo_pass = demo_pass
+        self.bot_blocked = False
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
+
+        if self._page is None:
+            started = await self.start()
+            if not started or self._page is None:
+                return {"ok": False, "url": self.base_url, "blocked_by_bot": False}
+            title = await self._page.title()
+            return {
+                "ok": not self.bot_blocked,
+                "url": self._page.url,
+                "blocked_by_bot": self.bot_blocked,
+                "title": title,
+            }
+
+        ok = await self._pre_login()
+        await self.capture_snapshot_b64()
+        title = ""
+        with contextlib.suppress(Exception):
+            title = await self._page.title()
+        return {
+            "ok": ok and not self.bot_blocked,
+            "url": self._page.url if self._page else self.base_url,
+            "blocked_by_bot": self.bot_blocked,
+            "title": title,
+        }
 
     async def capture_snapshot_b64(self) -> str | None:
         """Capture a fresh JPEG snapshot and notify frame subscribers (fallback to CDP)."""

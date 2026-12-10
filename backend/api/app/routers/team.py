@@ -116,6 +116,7 @@ async def team_overview(request: Request) -> dict[str, Any]:
                 "name": m.name,
                 "role": m.role,
                 "email": m.email,
+                "calendar_id": m.calendar_id,
                 "slack_handle": m.slack_handle,
                 "is_available": m.is_available,
             }
