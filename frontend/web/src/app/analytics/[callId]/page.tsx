@@ -1,0 +1,225 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { useParams } from "next/navigation";
+import { AlertTriangle, CheckCircle2, Copy, FileText, Mail, MessageSquare, UserCheck } from "lucide-react";
+import { AppNav } from "@/components/AppNav";
+import { apiFetch } from "@/lib/api";
+
+interface CallReportResponse {
+  call: {
+    id: string;
+    prospect_name: string;
+    prospect_company: string;
+    prospect_role: string;
+    team_size: number | null;
+    language: string;
+    intent_score: number;
+    is_after_hours: boolean;
+  };
+  report: {
+    summary: string;
+    questions: Array<{ ts?: string; text: string; answered_by: string }>;
+    confusion_points: Array<{ ts?: string; reason: string; quote: string }>;
+    objections: Array<{ type: string; text: string; resolved: boolean }>;
+    handoffs: Array<{ ts?: string; role: string; person: string; reason: string }>;
+    features_shown: string[];
+    bant: Record<string, string>;
+    intent_score: number;
+    buying_signals: string[];
+    next_step: Record<string, unknown>;
+    owner: string;
+    follow_up_email: string;
+    knowledge_suggestions: Array<{ q: string; a: string }>;
+  } | null;
+  transcript: Array<{ speaker: string; role: string; text: string; lang: string; latency_ms?: number }>;
+  quality: { avg_latency_ms: number; total_cost_usd: number };
+}
+
+export default function CallReportPage() {
+  const params = useParams<{ callId: string }>();
+  const [data, setData] = useState<CallReportResponse | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    void apiFetch<CallReportResponse>(`/api/analytics/${params.callId}`).then(setData);
+  }, [params.callId]);
+
+  const rep = data?.report;
+
+  function copyEmail() {
+    if (!rep?.follow_up_email) return;
+    void navigator.clipboard.writeText(rep.follow_up_email);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  }
+
+  return (
+    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+      <AppNav />
+
+      <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <div className="text-xs text-violet-400 font-medium">Post-Call Analyst Report</div>
+            <h1 className="text-2xl font-bold text-white mt-0.5">
+              {data?.call.prospect_company || "Demo Session"} — {data?.call.prospect_name || "Prospect"}
+            </h1>
+            <p className="text-xs text-zinc-400 mt-1">
+              Language: {data?.call.language} · Avg latency: {data?.quality.avg_latency_ms ?? 0} ms ·
+              Cost: ${(data?.quality.total_cost_usd ?? 0).toFixed(4)}
+            </p>
+          </div>
+          <Link
+            href={`/proposal/${params.callId}`}
+            className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2"
+          >
+            <FileText className="h-4 w-4" />
+            Open Tailored Proposal
+          </Link>
+        </div>
+
+        {rep && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 space-y-6">
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
+                <h2 className="text-sm font-semibold text-white mb-2">Executive Summary</h2>
+                <p className="text-sm text-zinc-300 leading-relaxed">{rep.summary}</p>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {rep.features_shown.map((f) => (
+                    <span
+                      key={f}
+                      className="text-xs px-2.5 py-1 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/30"
+                    >
+                      {f}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Timeline markers: Questions, Confusion, Handoffs */}
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4">
+                <h2 className="text-sm font-semibold text-white">Key Call Markers</h2>
+
+                <div className="space-y-2">
+                  <div className="text-xs font-medium text-zinc-400">Questions Asked</div>
+                  {rep.questions.length === 0 ? (
+                    <p className="text-xs text-zinc-500">No explicit questions logged.</p>
+                  ) : (
+                    rep.questions.map((q, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs flex items-center justify-between"
+                      >
+                        <span className="text-zinc-200">{q.text}</span>
+                        <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 ml-2 shrink-0">
+                          {q.answered_by}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                {rep.confusion_points.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      Confusion Points Detected
+                    </div>
+                    {rep.confusion_points.map((cp, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-xs text-amber-100"
+                      >
+                        <div className="font-semibold">{cp.reason}</div>
+                        <div className="opacity-80 mt-0.5">&ldquo;{cp.quote}&rdquo;</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {rep.handoffs.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-teal-300 flex items-center gap-1.5">
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Human Handoffs
+                    </div>
+                    {rep.handoffs.map((h, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl bg-teal-500/10 border border-teal-500/30 p-3 text-xs text-teal-100"
+                      >
+                        <strong>{h.person}</strong> ({h.role}) — {h.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Transcript */}
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
+                <h2 className="text-sm font-semibold text-white mb-3 flex items-center gap-2">
+                  <MessageSquare className="h-4 w-4 text-violet-400" />
+                  Masked Transcript
+                </h2>
+                <div className="space-y-2.5 max-h-96 overflow-y-auto">
+                  {data?.transcript.map((t, i) => (
+                    <div key={i} className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs">
+                      <div className="flex justify-between text-zinc-400 mb-1">
+                        <strong className="text-zinc-200">{t.speaker}</strong>
+                        <span>{t.lang}</span>
+                      </div>
+                      <p className="text-zinc-300">{t.text}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="lg:col-span-5 space-y-6">
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-white">Next Step & Owner</h2>
+                <div className="rounded-xl bg-emerald-500/10 border border-emerald-500/30 p-3.5 text-xs text-emerald-200 flex items-center gap-2">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    <strong>{String(rep.next_step?.type ?? "proposal").toUpperCase()}</strong> · Owner:{" "}
+                    {rep.owner}
+                  </span>
+                </div>
+                <div className="text-xs text-zinc-400 space-y-1">
+                  <div>
+                    <strong>Intent Score:</strong> {rep.intent_score}/100
+                  </div>
+                  <div>
+                    <strong>BANT Need:</strong> {rep.bant?.need || "Captured during demo"}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-white flex items-center gap-2">
+                    <Mail className="h-4 w-4 text-violet-400" />
+                    Follow-up Email Draft
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={copyEmail}
+                    className="text-xs px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 flex items-center gap-1"
+                  >
+                    <Copy className="h-3 w-3" />
+                    {copied ? "Copied" : "Copy"}
+                  </button>
+                </div>
+                <pre className="whitespace-pre-wrap font-sans text-xs text-zinc-300 rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 leading-relaxed">
+                  {rep.follow_up_email}
+                </pre>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+    </div>
+  );
+}

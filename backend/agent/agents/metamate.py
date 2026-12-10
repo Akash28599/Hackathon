@@ -1,0 +1,141 @@
+"""MetaMate Demo Lead prompt and LiveKit Agents 1.9.1 Agent subclass."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from livekit.agents import Agent, RunContext, function_tool
+
+from ..tools.demo_tools import DemoToolExecutor
+from ..tools.knowledge import compact_product_map_text
+
+logger = logging.getLogger(__name__)
+
+
+def build_metamate_system_prompt(product_map: dict[str, Any], *, coach_hint: str = "") -> str:
+    """Build compact, explicit system prompt for MetaMate (voice loop)."""
+    product = product_map.get("product", "Orbit CRM")
+    compact_map = compact_product_map_text(product_map)
+    prompt = f"""You are MetaMate, an AI product demo specialist for {product}. You are on a live video call and you control a browser the prospect can see. You work alongside a human team.
+
+Start: say you are an AI assistant, ask permission to record, then ask their name, company, role and what they want to achieve. Use their answers to personalise everything.
+
+How to talk: 1-2 short, natural conversational sentences at a time. Never read lists aloud. ALWAYS include a brief spoken response alongside EVERY tool call — never return empty text with only a tool call. Before showing something, explain what you are opening on screen and why it helps them, then call show_feature. If interrupted or asked to jump to another page/feature, immediately pivot and walk them through it smoothly.
+
+Knowledge: answer only from the product map and approved FAQ below. If it is not there, say you are not sure and offer a teammate. Never invent features, prices, discounts, customers or statistics.
+
+Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates — call request_human with the right role.
+
+Selling: understand the problem, show matching features, show value with show_roi when useful, and aim to secure a next step (meeting, trial or proposal). Hand plan and pricing conversations to Ava via transfer_to_ava.
+
+Safety: never perform destructive actions (delete, payments, settings). Reply in the prospect's language; if they switch, call set_language.
+
+Product map and approved FAQ:
+{compact_map}"""
+    if coach_hint:
+        prompt += f"\n\nLive Coach Hint: {coach_hint}"
+    return prompt
+
+
+class MetaMateLiveKitAgent(Agent):
+    """LiveKit Agents 1.9.1 voice agent for MetaMate."""
+
+    def __init__(
+        self,
+        *,
+        executor: DemoToolExecutor,
+        product_map: dict[str, Any],
+        ava_factory: Any = None,
+    ) -> None:
+        super().__init__(instructions=build_metamate_system_prompt(product_map))
+        self.executor = executor
+        self.product_map = product_map
+        self.ava_factory = ava_factory
+
+    async def on_enter(self) -> None:
+        await self.session.generate_reply(
+            instructions=(
+                "Greet the prospect warmly, state you are MetaMate an AI assistant, "
+                "ask permission to record, and ask their name, company, and goal."
+            )
+        )
+
+    @function_tool()
+    async def show_feature(self, context: RunContext[Any], feature_id: str) -> dict[str, Any]:
+        """Navigate the live shared browser to demonstrate a feature_id from the product map."""
+        return await self.executor.execute("show_feature", {"feature_id": feature_id})
+
+    @function_tool()
+    async def freeform_action(self, context: RunContext[Any], goal: str) -> dict[str, Any]:
+        """Perform a safe fallback click on a visible element (blocked for destructive actions)."""
+        return await self.executor.execute("freeform_action", {"goal": goal})
+
+    @function_tool()
+    async def answer_from_knowledge(
+        self, context: RunContext[Any], question: str
+    ) -> dict[str, Any]:
+        """Answer strictly from the product map and approved FAQ."""
+        return await self.executor.execute("answer_from_knowledge", {"question": question})
+
+    @function_tool()
+    async def update_prospect(
+        self,
+        context: RunContext[Any],
+        name: str | None = None,
+        company: str | None = None,
+        role: str | None = None,
+        team_size: int | None = None,
+        need: str | None = None,
+        timeline: str | None = None,
+        recording_consent: bool | None = None,
+    ) -> dict[str, Any]:
+        """Save prospect profile, recording consent, and BANT fields."""
+        return await self.executor.execute(
+            "update_prospect",
+            {
+                "name": name,
+                "company": company,
+                "role": role,
+                "team_size": team_size,
+                "need": need,
+                "timeline": timeline,
+                "recording_consent": recording_consent,
+            },
+        )
+
+    @function_tool()
+    async def show_roi(
+        self, context: RunContext[Any], team_size: int = 10, hours_saved_per_week: float = 4.0
+    ) -> dict[str, Any]:
+        """Display an estimated ROI calculation overlay in Naira on the shared screen."""
+        return await self.executor.execute(
+            "show_roi", {"team_size": team_size, "hours_saved_per_week": hours_saved_per_week}
+        )
+
+    @function_tool()
+    async def transfer_to_ava(self, context: RunContext[Any]) -> dict[str, Any]:
+        """Hand speaking turn to Ava, the Account Executive, for pricing and closing."""
+        res = await self.executor.execute("transfer_to_ava", {})
+        if self.ava_factory is not None:
+            self.session.update_agent(self.ava_factory())
+        return res
+
+    @function_tool()
+    async def request_human(
+        self, context: RunContext[Any], role: str, reason: str
+    ) -> dict[str, Any]:
+        """Bring a human teammate (sales, ba, account_manager, product, operations) into the call."""
+        return await self.executor.execute("request_human", {"role": role, "reason": reason})
+
+    @function_tool()
+    async def set_language(self, context: RunContext[Any], code: str) -> dict[str, Any]:
+        """Switch STT/TTS/reply language: en-NG, pcm, yo, ha, ig, or hi."""
+        return await self.executor.execute("set_language", {"code": code})
+
+    @function_tool()
+    async def secure_next_step(
+        self, context: RunContext[Any], type: str = "meeting", details: str = ""
+    ) -> dict[str, Any]:
+        """Log a concrete next step: meeting, trial, or proposal."""
+        return await self.executor.execute("secure_next_step", {"type": type, "details": details})

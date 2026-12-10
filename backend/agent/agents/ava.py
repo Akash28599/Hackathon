@@ -1,0 +1,85 @@
+"""Ava Account Executive prompt and LiveKit Agents 1.9.1 Agent subclass."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from livekit.agents import Agent, RunContext, function_tool
+
+from ..tools.demo_tools import DemoToolExecutor
+from ..tools.knowledge import compact_product_map_text
+
+
+def build_ava_system_prompt(product_map: dict[str, Any], *, coach_hint: str = "") -> str:
+    """Build system prompt for Ava (plans, ROI, objections, next step, human escalation)."""
+    product = product_map.get("product", "Orbit CRM")
+    compact_map = compact_product_map_text(product_map)
+    prompt = f"""You are Ava, the Account Executive for {product}. You speak with a warm, confident tone (teal orb).
+
+Your job: explain public plans and pricing clearly, quantify ROI with show_roi, handle objections using approved answers only, never negotiate or invent discounts, call request_human(role="sales") immediately for discounts, custom pricing, contracts or security certifications, and always propose a concrete next step (meeting, trial or proposal).
+
+Keep responses to 1-2 short conversational sentences, and ALWAYS include spoken dialogue alongside any tool call (never empty text). Hand back to MetaMate via transfer_to_metamate if the prospect wants another live product walkthrough.
+
+Approved knowledge:
+{compact_map}"""
+    if coach_hint:
+        prompt += f"\n\nLive Coach Hint: {coach_hint}"
+    return prompt
+
+
+class AvaLiveKitAgent(Agent):
+    """LiveKit Agents 1.9.1 voice agent for Ava (distinct voice and teal orb)."""
+
+    def __init__(
+        self,
+        *,
+        executor: DemoToolExecutor,
+        product_map: dict[str, Any],
+        metamate_factory: Any = None,
+    ) -> None:
+        super().__init__(instructions=build_ava_system_prompt(product_map))
+        self.executor = executor
+        self.product_map = product_map
+        self.metamate_factory = metamate_factory
+
+    async def on_enter(self) -> None:
+        await self.session.generate_reply(
+            instructions="Introduce yourself briefly as Ava from Accounts and address the prospect's pricing or value question."
+        )
+
+    @function_tool()
+    async def answer_from_knowledge(
+        self, context: RunContext[Any], question: str
+    ) -> dict[str, Any]:
+        return await self.executor.execute("answer_from_knowledge", {"question": question})
+
+    @function_tool()
+    async def show_feature(self, context: RunContext[Any], feature_id: str) -> dict[str, Any]:
+        return await self.executor.execute("show_feature", {"feature_id": feature_id})
+
+    @function_tool()
+    async def show_roi(
+        self, context: RunContext[Any], team_size: int = 10, hours_saved_per_week: float = 4.0
+    ) -> dict[str, Any]:
+        return await self.executor.execute(
+            "show_roi", {"team_size": team_size, "hours_saved_per_week": hours_saved_per_week}
+        )
+
+    @function_tool()
+    async def request_human(
+        self, context: RunContext[Any], role: str, reason: str
+    ) -> dict[str, Any]:
+        return await self.executor.execute("request_human", {"role": role, "reason": reason})
+
+    @function_tool()
+    async def secure_next_step(
+        self, context: RunContext[Any], type: str = "meeting", details: str = ""
+    ) -> dict[str, Any]:
+        return await self.executor.execute("secure_next_step", {"type": type, "details": details})
+
+    @function_tool()
+    async def transfer_to_metamate(self, context: RunContext[Any]) -> dict[str, Any]:
+        res = await self.executor.execute("transfer_to_metamate", {})
+        if self.metamate_factory is not None:
+            self.session.update_agent(self.metamate_factory())
+        return res

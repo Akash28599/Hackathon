@@ -1,0 +1,442 @@
+"""In-process call runtime bridge connecting FastAPI WebSockets, Agent sessions, Playwright, and Postgres."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import sys
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import WebSocket
+from sqlmodel import col, desc, select
+
+# Ensure backend/ is importable so `from agent...` resolves cleanly without colliding with `app`.
+_BACKEND_ROOT = str(Path(__file__).resolve().parents[2])
+if _BACKEND_ROOT not in sys.path:
+    sys.path.insert(0, _BACKEND_ROOT)
+
+from agent.agents.analyst import generate_call_report  # noqa: E402
+from agent.agents.deal_desk import generate_proposal  # noqa: E402
+from agent.agents.session_runner import ConversationSession  # noqa: E402
+from agent.browser.controller import BrowserController  # noqa: E402
+from agent.config import AgentConfig  # noqa: E402
+from agent.state import CallState, EventBus, mask_pii  # noqa: E402
+from app.config import Settings  # noqa: E402
+from app.db import DatabaseManager  # noqa: E402
+from app.models import (  # noqa: E402
+    Call,
+    CallEvent,
+    Handoff,
+    KnowledgeSuggestion,
+    Objection,
+    Product,
+    ProductMap,
+    Proposal,
+    Report,
+    RoutingRule,
+    TeamMember,
+    TranscriptTurn,
+    UsageCost,
+)
+from app.seed import ORBIT_PRODUCT_MAP  # noqa: E402
+
+logger = logging.getLogger("metamate.runtime")
+
+
+class CallRuntimeManager:
+    """Manages active call sessions, WebSocket rooms, Team Console feeds, and async DB writes."""
+
+    def __init__(self, settings: Settings, db: DatabaseManager) -> None:
+        self.settings = settings
+        self.db = db
+        self.agent_config = AgentConfig()
+        self.sessions: dict[str, ConversationSession] = {}
+        self.call_sockets: dict[str, set[WebSocket]] = {}
+        self.team_sockets: set[WebSocket] = set()
+        self._last_frame_sent: dict[str, float] = {}
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _spawn(self, coro: Any) -> None:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    async def broadcast_call(self, call_id: str, message: dict[str, Any]) -> None:
+        sockets = list(self.call_sockets.get(call_id, set()))
+        dead: list[WebSocket] = []
+        for ws in sockets:
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.call_sockets.get(call_id, set()).discard(ws)
+
+    async def broadcast_team(self, message: dict[str, Any]) -> None:
+        dead: list[WebSocket] = []
+        for ws in list(self.team_sockets):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.team_sockets.discard(ws)
+
+    async def load_setup_context(
+        self,
+    ) -> tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+        async with self.db.session() as db_sess:
+            prod = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
+            pmap_row = (
+                await db_sess.execute(
+                    select(ProductMap)
+                    .where(col(ProductMap.is_active).is_(True))
+                    .order_by(desc(col(ProductMap.version)))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            team_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
+            rule_rows = (await db_sess.execute(select(RoutingRule))).scalars().all()
+
+        product_id = prod.id if prod else None
+        product_map = dict(pmap_row.map_json) if pmap_row else dict(ORBIT_PRODUCT_MAP)
+        team_members = [
+            {
+                "id": m.id,
+                "name": m.name,
+                "role": m.role,
+                "email": m.email,
+                "calendar_id": m.calendar_id,
+                "slack_handle": m.slack_handle,
+                "is_available": m.is_available,
+            }
+            for m in team_rows
+        ]
+        routing_rules = [
+            {
+                "id": r.id,
+                "topic": r.topic,
+                "role": r.role,
+                "team_member_id": r.team_member_id,
+                "priority": r.priority,
+            }
+            for r in rule_rows
+        ]
+        return product_id, product_map, team_members, routing_rules
+
+    async def start_call_session(
+        self,
+        *,
+        call_row: Call,
+        start_browser: bool = True,
+    ) -> dict[str, Any]:
+        """Initialize ConversationSession + BrowserController and return initial greeting."""
+        _, product_map, team_members, routing_rules = await self.load_setup_context()
+        state = CallState(
+            call_id=call_row.id,
+            room_name=call_row.room_name,
+            started_at=call_row.started_at,
+            language=call_row.language,
+            prospect={
+                "name": call_row.prospect_name,
+                "company": call_row.prospect_company,
+                "role": call_row.prospect_role,
+                "email": call_row.prospect_email,
+                "team_size": call_row.team_size,
+                "language": call_row.language,
+            },
+        )
+        bus = EventBus(call_row.id)
+
+        async def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+            await self.broadcast_call(call_row.id, payload)
+            if event_type in {
+                "handoff.requested",
+                "coach.whisper",
+                "coach.confusion",
+                "next_step.secured",
+                "agent.switched",
+            }:
+                await self.broadcast_team(payload)
+            self._spawn(
+                self._persist_event(call_row.id, event_type, payload.get("data", {}), state)
+            )
+
+        bus.subscribe(_on_event)
+
+        browser = BrowserController(self.agent_config) if start_browser else None
+        if browser is not None:
+
+            async def _on_frame(b64_jpeg: str) -> None:
+                now = time.monotonic()
+                prev = self._last_frame_sent.get(call_row.id, 0.0)
+                if now - prev < 0.09:  # cap ~11 fps over WebSocket
+                    return
+                self._last_frame_sent[call_row.id] = now
+                await self.broadcast_call(
+                    call_row.id,
+                    {"type": "screen.frame", "call_id": call_row.id, "jpeg_b64": b64_jpeg},
+                )
+
+            browser.add_frame_callback(_on_frame)
+
+        session = ConversationSession(
+            state=state,
+            bus=bus,
+            product_map=product_map,
+            browser=browser,
+            team_members=team_members,
+            routing_rules=routing_rules,
+            config=self.agent_config,
+        )
+        self.sessions[call_row.id] = session
+        greeting = await session.start(start_browser=start_browser)
+        await self.broadcast_team(
+            {
+                "type": "call.started",
+                "call_id": call_row.id,
+                "data": {
+                    "prospect_name": call_row.prospect_name,
+                    "prospect_company": call_row.prospect_company,
+                    "language": call_row.language,
+                    "is_after_hours": call_row.is_after_hours,
+                },
+            }
+        )
+        return greeting
+
+    async def _persist_event(
+        self, call_id: str, event_type: str, data: dict[str, Any], state: CallState
+    ) -> None:
+        try:
+            async with self.db.session() as db_sess:
+                clean_data = {k: v for k, v in data.items() if k not in {"audio_b64", "audio_mime"}}
+                db_sess.add(CallEvent(call_id=call_id, event_type=event_type, data_json=clean_data))
+
+                if event_type == "transcript.turn":
+                    db_sess.add(
+                        TranscriptTurn(
+                            call_id=call_id,
+                            speaker=str(data.get("speaker", "")),
+                            role=str(data.get("role", "prospect")),
+                            text=mask_pii(str(data.get("text", ""))),
+                            lang=str(data.get("lang", state.language)),
+                            latency_ms=data.get("latency_ms"),
+                        )
+                    )
+                elif event_type == "handoff.requested":
+                    db_sess.add(
+                        Handoff(
+                            call_id=call_id,
+                            role=str(data.get("role", "sales")),
+                            team_member_id=data.get("team_member_id"),
+                            person_name=str(data.get("person", "")),
+                            reason=str(data.get("reason", "")),
+                            status=str(data.get("status", "notified")),
+                            calendar_slot=data.get("calendar_slot"),
+                            slack_payload_json=dict(data.get("slack_card") or {}),
+                            notified_at=datetime.now(UTC),
+                        )
+                    )
+                elif event_type == "coach.whisper" and data.get("objection_type"):
+                    db_sess.add(
+                        Objection(
+                            call_id=call_id,
+                            objection_type=str(data["objection_type"]),
+                            text=str(data.get("hint_for_human") or ""),
+                            resolved=False,
+                        )
+                    )
+
+                call_row = (
+                    await db_sess.execute(select(Call).where(col(Call.id) == call_id))
+                ).scalar_one_or_none()
+                if call_row is not None:
+                    call_row.language = state.language
+                    call_row.intent_score = state.intent_score
+                    call_row.active_agent = state.active_agent
+                    call_row.current_page = state.current_page
+                    call_row.recording_consent = state.recording_consent
+                    call_row.features_shown_json = list(state.features_shown)
+                    call_row.buying_signals_json = list(state.buying_signals)
+                    call_row.bant_json = dict(state.bant)
+                    if state.prospect.get("name"):
+                        call_row.prospect_name = str(state.prospect["name"])
+                    if state.prospect.get("company"):
+                        call_row.prospect_company = str(state.prospect["company"])
+                    if state.prospect.get("team_size"):
+                        call_row.team_size = int(state.prospect["team_size"])
+                    if state.next_step:
+                        call_row.next_step_json = dict(state.next_step)
+                    if state.owner and state.owner.get("id"):
+                        call_row.owner_id = str(state.owner["id"])
+
+                await db_sess.commit()
+        except Exception as exc:
+            logger.debug("Async event persist skipped (%s)", type(exc).__name__)
+
+    async def end_call_session(self, call_id: str) -> dict[str, Any]:
+        """Generate post-call Analyst report + Deal Desk proposal, persist, and reset demo sandbox."""
+        session = self.sessions.pop(call_id, None)
+        _, product_map, _, _ = await self.load_setup_context()
+
+        if session is not None:
+            state = session.state
+            await session.close()
+        else:
+            # Reconstruct state from DB if session already restarted
+            async with self.db.session() as db_sess:
+                call_row = (
+                    await db_sess.execute(select(Call).where(col(Call.id) == call_id))
+                ).scalar_one_or_none()
+                turns = (
+                    (
+                        await db_sess.execute(
+                            select(TranscriptTurn)
+                            .where(col(TranscriptTurn.call_id) == call_id)
+                            .order_by(col(TranscriptTurn.ts))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            if call_row is None:
+                raise KeyError(f"Call {call_id} not found")
+            state = CallState(
+                call_id=call_row.id,
+                room_name=call_row.room_name,
+                started_at=call_row.started_at,
+                language=call_row.language,
+                prospect={
+                    "name": call_row.prospect_name,
+                    "company": call_row.prospect_company,
+                    "role": call_row.prospect_role,
+                    "email": call_row.prospect_email,
+                    "team_size": call_row.team_size,
+                    "language": call_row.language,
+                },
+                bant=dict(call_row.bant_json),
+                intent_score=call_row.intent_score,
+                features_shown=list(call_row.features_shown_json),
+                buying_signals=list(call_row.buying_signals_json),
+                next_step=call_row.next_step_json,
+                transcript=[
+                    {
+                        "speaker": t.speaker,
+                        "role": t.role,
+                        "text": t.text,
+                        "ts": t.ts.isoformat(),
+                        "lang": t.lang,
+                    }
+                    for t in turns
+                ],
+            )
+
+        report_json, proposal_json = await asyncio.gather(
+            generate_call_report(state, product_map),
+            generate_proposal(state, product_map),
+        )
+
+        ended_at = datetime.now(UTC)
+        async with self.db.session() as db_sess:
+            call_row = (
+                await db_sess.execute(select(Call).where(col(Call.id) == call_id))
+            ).scalar_one_or_none()
+            if call_row is not None:
+                call_row.status = "ended"
+                call_row.ended_at = ended_at
+                call_row.intent_score = state.intent_score
+                call_row.features_shown_json = list(state.features_shown)
+                call_row.buying_signals_json = list(state.buying_signals)
+                call_row.bant_json = dict(state.bant)
+                if state.next_step:
+                    call_row.next_step_json = dict(state.next_step)
+
+            existing_report = (
+                await db_sess.execute(select(Report).where(col(Report.call_id) == call_id))
+            ).scalar_one_or_none()
+            if existing_report:
+                existing_report.report_json = report_json
+            else:
+                db_sess.add(Report(call_id=call_id, report_json=report_json))
+
+            existing_prop = (
+                await db_sess.execute(select(Proposal).where(col(Proposal.call_id) == call_id))
+            ).scalar_one_or_none()
+            if existing_prop:
+                existing_prop.proposal_json = proposal_json
+            else:
+                db_sess.add(Proposal(call_id=call_id, proposal_json=proposal_json))
+
+            for ks in report_json.get("knowledge_suggestions", []):
+                if ks.get("q"):
+                    db_sess.add(
+                        KnowledgeSuggestion(
+                            product_id=call_row.product_id if call_row else None,
+                            call_id=call_id,
+                            question=str(ks["q"]),
+                            answer=str(ks.get("a", "")),
+                            source_quote=str(ks.get("source_quote", "")),
+                            status="pending",
+                        )
+                    )
+
+            latencies = state.usage.get("latencies_ms") or []
+            avg_lat = round(sum(latencies) / len(latencies), 2) if latencies else None
+            for model_name, stats in (state.usage.get("by_model") or {}).items():
+                db_sess.add(
+                    UsageCost(
+                        call_id=call_id,
+                        provider=str(stats.get("provider", "mock")),
+                        model=str(model_name),
+                        prompt_tokens=int(stats.get("prompt_tokens", 0)),
+                        completion_tokens=int(stats.get("completion_tokens", 0)),
+                        estimated_cost_usd=float(stats.get("cost_usd", 0.0)),
+                        fallback_from="fallback" if state.usage.get("fallbacks") else None,
+                        rate_limited=bool(state.usage.get("rate_limits")),
+                        latency_ms=avg_lat,
+                    )
+                )
+
+            await db_sess.commit()
+
+        await self._reset_demo_sandbox()
+        payload = {
+            "type": "call.ended",
+            "call_id": call_id,
+            "data": {"report": report_json, "proposal": proposal_json},
+        }
+        await self.broadcast_call(call_id, payload)
+        await self.broadcast_team(payload)
+        return {"report": report_json, "proposal": proposal_json}
+
+    async def _reset_demo_sandbox(self) -> None:
+        base = self.settings.demo_app_url.rstrip("/")
+        token = self.settings.demo_reset_token.get_secret_value().strip()
+        if not base:
+            return
+        try:
+            async with httpx.AsyncClient(timeout=4.0) as client:
+                await client.post(
+                    f"{base}/api/demo/reset",
+                    headers={"x-demo-reset-token": token} if token else {},
+                )
+        except Exception:
+            pass
+
+    def is_after_hours_lagos(self) -> bool:
+        now_lagos = datetime.now(ZoneInfo(self.settings.prospect_timezone))
+        return now_lagos.hour < 8 or now_lagos.hour >= 18
+
+    async def shutdown(self) -> None:
+        for cid in list(self.sessions):
+            sess = self.sessions.pop(cid, None)
+            if sess is not None:
+                await sess.close()
+        for task in list(self._bg_tasks):
+            task.cancel()

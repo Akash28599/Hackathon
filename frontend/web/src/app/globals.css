@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --brand-lemon: #fff21a;
+  --brand-charcoal: #171717;
+  --brand-lavender: #a66bff;
+  --brand-teal: #14b8a6;
+}
+
+body {
+  background-color: #171717;
+  color: #f4f4f5;
+  font-family: Inter, system-ui, -apple-system, sans-serif;
+}
+
+@media print {
+  body {
+    background-color: #ffffff;
+    color: #0f172a;
+  }
+  .no-print {
+    display: none !important;
+  }
+}

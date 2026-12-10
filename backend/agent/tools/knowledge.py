@@ -1,0 +1,131 @@
+"""Approved product map and FAQ lookup helpers (zero hallucination guardrail)."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+
+def compact_product_map_text(product_map: dict[str, Any]) -> str:
+    """Build a compact voice-loop representation (feature id + 1 line) to fit free-tier limits."""
+    lines = [
+        f"Product: {product_map.get('product', 'Orbit CRM')} - {product_map.get('summary', '')}",
+        "Features:",
+    ]
+    for feat in product_map.get("features", []):
+        lines.append(
+            f"- {feat.get('id')}: {feat.get('name')} ({feat.get('page')}) — {feat.get('benefit', '')}"
+        )
+
+    plans = product_map.get("plans", [])
+    if plans:
+        lines.append("Public Plans:")
+        for plan in plans:
+            lines.append(f"- {plan.get('name')}: {plan.get('public_price')}")
+
+    faqs = product_map.get("approved_faq", [])
+    if faqs:
+        lines.append("Approved FAQ:")
+        for item in faqs[:8]:
+            lines.append(f"- Q: {item.get('q')} | A: {item.get('a')}")
+
+    return "\n".join(lines)
+
+
+def find_feature(product_map: dict[str, Any], feature_id: str) -> dict[str, Any] | None:
+    """Match feature by exact ID or fuzzy substring of ID/name."""
+    features: list[dict[str, Any]] = list(product_map.get("features") or [])
+    needle = feature_id.strip().lower()
+    for feat in features:
+        if str(feat.get("id", "")).lower() == needle:
+            return feat
+    for feat in features:
+        if needle in str(feat.get("id", "")).lower() or needle in str(feat.get("name", "")).lower():
+            return feat
+    return None
+
+
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "you",
+        "your",
+        "can",
+        "how",
+        "does",
+        "are",
+        "this",
+        "that",
+        "with",
+        "from",
+        "have",
+        "what",
+        "will",
+        "not",
+        "all",
+        "into",
+        "any",
+        "our",
+        "out",
+        "use",
+    }
+)
+
+
+def _tokens(text: str) -> set[str]:
+    return set(re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[str, Any]:
+    """Answer strictly from approved FAQ, public plans, features, or objections."""
+    q_words = {w for w in _tokens(question) if len(w) > 2 and w not in _STOPWORDS}
+
+    best_score = 0
+    best_answer: str | None = None
+    best_source = "approved_faq"
+
+    for faq in product_map.get("approved_faq", []):
+        hay_tokens = _tokens(f"{faq.get('q', '')} {faq.get('a', '')}")
+        score = len(q_words & hay_tokens)
+        if score > best_score:
+            best_score = score
+            best_answer = str(faq.get("a", ""))
+            best_source = str(faq.get("source", "human-approved"))
+
+    for obj in product_map.get("objections", []):
+        hay_tokens = _tokens(f"{obj.get('type', '')} {obj.get('approved_answer', '')}")
+        score = len(q_words & hay_tokens)
+        if score > best_score:
+            best_score = score
+            best_answer = str(obj.get("approved_answer", ""))
+            best_source = "approved_objections"
+
+    for feat in product_map.get("features", []):
+        hay_tokens = _tokens(
+            f"{feat.get('name', '')} {feat.get('description', '')} {feat.get('benefit', '')}"
+        )
+        score = len(q_words & hay_tokens)
+        if score > best_score:
+            best_score = score
+            best_answer = f"{feat.get('name')}: {feat.get('description')} ({feat.get('benefit')})"
+            best_source = "product_map"
+
+    if best_score == 0 or not best_answer:
+        return {
+            "found": False,
+            "answer": (
+                "That detail is not in my approved product knowledge. I don't want to guess — "
+                "I can bring in a teammate to answer accurately."
+            ),
+            "source": "none",
+        }
+
+    return {
+        "found": True,
+        "answer": best_answer,
+        "source": best_source,
+        "context_json": json.dumps({"answer": best_answer, "source": best_source}),
+    }

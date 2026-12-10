@@ -1,0 +1,1 @@
+"""MetaMate FastAPI backend package."""

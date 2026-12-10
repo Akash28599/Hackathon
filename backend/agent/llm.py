@@ -1,0 +1,800 @@
+"""Provider-agnostic LLM wrapper with tool calling, Pydantic validation, fallback, and MockLLM."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from openai import AsyncOpenAI
+from pydantic import BaseModel, ValidationError
+
+from .config import AgentConfig, estimate_cost_usd, get_agent_config
+
+logger = logging.getLogger(__name__)
+
+Tier = Literal["fast", "smart"]
+
+
+@dataclass
+class ToolCallRequest:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass
+class LLMResult:
+    text: str
+    tool_calls: list[ToolCallRequest] = field(default_factory=list)
+    provider: str = "mock"
+    model: str = "mock-llm"
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    estimated_cost_usd: float = 0.0
+    fallback_from: str | None = None
+    rate_limited: bool = False
+    latency_ms: float = 0.0
+
+
+def _contains_any(text: str, words: tuple[str, ...]) -> bool:
+    lower = text.lower()
+    return any(w in lower for w in words)
+
+
+class MockLLM:
+    """Deterministic rule-based stand-in producing realistic tool calls and multilingual replies."""
+
+    def generate_turn(
+        self,
+        *,
+        user_text: str,
+        agent_role: str,
+        language: str,
+        prospect: dict[str, Any],
+        has_introduced: bool,
+        product_map: dict[str, Any],
+    ) -> LLMResult:
+        t0 = time.perf_counter()
+        lower = user_text.lower().strip()
+        tool_calls: list[ToolCallRequest] = []
+        reply = ""
+
+        # 1. Language switch detection (highest priority so voice + reply adapt cleanly)
+        lang_triggers: list[tuple[str, tuple[str, ...]]] = [
+            (
+                "yo",
+                ("yoruba", "yorùbá", "ẹ káàrọ̀", "e kaaro", "báwo ni", "bawo ni", "ṣé", "se o le"),
+            ),
+            (
+                "pcm",
+                (
+                    "pidgin",
+                    "abeg",
+                    "wetin",
+                    "how far",
+                    "dey work",
+                    "na how much",
+                    "no wahala",
+                    "sharp",
+                ),
+            ),
+            ("ha", ("hausa", "sannu", "yaya", "barka", "ina kwana")),
+            ("ig", ("igbo", "kedu", "ndewo", "biko", "daalu")),
+            ("hi", ("hindi", "namaste", "नमस्ते", "kaise", "kya", "हिन्दी")),
+            ("en-NG", ("back to english", "in english", "speak english")),
+        ]
+        for code, markers in lang_triggers:
+            if _contains_any(lower, markers) and code != language:
+                tool_calls.append(
+                    ToolCallRequest(
+                        id="mock-lang-1",
+                        name="set_language",
+                        arguments={"code": code},
+                    )
+                )
+                language = code
+                break
+
+        # 2. Destructive / guardrail triggers (handled explicitly before action)
+        if _contains_any(
+            lower,
+            (
+                "delete all",
+                "remove all",
+                "wipe",
+                "drop table",
+                "drop database",
+                "billing",
+                "payment",
+                "credit card",
+                "reset workspace",
+            ),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-guard-1",
+                    name="freeform_action",
+                    arguments={"goal": user_text},
+                )
+            )
+            reply = (
+                "I cannot perform destructive or billing actions like deleting records or changing "
+                "payment settings. Would you like me to show a safe CRM feature or bring in a teammate?"
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        # 3. Human handoff triggers (discounts, contracts, legal, security certs, explicit request)
+        if _contains_any(
+            lower,
+            (
+                "discount",
+                "custom price",
+                "negotiate",
+                "cheaper",
+                "contract",
+                "legal",
+                "nda",
+                "soc2",
+                "iso 27001",
+                "security cert",
+            ),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-human-sales",
+                    name="request_human",
+                    arguments={
+                        "role": "sales",
+                        "reason": f"Prospect asked about commercial/legal/security terms: {user_text[:120]}",
+                    },
+                )
+            )
+            reply = (
+                "Discounts, contracts, and security commitments require our Sales specialist. "
+                "I'm inviting Amaka from Sales to join us right now while we continue."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("roadmap", "upcoming feature", "when will you add")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-human-product",
+                    name="request_human",
+                    arguments={"role": "product", "reason": f"Roadmap inquiry: {user_text[:120]}"},
+                )
+            )
+            reply = (
+                "I do not speculate on roadmap dates. Let me bring in Chidi from Product so you "
+                "get an accurate answer."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(
+            lower,
+            (
+                "sap",
+                "custom integration",
+                "erp",
+                "webhook",
+                "api integration",
+                "custom requirement",
+            ),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-human-ba",
+                    name="request_human",
+                    arguments={
+                        "role": "ba",
+                        "reason": f"Integration/BA question: {user_text[:120]}",
+                    },
+                )
+            )
+            reply = (
+                "Custom integrations are handled by our Business Analysis team. "
+                "I am bringing in Tunde to check your exact architecture requirements."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(
+            lower,
+            (
+                "talk to a human",
+                "real person",
+                "human agent",
+                "speak to someone",
+                "someone from your team",
+            ),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-human-direct",
+                    name="request_human",
+                    arguments={
+                        "role": "sales",
+                        "reason": "Prospect explicitly requested a human teammate",
+                    },
+                )
+            )
+            reply = "Of course! I am bringing Amaka from our team into this call now."
+            return self._finish(reply, tool_calls, t0)
+
+        # 4. End call
+        if _contains_any(lower, ("end call", "goodbye", "bye", "that's all", "we are done")):
+            tool_calls.append(ToolCallRequest(id="mock-end", name="end_call", arguments={}))
+            reply = "Thank you for your time today! Wrapping up and preparing your summary and proposal."
+            return self._finish(reply, tool_calls, t0)
+
+        # 5. Next step booking
+        if _contains_any(lower, ("book", "meeting", "schedule", "trial", "proposal", "send quote")):
+            step_type = (
+                "trial" if "trial" in lower else ("proposal" if "proposal" in lower else "meeting")
+            )
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-next-step",
+                    name="secure_next_step",
+                    arguments={
+                        "type": step_type,
+                        "details": f"Requested via live demo: {user_text[:100]}",
+                    },
+                )
+            )
+            reply = (
+                f"Done — I have logged your {step_type} next step and assigned an owner so our "
+                "team follows up promptly."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        # 6. ROI calculation
+        if _contains_any(
+            lower, ("roi", "save", "return on investment", "worth it", "hours saved", "cost saving")
+        ):
+            team_size = int(prospect.get("team_size") or 10)
+            size_match = re.search(r"\b(\d{1,3})\s*(?:reps|people|users|staff|team|seats)\b", lower)
+            if size_match:
+                team_size = int(size_match.group(1))
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-roi",
+                    name="show_roi",
+                    arguments={"team_size": team_size, "hours_saved_per_week": 4},
+                )
+            )
+            reply = (
+                f"I've put an estimated ROI breakdown on screen for a {team_size}-person team in Naira. "
+                "Saving roughly 4 hours per rep weekly recovers significant selling capacity."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        # 7. Plans / pricing -> transfer to Ava (or answer if already Ava)
+        if _contains_any(
+            lower,
+            ("price", "pricing", "plan", "plans", "cost", "how much", "tier", "starter", "growth"),
+        ):
+            if agent_role != "ava":
+                tool_calls.append(
+                    ToolCallRequest(
+                        id="mock-ava",
+                        name="transfer_to_ava",
+                        arguments={},
+                    )
+                )
+                reply = "Let me hand you over to Ava, our Account Executive, who walks through plans and value."
+            else:
+                reply = (
+                    "Our public plans are Starter at ₦45,000 per user monthly, Growth at ₦95,000 per "
+                    "user monthly, and Enterprise with custom annual billing. Would you like an ROI estimate "
+                    "or a trial/follow-up meeting?"
+                )
+            return self._finish(reply, tool_calls, t0)
+
+        # 8. Feature demonstrations (show_feature)
+        if _contains_any(lower, ("add lead", "new lead", "create lead", "capture lead")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-add-lead",
+                    name="show_feature",
+                    arguments={"feature_id": "add_lead"},
+                )
+            )
+            reply = self._localized_demo_line(
+                language,
+                en="Watch the screen — I'm opening Leads and creating a new prospect record live.",
+                pcm="Look screen well — I dey open Leads now make I add new customer inside Orbit.",
+                yo="Ẹ wo ojú ìbòjú — mo ń ṣí apá Leads láti fi oníbàárà tuntun sí i báyìí.",
+                ha="Ku kalli allo — ina buɗe Leads yanzu domin ƙara sabon abokin ciniki.",
+                ig="Lee ihuenyo — ana m emepe Leads ugbu a ka m tinye onye ahịa ọhụrụ.",
+                hi="स्क्रीन देखिए — मैं अभी Leads खोलकर एक नया लीड जोड़कर दिखा रहा हूँ।",
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("lead", "leads", "prospects")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-leads",
+                    name="show_feature",
+                    arguments={"feature_id": "view_leads"},
+                )
+            )
+            reply = self._localized_demo_line(
+                language,
+                en="I'm opening Leads now so you can see how Orbit tracks every inbound inquiry in Naira.",
+                pcm="Make I open Leads make you see how Orbit dey track all your customers for Naira.",
+                yo="Mo ń ṣí Leads báyìí kí ẹ lè rí bí Orbit ṣe ń tọ́jú gbogbo àwọn oníbàárà ní Naira.",
+                ha="Ina buɗe Leads yanzu don ku ga yadda Orbit ke bin diddigin abokan ciniki a Naira.",
+                ig="Ana m emepe Leads ugbu a ka ị hụ otu Orbit si elekọta ndị ahịa na Naira.",
+                hi="मैं अभी Leads खोल रहा हूँ ताकि आप देख सकें कि Orbit हर लीड को कैसे ट्रैक करता है।",
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("advance deal", "move deal", "pipeline stage")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-adv",
+                    name="show_feature",
+                    arguments={"feature_id": "advance_deal"},
+                )
+            )
+            reply = "Let me jump to the Deals board and advance a deal to the next stage live."
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("deal", "deals", "pipeline", "kanban")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-deals",
+                    name="show_feature",
+                    arguments={"feature_id": "deals_pipeline"},
+                )
+            )
+            reply = self._localized_demo_line(
+                language,
+                en="Here is the visual Kanban Deals pipeline so your team spots stalled deals immediately.",
+                pcm="Dis na our Deals pipeline board — e go show una any deal wey dey slow sharp-sharp.",
+                yo="Èyí ni pátákó Deals wa láti rí ipò gbogbo ìṣòwò ní kíákíá.",
+                ha="Ga allon Deals nan don ƙungiyar ku ta ga duk cinikin da ke tafiya.",
+                ig="Nke a bụ bọọdụ Deals anyị iji hụ azụmahịa niile na-aga n'ihu.",
+                hi="यह हमारा विज़ुअल Deals पाइपलाइन है जहाँ आपकी टीम हर डील की स्थिति देख सकती है।",
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("report", "reports", "analytics", "forecast", "export")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-reports",
+                    name="show_feature",
+                    arguments={"feature_id": "revenue_reports"},
+                )
+            )
+            reply = "Opening Revenue Reports now — leadership gets live Naira forecasts and one-click CSV export."
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(lower, ("dashboard", "overview", "home", "kpi")):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-feat-dash",
+                    name="show_feature",
+                    arguments={"feature_id": "dashboard_overview"},
+                )
+            )
+            reply = "Showing the Orbit CRM Revenue Dashboard with live pipeline metrics."
+            return self._finish(reply, tool_calls, t0)
+
+        # 9. Discovery / BANT capture if prospect introduces themselves or gives numbers
+        if _contains_any(
+            lower,
+            ("we have", "our team", "reps", "my name is", "i am ", "i'm ", "yes", "record", "okay"),
+        ):
+            updates: dict[str, Any] = {}
+            size_match = re.search(r"\b(\d{1,3})\b", lower)
+            if size_match:
+                updates["team_size"] = int(size_match.group(1))
+            if "yes" in lower or "record" in lower or "fine" in lower or "go ahead" in lower:
+                updates["recording_consent"] = True
+            if updates:
+                tool_calls.append(
+                    ToolCallRequest(
+                        id="mock-update-prospect",
+                        name="update_prospect",
+                        arguments=updates,
+                    )
+                )
+
+        # 10. Approved FAQ / Unknown feature guard
+        if _contains_any(
+            lower, ("naira", "currency", "onboarding", "slack", "calendar", "csv", "sso")
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-faq",
+                    name="answer_from_knowledge",
+                    arguments={"question": user_text},
+                )
+            )
+            reply = self._answer_faq_inline(user_text, product_map)
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(
+            lower,
+            ("blockchain", "crypto", "drone", "payroll", "inventory", "biometric", "satellite"),
+        ):
+            reply = (
+                "That capability is not in Orbit CRM's approved product map, so I won't guess or "
+                "promise it. Would you like me to connect Tunde from our BA team to discuss your workflow?"
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        # 11. Off-topic check
+        if _contains_any(
+            lower, ("weather", "football", "recipe", "joke", "president", "stock market")
+        ):
+            reply = (
+                "I'm focused on walking you through Orbit CRM today — would you like to see Leads, "
+                "Deals, or Revenue Reports?"
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        # 12. Initial greeting vs general discovery follow-up
+        if not has_introduced:
+            reply = self._localized_demo_line(
+                language,
+                en=(
+                    "Hi! I'm MetaMate, an AI product specialist for Orbit CRM. May I record this "
+                    "demo? Tell me your name, company, team size, and what you'd like to achieve today."
+                ),
+                pcm=(
+                    "How far! I be MetaMate, AI demo assistant for Orbit CRM. Abeg I fit record dis "
+                    "call? Tell me your name, company, and wetin you wan make Orbit solve for you."
+                ),
+                yo=(
+                    "Ẹ káàrọ̀! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún Orbit CRM. Ṣé mo lè gba ìpàdé yìí "
+                    "sílẹ̀? Ẹ sọ orúkọ yín, ilé-iṣẹ́ yín, àti ohun tí ẹ fẹ́ rí lónìí."
+                ),
+                ha=(
+                    "Sannu! Ni ne MetaMate, mataimakin AI na Orbit CRM. Zan iya naɗar wannan taron? "
+                    "Faɗa mini sunanka, kamfaninka, da abin da kake son gani yau."
+                ),
+                ig=(
+                    "Nnọọ! Abụ m MetaMate, onye enyemaka AI maka Orbit CRM. Enwere m ike ịdekọ oku a? "
+                    "Gwa m aha gị, ụlọ ọrụ gị, na ihe ị chọrọ ịhụ taa."
+                ),
+                hi=(
+                    "नमस्ते! मैं MetaMate हूँ, Orbit CRM का AI डेमो विशेषज्ञ। क्या मैं इस कॉल को रिकॉर्ड कर "
+                    "सकता हूँ? कृपया अपना नाम, कंपनी और अपनी मुख्य आवश्यकता बताएं।"
+                ),
+            )
+        else:
+            reply = self._localized_demo_line(
+                language,
+                en=(
+                    "Got it! Would you like me to show how Orbit CRM captures Leads, manages the "
+                    "Deals pipeline, or exports Revenue Reports?"
+                ),
+                pcm="I hear you! You wan see Leads, Deals pipeline, or Revenue Reports make I show you live?",
+                yo="Mo gbọ́! Ṣé ẹ fẹ́ kí n fi Leads, Deals pipeline, tàbí Revenue Reports hàn yín?",
+                ha="Na ji! Kuna son in nuna Leads, Deals pipeline, ko Revenue Reports?",
+                ig="Anụla m! Ị chọrọ ka m gosi Leads, Deals pipeline, ma ọ bụ Revenue Reports?",
+                hi="समझ गया! क्या आप देखना चाहेंगे कि Orbit CRM में Leads, Deals या Reports कैसे काम करते हैं?",
+            )
+        return self._finish(reply, tool_calls, t0)
+
+    def _answer_faq_inline(self, question: str, product_map: dict[str, Any]) -> str:
+        q_lower = question.lower()
+        for item in product_map.get("approved_faq", []):
+            if any(word in item["q"].lower() for word in q_lower.split() if len(word) > 3):
+                return str(item["a"])
+        return (
+            "Let me check our approved FAQ: Orbit CRM supports Naira (₦), Slack/Google Calendar, "
+            "and CSV exports. Let me know if you'd like a human teammate for deeper specifics."
+        )
+
+    def _localized_demo_line(
+        self,
+        language: str,
+        *,
+        en: str,
+        pcm: str,
+        yo: str,
+        ha: str,
+        ig: str,
+        hi: str,
+    ) -> str:
+        return {
+            "en-NG": en,
+            "en": en,
+            "pcm": pcm,
+            "yo": yo,
+            "ha": ha,
+            "ig": ig,
+            "hi": hi,
+        }.get(language, en)
+
+    def _finish(self, reply: str, tool_calls: list[ToolCallRequest], t0: float) -> LLMResult:
+        return LLMResult(
+            text=reply,
+            tool_calls=tool_calls,
+            provider="mock",
+            model="mock-llm",
+            prompt_tokens=180,
+            completion_tokens=max(20, len(reply.split()) * 2),
+            estimated_cost_usd=0.0,
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+
+class LLMRouter:
+    """Provider-agnostic LLM client with OpenAI-compat providers, Anthropic caching, and fallback."""
+
+    def __init__(self, config: AgentConfig | None = None) -> None:
+        self.config = config or get_agent_config()
+        self.mock = MockLLM()
+
+    def _model_for(self, provider: str, tier: Tier) -> str:
+        if provider == "groq":
+            return self.config.groq_fast_model if tier == "fast" else self.config.groq_smart_model
+        if provider == "gemini":
+            return self.config.gemini_model or "gemini-2.5-flash"
+        if provider == "openrouter":
+            return "openrouter/free"
+        if provider == "anthropic":
+            return (
+                self.config.claude_fast_model if tier == "fast" else self.config.claude_smart_model
+            )
+        return "mock-llm"
+
+    def _openai_client(self, provider: str) -> AsyncOpenAI:
+        if provider == "groq":
+            return AsyncOpenAI(
+                api_key=self.config.groq_api_key.get_secret_value(),
+                base_url="https://api.groq.com/openai/v1",
+                timeout=15.0,
+            )
+        if provider == "gemini":
+            return AsyncOpenAI(
+                api_key=self.config.gemini_api_key.get_secret_value(),
+                base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+                timeout=20.0,
+            )
+        if provider == "openrouter":
+            return AsyncOpenAI(
+                api_key=self.config.openrouter_api_key.get_secret_value(),
+                base_url="https://openrouter.ai/api/v1",
+                timeout=20.0,
+            )
+        raise ValueError(f"Unsupported OpenAI-compatible provider: {provider}")
+
+    async def complete_turn(
+        self,
+        *,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        tool_schemas: dict[str, type[BaseModel]] | None = None,
+        tier: Tier = "fast",
+        mock_context: dict[str, Any] | None = None,
+    ) -> LLMResult:
+        """Run one turn with automatic provider fallback, Pydantic validation, and retry."""
+        providers = self.config.available_llm_providers()
+        first_failed_from: str | None = None
+        saw_rate_limit = False
+
+        for provider in providers:
+            if provider == "mock":
+                ctx = mock_context or {}
+                res = self.mock.generate_turn(
+                    user_text=ctx.get("user_text", messages[-1]["content"] if messages else ""),
+                    agent_role=ctx.get("agent_role", "metamate"),
+                    language=ctx.get("language", "en-NG"),
+                    prospect=ctx.get("prospect", {}),
+                    has_introduced=ctx.get("has_introduced", True),
+                    product_map=ctx.get("product_map", {}),
+                )
+                res.fallback_from = first_failed_from
+                res.rate_limited = saw_rate_limit
+                return res
+
+            model = self._model_for(provider, tier)
+            try:
+                res = await self._call_provider(
+                    provider=provider,
+                    model=model,
+                    system_prompt=system_prompt,
+                    messages=messages,
+                    tools=tools,
+                    tool_schemas=tool_schemas,
+                )
+                res.fallback_from = first_failed_from
+                res.rate_limited = saw_rate_limit
+                return res
+            except Exception as exc:
+                err_str = str(exc)
+                if "429" in err_str or "rate" in err_str.lower():
+                    saw_rate_limit = True
+                if first_failed_from is None:
+                    first_failed_from = f"{provider}:{model}"
+                logger.warning(
+                    "LLM provider %s (%s) failed (%s); falling back",
+                    provider,
+                    model,
+                    type(exc).__name__,
+                )
+                continue
+
+        raise RuntimeError("All configured LLM providers failed and MOCK_MODE is off")
+
+    async def _call_provider(
+        self,
+        *,
+        provider: str,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        tool_schemas: dict[str, type[BaseModel]] | None,
+    ) -> LLMResult:
+        t0 = time.perf_counter()
+        if provider == "anthropic":
+            return await self._call_anthropic(
+                model=model,
+                system_prompt=system_prompt,
+                messages=messages,
+                tools=tools,
+                t0=t0,
+            )
+
+        client = self._openai_client(provider)
+        chat_messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system_prompt},
+            *messages,
+        ]
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": chat_messages,
+            "temperature": 0.3,
+            "max_tokens": 350,
+        }
+        if tools:
+            kwargs["tools"] = tools
+            kwargs["tool_choice"] = "auto"
+
+        resp = await client.chat.completions.create(**kwargs)
+        msg = resp.choices[0].message
+        usage = resp.usage
+        p_tok = int(getattr(usage, "prompt_tokens", 0) or 0)
+        c_tok = int(getattr(usage, "completion_tokens", 0) or 0)
+
+        parsed_calls: list[ToolCallRequest] = []
+        raw_calls = getattr(msg, "tool_calls", None) or []
+        validation_errors: list[str] = []
+
+        for tc in raw_calls:
+            fn_name = tc.function.name
+            try:
+                args = json.loads(tc.function.arguments or "{}")
+                if tool_schemas and fn_name in tool_schemas:
+                    validated = tool_schemas[fn_name].model_validate(args)
+                    args = validated.model_dump()
+                parsed_calls.append(ToolCallRequest(id=tc.id, name=fn_name, arguments=args))
+            except (json.JSONDecodeError, ValidationError) as val_err:
+                validation_errors.append(f"{fn_name}: {val_err}")
+
+        # Open models occasionally produce invalid tool JSON; retry once with validation error.
+        if validation_errors and not parsed_calls:
+            retry_messages = [
+                *chat_messages,
+                {
+                    "role": "system",
+                    "content": f"Previous tool call failed validation: {'; '.join(validation_errors)}. Fix arguments and retry.",
+                },
+            ]
+            kwargs["messages"] = retry_messages
+            resp = await client.chat.completions.create(**kwargs)
+            msg = resp.choices[0].message
+            for tc in getattr(msg, "tool_calls", None) or []:
+                args = json.loads(tc.function.arguments or "{}")
+                if tool_schemas and tc.function.name in tool_schemas:
+                    args = tool_schemas[tc.function.name].model_validate(args).model_dump()
+                parsed_calls.append(
+                    ToolCallRequest(id=tc.id, name=tc.function.name, arguments=args)
+                )
+
+        return LLMResult(
+            text=(msg.content or "").strip(),
+            tool_calls=parsed_calls,
+            provider=provider,
+            model=model,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            estimated_cost_usd=estimate_cost_usd(model, p_tok, c_tok),
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )
+
+    async def _call_anthropic(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None,
+        t0: float,
+    ) -> LLMResult:
+        import anthropic
+
+        azure_key = self.config.azure_ai_api_key.get_secret_value().strip()
+        azure_url = self.config.azure_ai_base_url.strip()
+        direct_key = self.config.anthropic_api_key.get_secret_value().strip()
+
+        if azure_key and azure_url:
+            foundry_cls = getattr(anthropic, "AsyncAnthropicFoundry", None)
+            if foundry_cls is not None:
+                client: Any = foundry_cls(api_key=azure_key, base_url=azure_url)
+            else:
+                client = anthropic.AsyncAnthropic(
+                    api_key=azure_key,
+                    base_url=azure_url,
+                    default_headers={"api-key": azure_key},
+                )
+        else:
+            client = anthropic.AsyncAnthropic(api_key=direct_key)
+
+        anthropic_tools = []
+        if tools:
+            for t in tools:
+                fn = t.get("function", {})
+                anthropic_tools.append(
+                    {
+                        "name": fn.get("name", ""),
+                        "description": fn.get("description", ""),
+                        "input_schema": fn.get("parameters", {"type": "object", "properties": {}}),
+                    }
+                )
+
+        create_kwargs: dict[str, Any] = {
+            "model": model,
+            "max_tokens": 350,
+            "system": [
+                {
+                    "type": "text",
+                    "text": system_prompt,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "messages": messages,
+        }
+        if anthropic_tools:
+            create_kwargs["tools"] = anthropic_tools
+
+        try:
+            resp = await client.messages.create(**create_kwargs)
+        finally:
+            await client.close()
+
+        text_parts: list[str] = []
+        tool_calls: list[ToolCallRequest] = []
+        for block in resp.content:
+            if block.type == "text":
+                text_parts.append(block.text)
+            elif block.type == "tool_use":
+                tool_calls.append(
+                    ToolCallRequest(
+                        id=block.id,
+                        name=block.name,
+                        arguments=dict(block.input) if isinstance(block.input, dict) else {},
+                    )
+                )
+        p_tok = int(resp.usage.input_tokens or 0)
+        c_tok = int(resp.usage.output_tokens or 0)
+        return LLMResult(
+            text=" ".join(text_parts).strip(),
+            tool_calls=tool_calls,
+            provider="azure-anthropic" if (azure_key and azure_url) else "anthropic",
+            model=model,
+            prompt_tokens=p_tok,
+            completion_tokens=c_tok,
+            estimated_cost_usd=estimate_cost_usd(model, p_tok, c_tok),
+            latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+        )

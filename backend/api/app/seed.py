@@ -1,0 +1,664 @@
+"""Fictional Orbit CRM demo product map, team roster, and seed helpers."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlmodel import col, select
+
+from app.models import (
+    Call,
+    CallEvent,
+    Handoff,
+    KnowledgeSuggestion,
+    Objection,
+    Product,
+    ProductMap,
+    Proposal,
+    Report,
+    RoutingRule,
+    TeamMember,
+    TranscriptTurn,
+    UsageCost,
+)
+
+ORBIT_PRODUCT_MAP: dict[str, Any] = {
+    "product": "Orbit CRM",
+    "summary": (
+        "Orbit CRM is a fast, Nigeria-ready sales CRM built for growing B2B teams to "
+        "capture leads, run deal pipelines in Naira (₦), and forecast revenue."
+    ),
+    "pages": [
+        {
+            "path": "/dashboard",
+            "title": "Dashboard",
+            "purpose": "Executive overview of monthly revenue in ₦, pipeline velocity, and team activity",
+        },
+        {
+            "path": "/leads",
+            "title": "Leads",
+            "purpose": "Capture, qualify, filter, and assign inbound sales leads",
+        },
+        {
+            "path": "/deals",
+            "title": "Deals Pipeline",
+            "purpose": "Visual Kanban pipeline tracking deals from Discovery to Closed Won",
+        },
+        {
+            "path": "/reports",
+            "title": "Reports",
+            "purpose": "Revenue forecasting, conversion funnel, and CSV report export",
+        },
+        {
+            "path": "/settings",
+            "title": "Settings",
+            "purpose": "Workspace configuration, team roles, and guarded billing settings",
+        },
+    ],
+    "features": [
+        {
+            "id": "dashboard_overview",
+            "name": "Revenue Dashboard",
+            "page": "/dashboard",
+            "description": "Live pipeline KPIs in Naira (₦), conversion trends, and rep leaderboard.",
+            "benefit": "See weekly revenue health in seconds without spreadsheet chasing.",
+            "personas": ["founder", "sales manager", "vp sales"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-dashboard"},
+                    "say": "Opening the Orbit CRM revenue dashboard",
+                }
+            ],
+            "safe": True,
+        },
+        {
+            "id": "view_leads",
+            "name": "Lead Capture & Qualification",
+            "page": "/leads",
+            "description": "Searchable lead directory with source tracking, status tags, and value in ₦.",
+            "benefit": "Never lose a WhatsApp, web, or referral lead across spreadsheets.",
+            "personas": ["sales manager", "founder", "sdr"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-leads"},
+                    "say": "Opening the Leads workspace",
+                }
+            ],
+            "safe": True,
+        },
+        {
+            "id": "add_lead",
+            "name": "Add a New Lead",
+            "page": "/leads",
+            "description": "Create a qualified prospect record with company, email, and estimated deal value.",
+            "benefit": "Onboard new inbound prospects in under 15 seconds with automatic assignment.",
+            "personas": ["sales rep", "sales manager", "founder"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-leads"},
+                    "say": "Navigating to Leads",
+                },
+                {
+                    "action": "click",
+                    "target": {"testid": "new-lead-btn"},
+                    "say": "Opening the New Lead modal",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "lead-name-input"},
+                    "value": "Kunle Adewale",
+                    "say": "Entering prospect contact name",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "lead-company-input"},
+                    "value": "Eko Express Ltd",
+                    "say": "Adding company name",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "lead-email-input"},
+                    "value": "kunle@ekoexpress.example",
+                    "say": "Adding work email",
+                },
+                {
+                    "action": "fill",
+                    "target": {"testid": "lead-value-input"},
+                    "value": "2400000",
+                    "say": "Setting estimated value in Naira",
+                },
+                {
+                    "action": "click",
+                    "target": {"testid": "lead-save-btn"},
+                    "say": "Saving the new lead into the pipeline",
+                },
+            ],
+            "safe": True,
+        },
+        {
+            "id": "deals_pipeline",
+            "name": "Kanban Deals Pipeline",
+            "page": "/deals",
+            "description": "Visual multi-stage deal board across Discovery, Proposal, Negotiation, and Won.",
+            "benefit": "Spot stalled deals early and keep every account executive aligned.",
+            "personas": ["sales manager", "account executive", "founder"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-deals"},
+                    "say": "Opening the Kanban Deals pipeline",
+                }
+            ],
+            "safe": True,
+        },
+        {
+            "id": "advance_deal",
+            "name": "Advance Deal Stage",
+            "page": "/deals",
+            "description": "Move an active deal forward to the next pipeline stage and update forecast.",
+            "benefit": "Keep revenue forecasts up to date with one click after each call.",
+            "personas": ["account executive", "sales manager"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-deals"},
+                    "say": "Opening Deals Pipeline",
+                },
+                {
+                    "action": "click",
+                    "target": {"testid": "deal-advance-btn"},
+                    "say": "Advancing the top deal to the next stage",
+                },
+            ],
+            "safe": True,
+        },
+        {
+            "id": "revenue_reports",
+            "name": "Revenue & Conversion Reports",
+            "page": "/reports",
+            "description": "Monthly Naira revenue forecasts, conversion funnel analytics, and CSV export.",
+            "benefit": "Give leadership instant board-ready metrics without manual weekly reporting.",
+            "personas": ["founder", "vp sales", "operations"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-reports"},
+                    "say": "Opening Revenue Reports",
+                }
+            ],
+            "safe": True,
+        },
+    ],
+    "plans": [
+        {
+            "name": "Starter",
+            "public_price": "₦45,000 / user / month",
+            "includes": [
+                "Up to 2,500 active leads",
+                "Visual Kanban Deals pipeline",
+                "NGN (₦) & USD multi-currency tracking",
+                "Email support during WAT business hours",
+            ],
+        },
+        {
+            "name": "Growth",
+            "public_price": "₦95,000 / user / month",
+            "includes": [
+                "Unlimited leads and custom deal stages",
+                "Automated revenue & conversion forecasting",
+                "Slack + Google Calendar handoff alerts",
+                "Role-based permissions and audit logs",
+            ],
+        },
+        {
+            "name": "Enterprise",
+            "public_price": "Custom annual billing (talk to Sales)",
+            "includes": [
+                "Dedicated Nigerian onboarding manager",
+                "SSO / SAML and custom ERP/Paystack webhooks",
+                "Custom SLA & security review",
+            ],
+        },
+    ],
+    "approved_faq": [
+        {
+            "q": "Does Orbit CRM support Nigerian Naira (NGN) and multi-currency pipelines?",
+            "a": "Yes. Orbit CRM uses Naira (₦) as the default currency and supports multi-currency deal tracking on all plans.",
+            "source": "human-approved",
+        },
+        {
+            "q": "How long does onboarding take for a 10 to 30 person team?",
+            "a": "Standard CSV import and team workspace setup typically finishes within 48 hours on Growth.",
+            "source": "human-approved",
+        },
+        {
+            "q": "Does Orbit CRM integrate with Slack and Google Calendar?",
+            "a": "Yes. Growth and Enterprise include native Slack alerts and Google Calendar scheduling.",
+            "source": "human-approved",
+        },
+        {
+            "q": "Can we export reports for leadership?",
+            "a": "Yes. You can export filtered pipeline and revenue metrics as CSV directly from the Reports page.",
+            "source": "human-approved",
+        },
+    ],
+    "objections": [
+        {
+            "type": "price",
+            "approved_answer": (
+                "Starter is ₦45,000 per user monthly and teams typically recover 4+ hours per rep "
+                "each week from eliminated spreadsheet updates. I can show an estimate for your team size."
+            ),
+        },
+        {
+            "type": "switching",
+            "approved_answer": (
+                "You can import existing leads from CSV in minutes without disrupting ongoing deals, "
+                "and our Operations team assists Growth and Enterprise migrations."
+            ),
+        },
+    ],
+}
+
+
+async def seed_initial_data(session: AsyncSession, demo_app_url: str, demo_user: str) -> None:
+    """Idempotently seed Orbit CRM product, team roster, routing rules, and 1 sample Lagos call."""
+    existing_product = (
+        await session.execute(select(Product).where(col(Product.name) == "Orbit CRM"))
+    ).scalar_one_or_none()
+
+    if existing_product is None:
+        product = Product(
+            name="Orbit CRM",
+            url=demo_app_url,
+            description="Fictional B2B sales CRM built for Nigerian & global revenue teams.",
+            demo_user=demo_user,
+            has_credentials=True,
+        )
+        session.add(product)
+        await session.flush()
+
+        pmap = ProductMap(
+            product_id=product.id,
+            version=1,
+            is_active=True,
+            map_json=ORBIT_PRODUCT_MAP,
+        )
+        session.add(pmap)
+    else:
+        product = existing_product
+
+    existing_team = (await session.execute(select(TeamMember))).scalars().all()
+    if not existing_team:
+        members = [
+            TeamMember(
+                name="Amaka Okafor",
+                role="sales",
+                email="amaka@orbitcrm.test",
+                calendar_id="amaka@orbitcrm.test",
+                slack_handle="@amaka.okafor",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Tunde Adeyemi",
+                role="ba",
+                email="tunde@orbitcrm.test",
+                calendar_id="tunde@orbitcrm.test",
+                slack_handle="@tunde.adeyemi",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Priya Nair",
+                role="account_manager",
+                email="priya@orbitcrm.test",
+                calendar_id="priya@orbitcrm.test",
+                slack_handle="@priya.nair",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Chidi Eze",
+                role="product",
+                email="chidi@orbitcrm.test",
+                calendar_id="chidi@orbitcrm.test",
+                slack_handle="@chidi.eze",
+                is_available=True,
+            ),
+            TeamMember(
+                name="Zainab Bello",
+                role="operations",
+                email="zainab@orbitcrm.test",
+                calendar_id="zainab@orbitcrm.test",
+                slack_handle="@zainab.bello",
+                is_available=True,
+            ),
+        ]
+        session.add_all(members)
+        await session.flush()
+
+        by_role = {m.role: m for m in members}
+        rules = [
+            RoutingRule(
+                topic="discounts, custom pricing, contracts, legal, security",
+                role="sales",
+                team_member_id=by_role["sales"].id,
+                priority=1,
+            ),
+            RoutingRule(
+                topic="custom requirements, integrations, ERP/API",
+                role="ba",
+                team_member_id=by_role["ba"].id,
+                priority=1,
+            ),
+            RoutingRule(
+                topic="existing customer, renewal, expansion",
+                role="account_manager",
+                team_member_id=by_role["account_manager"].id,
+                priority=1,
+            ),
+            RoutingRule(
+                topic="roadmap, feature requests",
+                role="product",
+                team_member_id=by_role["product"].id,
+                priority=1,
+            ),
+            RoutingRule(
+                topic="onboarding, data migration, delivery timeline",
+                role="operations",
+                team_member_id=by_role["operations"].id,
+                priority=1,
+            ),
+        ]
+        session.add_all(rules)
+        await session.flush()
+    else:
+        by_role = {m.role: m for m in existing_team}
+
+    existing_calls = (await session.execute(select(Call))).scalars().all()
+    if not existing_calls:
+        sales_member = by_role.get("sales")
+        now = datetime.now(UTC)
+        started = now - timedelta(hours=3, minutes=15)
+        ended = now - timedelta(hours=3, minutes=2)
+
+        sample_call = Call(
+            room_name="orbit-demo-lagos-sample",
+            status="ended",
+            mode="mock",
+            language="en-NG",
+            product_id=product.id,
+            prospect_name="Seyi Balogun",
+            prospect_company="Zeta Logistics Lagos",
+            prospect_role="Head of Sales",
+            prospect_email="seyi@zetalogistics.example",
+            team_size=14,
+            bant_json={
+                "budget": "₦1.3M/month range",
+                "authority": "Head of Sales (co-decision with MD)",
+                "need": "Replace scattered spreadsheets with Naira pipeline tracking",
+                "timeline": "This month",
+            },
+            intent_score=86,
+            active_agent="human",
+            owner_id=sales_member.id if sales_member else None,
+            next_step_json={
+                "type": "meeting",
+                "when": (now + timedelta(days=1)).strftime("%Y-%m-%d 11:00 WAT"),
+                "owner": "Amaka Okafor",
+            },
+            features_shown_json=["view_leads", "add_lead", "deals_pipeline", "revenue_reports"],
+            buying_signals_json=[
+                "Asked about 14-seat rollout this month",
+                "Requested custom annual discount review with Sales",
+            ],
+            recording_consent=True,
+            is_after_hours=True,
+            current_page="/reports",
+            started_at=started,
+            ended_at=ended,
+        )
+        session.add(sample_call)
+        await session.flush()
+
+        session.add_all(
+            [
+                TranscriptTurn(
+                    call_id=sample_call.id,
+                    speaker="MetaMate",
+                    role="metamate",
+                    text=(
+                        "Hi Seyi! I'm MetaMate, an AI product specialist for Orbit CRM. "
+                        "May I record this session? What would you like to achieve today?"
+                    ),
+                    lang="en-NG",
+                    latency_ms=480.0,
+                    ts=started + timedelta(seconds=8),
+                ),
+                TranscriptTurn(
+                    call_id=sample_call.id,
+                    speaker="Seyi Balogun",
+                    role="prospect",
+                    text="Yes, recording is fine. We have 14 reps in Lagos and lose leads in Excel.",
+                    lang="en-NG",
+                    ts=started + timedelta(seconds=24),
+                ),
+                TranscriptTurn(
+                    call_id=sample_call.id,
+                    speaker="MetaMate",
+                    role="metamate",
+                    text="Let me show you Orbit Leads live and how we capture a new lead in seconds.",
+                    lang="en-NG",
+                    latency_ms=520.0,
+                    ts=started + timedelta(seconds=26),
+                ),
+                TranscriptTurn(
+                    call_id=sample_call.id,
+                    speaker="Seyi Balogun",
+                    role="prospect",
+                    text="Nice! Can we get a 15% discount if we sign 14 seats annually?",
+                    lang="en-NG",
+                    ts=started + timedelta(minutes=6),
+                ),
+                TranscriptTurn(
+                    call_id=sample_call.id,
+                    speaker="Ava",
+                    role="ava",
+                    text=(
+                        "I'm bringing Amaka from Sales onto the call to discuss custom annual "
+                        "pricing while I keep walking you through our reporting."
+                    ),
+                    lang="en-NG",
+                    latency_ms=610.0,
+                    ts=started + timedelta(minutes=6, seconds=2),
+                ),
+            ]
+        )
+
+        session.add_all(
+            [
+                CallEvent(
+                    call_id=sample_call.id,
+                    event_type="skill.executed",
+                    data_json={"feature_id": "add_lead", "verified": True},
+                    ts=started + timedelta(minutes=1),
+                ),
+                CallEvent(
+                    call_id=sample_call.id,
+                    event_type="coach.confusion",
+                    data_json={
+                        "reason": "Asked how Naira forecasts convert across branches",
+                        "quote": "Wait, how do regional Lagos and Abuja branches roll up?",
+                    },
+                    ts=started + timedelta(minutes=4),
+                ),
+                CallEvent(
+                    call_id=sample_call.id,
+                    event_type="handoff.requested",
+                    data_json={
+                        "role": "sales",
+                        "person": "Amaka Okafor",
+                        "reason": "Annual discount",
+                    },
+                    ts=started + timedelta(minutes=6),
+                ),
+            ]
+        )
+
+        session.add(
+            Handoff(
+                call_id=sample_call.id,
+                role="sales",
+                team_member_id=sales_member.id if sales_member else None,
+                person_name="Amaka Okafor",
+                reason="15% annual discount request for 14 seats",
+                status="joined",
+                requested_at=started + timedelta(minutes=6),
+                notified_at=started + timedelta(minutes=6, seconds=2),
+                joined_at=started + timedelta(minutes=6, seconds=45),
+            )
+        )
+
+        session.add(
+            Objection(
+                call_id=sample_call.id,
+                objection_type="price",
+                text="Requested 15% annual discount for 14 seats",
+                resolved=True,
+                ts=started + timedelta(minutes=6),
+            )
+        )
+
+        session.add(
+            UsageCost(
+                call_id=sample_call.id,
+                provider="mock",
+                model="mock-llm",
+                prompt_tokens=1420,
+                completion_tokens=490,
+                estimated_cost_usd=0.0,
+                latency_ms=536.7,
+                ts=ended,
+            )
+        )
+
+        session.add(
+            Report(
+                call_id=sample_call.id,
+                report_json={
+                    "summary": (
+                        "After-hours demo for Zeta Logistics Lagos (14 reps). MetaMate demonstrated "
+                        "Leads, Deals pipeline, and Revenue Reports; Ava handed off to Amaka Okafor "
+                        "for annual discount review and secured a follow-up closing meeting."
+                    ),
+                    "questions": [
+                        {
+                            "ts": (started + timedelta(minutes=2)).isoformat(),
+                            "text": "Can Orbit CRM track deals in Naira?",
+                            "answered_by": "metamate",
+                        },
+                        {
+                            "ts": (started + timedelta(minutes=6)).isoformat(),
+                            "text": "Can we get a 15% annual discount for 14 seats?",
+                            "answered_by": "human",
+                        },
+                    ],
+                    "confusion_points": [
+                        {
+                            "ts": (started + timedelta(minutes=4)).isoformat(),
+                            "reason": "Multi-branch Lagos + Abuja forecast rollup clarification",
+                            "quote": "Wait, how do regional Lagos and Abuja branches roll up?",
+                        }
+                    ],
+                    "objections": [
+                        {
+                            "type": "price",
+                            "text": "Requested 15% annual discount for 14 seats",
+                            "resolved": True,
+                        }
+                    ],
+                    "handoffs": [
+                        {
+                            "ts": (started + timedelta(minutes=6)).isoformat(),
+                            "role": "sales",
+                            "person": "Amaka Okafor",
+                            "reason": "15% annual discount request for 14 seats",
+                        }
+                    ],
+                    "features_shown": [
+                        "view_leads",
+                        "add_lead",
+                        "deals_pipeline",
+                        "revenue_reports",
+                    ],
+                    "bant": sample_call.bant_json,
+                    "intent_score": 86,
+                    "buying_signals": sample_call.buying_signals_json,
+                    "next_step": sample_call.next_step_json,
+                    "owner": "Amaka Okafor",
+                    "follow_up_email": (
+                        "Hi Seyi,\n\nThank you for joining the Orbit CRM walkthrough tonight. "
+                        "As discussed with Amaka, we have prepared your Growth plan summary for "
+                        "14 seats at Zeta Logistics Lagos and look forward to our follow-up tomorrow.\n\n"
+                        "Best,\nOrbit CRM Team"
+                    ),
+                    "knowledge_suggestions": [
+                        {
+                            "q": "Can Orbit CRM roll up revenue forecasts across Lagos and Abuja branches?",
+                            "a": "Yes — branch tags in Reports filter and roll up regional pipeline totals.",
+                            "source_quote": "Amaka explained regional branch filtering during handoff.",
+                        }
+                    ],
+                },
+                created_at=ended,
+            )
+        )
+
+        session.add(
+            Proposal(
+                call_id=sample_call.id,
+                proposal_json={
+                    "company": "Zeta Logistics Lagos",
+                    "prospect_name": "Seyi Balogun",
+                    "prospect_role": "Head of Sales",
+                    "team_size": 14,
+                    "use_case": "Eliminate lead leakage from spreadsheets and unify Naira revenue forecasting",
+                    "features_seen": [
+                        "Lead Capture & Qualification",
+                        "Add a New Lead",
+                        "Kanban Deals Pipeline",
+                        "Revenue & Conversion Reports",
+                    ],
+                    "recommended_plan": ORBIT_PRODUCT_MAP["plans"][1],
+                    "estimated_monthly_ngn": 14 * 95000,
+                    "roi_estimate": {
+                        "hours_saved_per_week": 56,
+                        "estimated_monthly_value_ngn": 1120000,
+                        "note": "Estimate based on 14 reps saving ~4 hrs/week at ₦5,000/hr.",
+                    },
+                    "next_step": sample_call.next_step_json,
+                    "owner": "Amaka Okafor (Sales)",
+                    "currency": "NGN",
+                },
+                created_at=ended,
+            )
+        )
+
+        session.add(
+            KnowledgeSuggestion(
+                product_id=product.id,
+                call_id=sample_call.id,
+                question="Can Orbit CRM roll up revenue forecasts across Lagos and Abuja branches?",
+                answer=(
+                    "Yes. Orbit CRM Growth lets teams tag regional branches so leadership can view "
+                    "combined or per-branch Naira forecasts inside Reports."
+                ),
+                source_quote="Amaka answered Seyi's regional branch question during live handoff.",
+                status="pending",
+            )
+        )
+
+    await session.commit()
