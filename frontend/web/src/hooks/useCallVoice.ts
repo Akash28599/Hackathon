@@ -30,6 +30,8 @@ interface UseCallVoiceOptions {
   abortControllerRef: MutableRefObject<AbortController | null>;
   setOrbState: (state: OrbState) => void;
   onRevealCaption?: (turn: TranscriptTurn) => void;
+  /** Called with an agent turn's id once it has been fully delivered (played or shown with voice off). */
+  onTurnDelivered?: (turnId: string) => void;
 }
 
 export function useCallVoice({
@@ -40,6 +42,7 @@ export function useCallVoice({
   abortControllerRef,
   setOrbState,
   onRevealCaption,
+  onTurnDelivered,
 }: UseCallVoiceOptions) {
   const [voiceOn, setVoiceOn] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -61,6 +64,7 @@ export function useCallVoice({
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const activeTurnUsedServerAudioRef = useRef(false);
   const revealCaptionRef = useRef(onRevealCaption);
+  const turnDeliveredRef = useRef(onTurnDelivered);
 
   useEffect(() => {
     languageRef.current = language;
@@ -96,6 +100,17 @@ export function useCallVoice({
     revealCaptionRef.current = onRevealCaption;
   }, [onRevealCaption]);
 
+  useEffect(() => {
+    turnDeliveredRef.current = onTurnDelivered;
+  }, [onTurnDelivered]);
+
+  // Tell the server a line was heard. Clips that are stopped, fail or never play are not
+  // reported, which is how the server knows where an interrupted walkthrough was cut off.
+  const reportDelivered = useCallback((item: PendingVoice) => {
+    const id = item.captionTurn?.id;
+    if (id) turnDeliveredRef.current?.(id);
+  }, []);
+
   const stopPlaybackOnly = useCallback(() => {
     audioQueueRef.current = [];
     if (audioRef.current) {
@@ -122,7 +137,7 @@ export function useCallVoice({
   }, [micActiveRef, setOrbState]);
 
   const speakWithBrowserFallback = useCallback(
-    (text: string): boolean => {
+    (text: string, item?: PendingVoice): boolean => {
       if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) {
         return false;
       }
@@ -173,7 +188,10 @@ export function useCallVoice({
             }) || pool.find((v) => !avoidHints.some((h) => v.name.toLowerCase().includes(h)));
           if (picked) utt.voice = picked;
         }
-        utt.onend = () => finishOrAdvance();
+        utt.onend = () => {
+          if (item) reportDelivered(item);
+          finishOrAdvance();
+        };
         utt.onerror = () => finishOrAdvance();
         window.speechSynthesis.speak(utt);
         setAudioBlocked(false);
@@ -182,7 +200,7 @@ export function useCallVoice({
         return false;
       }
     },
-    [finishOrAdvance]
+    [finishOrAdvance, reportDelivered]
   );
 
   const startClip = useCallback(
@@ -191,6 +209,7 @@ export function useCallVoice({
         revealCaptionRef.current?.(item.captionTurn);
       }
       if (!voiceOnRef.current || item.captionsOnly) {
+        reportDelivered(item);
         if (audioQueueRef.current.length > 0) {
           finishOrAdvance();
         } else {
@@ -206,6 +225,7 @@ export function useCallVoice({
         audioRef.current = audio;
         audio.onended = () => {
           if (audioRef.current === audio) audioRef.current = null;
+          reportDelivered(item);
           finishOrAdvance();
         };
         audio
@@ -221,7 +241,7 @@ export function useCallVoice({
               setOrbState(micActiveRef.current ? "listening" : "idle");
               return;
             }
-            if (activeTurnUsedServerAudioRef.current || !speakWithBrowserFallback(item.text)) {
+            if (activeTurnUsedServerAudioRef.current || !speakWithBrowserFallback(item.text, item)) {
               finishOrAdvance();
             }
           });
@@ -230,15 +250,16 @@ export function useCallVoice({
 
       // If this turn already spoke via server neural TTS, never fall back to OS browser speech
       // for a missing chunk — switching voices mid-sentence sounds like a second person cut in.
-      if (!activeTurnUsedServerAudioRef.current && speakWithBrowserFallback(item.text)) {
+      if (!activeTurnUsedServerAudioRef.current && speakWithBrowserFallback(item.text, item)) {
         return;
       }
 
       setTimeout(() => {
+        reportDelivered(item);
         finishOrAdvance();
       }, 1400);
     },
-    [finishOrAdvance, micActiveRef, setOrbState, speakWithBrowserFallback]
+    [finishOrAdvance, micActiveRef, reportDelivered, setOrbState, speakWithBrowserFallback]
   );
 
   useEffect(() => {
@@ -281,6 +302,7 @@ export function useCallVoice({
       }
       if (!voiceOnRef.current || effectiveCaptionsOnly) {
         if (captionTurn) revealCaptionRef.current?.(captionTurn);
+        reportDelivered(item);
         return;
       }
       if (turnKey && lastSpokenKeyRef.current === turnKey) return;
@@ -305,7 +327,7 @@ export function useCallVoice({
       }
       startClip(item);
     },
-    [startClip, stopPlaybackOnly]
+    [reportDelivered, startClip, stopPlaybackOnly]
   );
 
   /** Play a later sentence of the current reply after the clips before it. */

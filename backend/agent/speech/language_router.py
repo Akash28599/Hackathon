@@ -46,6 +46,7 @@ _YORUBA_CHARS_RE = re.compile(r"[ẹọṣẸỌṢńŃ]|gbọ́|káàrọ̀|bá
 _IGBO_CHARS_RE = re.compile(r"[ịụṅỊỤṄ]")
 _HAUSA_CHARS_RE = re.compile(r"[ɓɗƙƴƁƊƘƳ]")
 
+
 def _switch_to(lang: str, extra_prefix: str = "") -> str:
     """A request to use ``lang``: "speak / switch to / continue in Yoruba", or "... in Yoruba"
     ending the sentence. A language merely named mid-sentence ("support for Yoruba speakers",

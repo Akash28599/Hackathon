@@ -136,6 +136,10 @@ async def team_overview(request: Request) -> dict[str, Any]:
                 "calendar_id": m.calendar_id,
                 "slack_handle": m.slack_handle,
                 "is_available": m.is_available,
+                "timezone": m.timezone,
+                "work_days": m.work_days,
+                "work_start": m.work_start,
+                "work_end": m.work_end,
             }
             for m in members
         ],

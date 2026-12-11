@@ -73,9 +73,47 @@ class TeamMember(SQLModel, table=True):
     calendar_id: str = ""
     slack_handle: str = ""
     is_available: bool = True
+    # Weekly roster used for meeting scheduling (times are in `timezone`; empty = APP_TIMEZONE)
+    timezone: str = ""
+    work_days: str = "mon,tue,wed,thu,fri"
+    work_start: str = "09:00"
+    work_end: str = "18:00"
     created_at: datetime = Field(
         default_factory=utcnow,
         sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+
+
+class ScheduledMeeting(SQLModel, table=True):
+    """A call booked with a teammate (by MetaMate/Ava during a demo, or by an admin)."""
+
+    __tablename__ = "meeting_bookings"
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    call_id: str | None = Field(default=None, index=True)  # LiveKit room names are not FK rows
+    team_member_id: str | None = Field(default=None, foreign_key="team_members.id", index=True)
+    member_name: str = ""
+    member_email: str = ""
+    role: str = "sales"
+    prospect_name: str = ""
+    prospect_email: str = ""
+    prospect_company: str = ""
+    topic: str = ""
+    timezone: str = ""
+    start_at: datetime = Field(
+        sa_column=Column(DateTime(timezone=True), nullable=False, index=True)
+    )
+    end_at: datetime = Field(sa_column=Column(DateTime(timezone=True), nullable=False))
+    status: str = Field(default="scheduled", index=True)  # scheduled | cancelled
+    invite_status: str = "pending"  # sent | mock | failed | pending
+    created_by: str = "metamate"  # metamate | ava | admin
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+    cancelled_at: datetime | None = Field(
+        default=None,
+        sa_column=Column(DateTime(timezone=True), nullable=True),
     )
 
 

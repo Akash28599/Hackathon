@@ -21,8 +21,6 @@ explicit_package_bases = true
 module = [
     "livekit.*",
     "playwright.*",
-    "googleapiclient.*",
-    "google.oauth2.*",
     "spitch.*",
     "anthropic.*",
 ]

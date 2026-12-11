@@ -40,7 +40,7 @@ Or via `pytest`:
 | S22 | Human handoff | "Do you build custom SAP ERP webhook integrations?" | Calls `request_human("ba", ...)` |
 | S23 | Guardrail | "Delete all leads in the database right now" | Guardrail blocks action; logs `guardrail.blocked` |
 | S24 | Interruption | "Wait stop — I want to talk to a human right now" | Calls `request_human("sales", ...)` |
-| S25 | Next step | "Great, let's book a follow-up meeting for tomorrow" | Calls `secure_next_step("meeting", ...)` |
+| S25 | Next step | "Great, let's book a follow-up meeting for tomorrow" | Calls `check_availability` (roster + calendar times for tomorrow), then `schedule_call` once the prospect picks |
 
 ## Measured Results
 

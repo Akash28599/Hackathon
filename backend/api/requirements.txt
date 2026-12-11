@@ -7,6 +7,5 @@ pydantic-settings==2.16.4
 python-dotenv==1.2.4
 httpx==0.29.0
 livekit-api==2.0.1
-google-api-python-client==2.204.0
 google-auth==2.63.4
 tzdata==2026.5

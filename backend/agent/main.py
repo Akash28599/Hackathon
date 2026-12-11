@@ -34,6 +34,7 @@ from agent.config import get_agent_config
 from agent.speech.language_router import build_speech_engines, normalize_voice_gender
 from agent.state import CallState, EventBus
 from agent.tools.demo_tools import DemoToolExecutor
+from agent.tools.scheduling import ApiMeetingStore
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("metamate.worker")
@@ -163,6 +164,8 @@ async def entrypoint(ctx: JobContext) -> None:
         team_members=team_members,
         routing_rules=routing_rules,
         config=cfg,
+        # Bookings go through the FastAPI scheduling endpoints (shared database + invites)
+        meeting_store=ApiMeetingStore(cfg),
     )
 
     @ctx.room.on("data_received")
