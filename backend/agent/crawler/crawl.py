@@ -198,6 +198,41 @@ async def crawl_product(
                             .map(clean)
                             .filter(t => t.length >= 28 && t.length <= 240))]
                             .slice(0, 16);
+                        // The page's sections top to bottom: each heading with the first text
+                        // under it, so a walkthrough can scroll to and explain every part.
+                        const isHeading = el => /^H[1-3]$/.test(el.tagName);
+                        // innerText of a display:none element is its raw text: skip what isn't drawn.
+                        const rendered = el => el.getClientRects().length > 0;
+                        const sections = [];
+                        const seenHeads = new Set();
+                        for (const h of content('h1, h2, h3')) {
+                            if (sections.length >= 8) break;
+                            const head = clean(h);
+                            const key = head.toLowerCase();
+                            if (head.length < 3 || head.length > 90 || seenHeads.has(key)) continue;
+                            if (!h.getClientRects().length || h.closest('[aria-hidden="true"]')) continue;
+                            // The heading's own block: the widest ancestor holding no other heading.
+                            let box = h;
+                            while (box.parentElement && box.parentElement !== document.body
+                                   && box.parentElement.querySelectorAll('h1, h2, h3').length === 1) {
+                                box = box.parentElement;
+                            }
+                            let text = box === h ? '' : (Array.from(
+                                box.querySelectorAll('p, li, blockquote, figcaption, dd, div, span'))
+                                .filter(el => textBlock(el) && !el.closest('h1, h2, h3') && rendered(el))
+                                .map(clean)
+                                .find(t => t.length >= 28 && t.length <= 400) || '');
+                            // Flat layouts: the copy is a sibling that follows the heading.
+                            for (let sib = h.nextElementSibling, hops = 0; !text && sib && hops < 4;
+                                 sib = sib.nextElementSibling, hops++) {
+                                if (isHeading(sib) || sib.querySelector('h1, h2, h3')) break;
+                                if (!rendered(sib)) continue;
+                                const t = clean(sib);
+                                if (t.length >= 28) text = t.slice(0, 400);
+                            }
+                            seenHeads.add(key);
+                            sections.push({ heading: head, text, level: h.tagName.toLowerCase() });
+                        }
                         const priceLines = Array.from(document.querySelectorAll('section, div, article, li'))
                             .map(el => (el.innerText || '').replace(/\\s+/g, ' ').trim())
                             .filter(t => t.length >= 12 && t.length <= 220 && /[$₦€£]|\\b(?:per month|\\bmo\\b|starter|growth|enterprise|pro plan)\\b/i.test(t))
@@ -215,7 +250,7 @@ async def crawl_product(
                             name: i.getAttribute('name') || i.getAttribute('placeholder') || '',
                             testid: i.getAttribute('data-testid') || '',
                         })).filter(i => i.name || i.testid);
-                        return { bodyText, h1, desc, headings, snippets, priceLines, links, buttons, inputs };
+                        return { bodyText, h1, desc, headings, snippets, sections, priceLines, links, buttons, inputs };
                     }"""
                 )
                 if _looks_like_bot_block(title, str(info.get("bodyText", ""))):
@@ -237,6 +272,7 @@ async def crawl_product(
                 or f"Interactive screen for {norm}",
                 "headings": info.get("headings", [])[:8],
                 "facts": info.get("snippets", [])[:14],
+                "sections": info.get("sections", [])[:8],
                 "pricing_snippets": info.get("priceLines", [])[:6],
                 "buttons": info.get("buttons", [])[:12],
                 "inputs": info.get("inputs", [])[:12],

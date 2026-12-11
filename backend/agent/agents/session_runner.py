@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..browser.controller import BrowserController
-from ..browser.locate import get_visible_page_text
+from ..browser.locate import get_viewport_text, get_visible_page_text
 from ..config import AgentConfig, get_agent_config
 from ..llm import LLMResult, LLMRouter, ToolCallRequest
 from ..speech.language_router import (
@@ -40,6 +40,7 @@ logger = logging.getLogger(__name__)
 _ENGLISH_CODES = {"en-IN", "en-NG", "en"}
 _SECONDS_PER_WORD = 0.38  # Aura-2 speaking pace, for knowing roughly when a reply finishes
 _TOUR_PAUSE_SEC = 1.6  # silence left after a reply before the tour moves on
+_TOUR_CLOSING = "That's the quick tour. Ask me about anything you'd like to see in more detail."
 _TOUR_STOP = re.compile(
     r"\b(?:stop|wait|hold on|pause|one (?:sec|second|minute)|no more|that's enough)\b",
     re.IGNORECASE,
@@ -298,7 +299,11 @@ class ConversationSession:
     async def _screen_note(self) -> str:
         note = f"Page: {self.state.current_page}"
         if self.browser is not None and self.browser.page is not None:
-            excerpt = await get_visible_page_text(self.browser.page, limit=420)
+            if self.product_map.get("mode") == "external":
+                # A walkthrough scrolls long pages: describe what is on screen now.
+                excerpt = await get_viewport_text(self.browser.page, limit=600)
+            else:
+                excerpt = await get_visible_page_text(self.browser.page, limit=420)
             if excerpt:
                 note = f"{note}\nVisible text: {excerpt}"
         return note
@@ -500,9 +505,11 @@ class ConversationSession:
             )
         finally:
             self._turns_running -= 1
-        self._quiet_after = (
-            time.monotonic() + speech_seconds(str(out.get("reply") or "")) + _TOUR_PAUSE_SEC
+        # A step-synced walkthrough has already waited for each line to play: only pause.
+        still_to_play = (
+            0.0 if out.get("spoken_in_sync") else speech_seconds(str(out.get("reply") or ""))
         )
+        self._quiet_after = time.monotonic() + still_to_play + _TOUR_PAUSE_SEC
         if prospect_spoke and not out.get("quiet_mode") and not out.get("interpreter"):
             self._start_tour()
         return out
@@ -850,14 +857,14 @@ class ConversationSession:
         has_multi_step_skill = any(
             tc.name == "show_feature"
             and len(
-                (
+                self.executor.feature_steps_for(
                     find_feature(
                         self.product_map,
                         str((tc.arguments or {}).get("feature_id", "")),
                     )
-                    or {}
-                ).get("steps")
-                or []
+                    or {},
+                    tc.arguments or {},
+                )
             )
             > 1
             for tc in result.tool_calls
@@ -1188,6 +1195,7 @@ class ConversationSession:
             "intent_score": self.state.intent_score,
             "audio_b64": audio_b64,
             "audio_mime": audio_mime,
+            "spoken_in_sync": bool(step_spoken_texts) and self.enable_tts_audio,
         }
 
     async def handle_remote_click(self, x: int, y: int) -> dict[str, Any]:
@@ -2106,11 +2114,15 @@ class ConversationSession:
         self._tour_task.add_done_callback(self._background_tasks.discard)
 
     def _tour_features(self) -> list[dict[str, Any]]:
-        """The product's views in map order: safe features that are a single navigation step."""
+        """The product's views in map order: safe features that open one page.
+
+        A crawled website page (``walk``) also scrolls through its sections; multi-step
+        workflows that click or type are left for the prospect to ask for.
+        """
         return [
             f
             for f in self.product_map.get("features") or []
-            if f.get("safe") and len(f.get("steps") or []) == 1
+            if f.get("safe") and (len(f.get("steps") or []) == 1 or f.get("walk"))
         ]
 
     def _tour_should_stop(self) -> bool:
@@ -2136,9 +2148,10 @@ class ConversationSession:
         lead = "Let me start with" if first else "Next up,"
         line = f"{lead} {name}: {description[:1].lower()}{description[1:]}. {benefit}"
         if last:
-            line += (
-                " That's the quick tour. Ask me about anything you'd like to see in more detail."
-            )
+            line += f" {_TOUR_CLOSING}"
+        return await self._translate_tour_text(line)
+
+    async def _translate_tour_text(self, line: str) -> str:
         providers = self.llm.config.available_llm_providers()
         if self.state.language in _ENGLISH_CODES or not providers or providers[0] == "mock":
             return line
@@ -2162,6 +2175,7 @@ class ConversationSession:
     async def _run_tour(self) -> None:
         """Walk through the product's views without waiting for the prospect to say "next"."""
         features = self._tour_features()
+        closing_pending = False
         for idx, feature in enumerate(features):
             feat_id = str(feature.get("id", ""))
             if feat_id in self.state.features_shown:
@@ -2176,6 +2190,8 @@ class ConversationSession:
             )
             if not await self._wait_until_quiet():
                 return
+            # A page walk speaks its own section lines instead of this one, closing line included.
+            closing_pending = bool(feature.get("walk")) and not remaining
             await self.handle_prospect_message(
                 line,
                 record_prospect_turn=False,
@@ -2185,12 +2201,21 @@ class ConversationSession:
                         ToolCallRequest(
                             id=f"tour-{feat_id}",
                             name="show_feature",
-                            arguments={"feature_id": feat_id},
+                            arguments={"feature_id": feat_id, "walk": True},
                         )
                     ],
                     provider="guided-tour",
                     model="product-map",
                     latency_ms=0.0,
+                ),
+            )
+        if closing_pending and await self._wait_until_quiet():
+            closing = await self._translate_tour_text(_TOUR_CLOSING)
+            await self.handle_prospect_message(
+                closing,
+                record_prospect_turn=False,
+                scripted=LLMResult(
+                    text=closing, provider="guided-tour", model="product-map", latency_ms=0.0
                 ),
             )
 

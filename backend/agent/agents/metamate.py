@@ -109,6 +109,7 @@ def metamate_prompt_parts(
 This is a real, live website or tool:
 - First work out from <about_product> what kind of thing it is and who it is for: business software (like a CRM), an online shop, or a consumer or brand site (for example a programme for families and children). Explain it for that audience, in their terms.
 - For business software, demo it as below. For a consumer or brand site, ask only their name and what they'd like to explore, skip questions about company, role and team size, and treat the next step as whatever the site itself invites (entering a competition, joining a club), which they do themselves.
+- When the user wants a page explained in full ("walk me through it", "what else is on this page"), call show_feature with walk true: it scrolls through each section and explains it. To answer one question, open the page without walk and answer it yourself.
 - Show and explain forms, entries, uploads and sign-ups, but never submit, upload, join, pay or type anyone's details into this site, and never ask for a child's personal details. Point to where they do it and what it needs."""
     else:
         source_line = "Everything you know about the product is listed below."

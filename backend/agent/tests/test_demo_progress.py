@@ -359,3 +359,120 @@ def test_prompt_is_split_into_cached_rules_and_turn_context() -> None:
         assert context.count("</screen_now>") == 1
     ava_rules, _ = ava_prompt_parts(external)
     assert "<website_content>" in ava_rules and "<approved_knowledge>" not in ava_rules
+
+
+LONG_PAGE_CRAWL = {
+    "root_url": "https://school.example",
+    "pages": [
+        {
+            "path": "/",
+            "title": "Learning made fun",
+            "purpose": "Weekend coding clubs for children across Lagos.",
+            "headings": ["Learning made fun", "Our clubs", "How it works", "Company"],
+            "sections": [
+                {"heading": "Learning made fun", "text": "", "level": "h1"},
+                {
+                    "heading": "Our clubs",
+                    "text": "Robotics, game design and web clubs meet every Saturday morning.",
+                    "level": "h2",
+                },
+                {"heading": "Go to slide 2", "text": "", "level": "h3"},
+                {
+                    "heading": "How it works",
+                    "text": "Pick a club, book a free taster session, then join a weekly group.",
+                    "level": "h2",
+                },
+                {"heading": "3 easy steps to join", "text": "", "level": "h2"},
+                {"heading": "Company", "text": "About us and careers links.", "level": "h2"},
+            ],
+        },
+        {"path": "/about", "title": "About", "headings": ["Company"], "sections": []},
+        {"path": "/team", "title": "Team", "headings": ["Company"]},
+    ],
+}
+
+
+def test_crawled_page_walks_its_sections_top_to_bottom() -> None:
+    pmap = build_product_map_from_crawl(LONG_PAGE_CRAWL, product_name="school.example")
+    home = next(f for f in pmap["features"] if f["id"] == "open_home")
+    steps = home["steps"]
+    assert [s["action"] for s in steps] == ["goto", "point", "point", "point", "point"]
+    assert home["walk"] is True and home["safe"] is True
+    # Top of the page, then each real section in order; carousel controls and site chrome
+    # ("Company" repeats on every page) are not walked.
+    assert [s["target"] for s in steps[1:]] == [
+        {"role": "heading", "name": "Learning made fun"},
+        {"role": "heading", "name": "Our clubs"},
+        {"role": "heading", "name": "How it works"},
+        {"role": "heading", "name": "3 easy steps to join"},
+    ]
+    assert steps[1]["say"] == (
+        "Here at the top: Learning made fun. Weekend coding clubs for children across Lagos."
+    )
+    assert "Robotics, game design and web clubs meet every Saturday morning." in steps[2]["say"]
+    assert steps[3]["say"].startswith("Below that, How it works:")
+    assert steps[4]["say"] == "Next on this page, the 3 easy steps to join section."
+    # A page with no sections keeps the single navigation step.
+    about = next(f for f in pmap["features"] if f["id"] == "open_about")
+    assert len(about["steps"]) == 1 and "walk" not in about
+
+
+def test_orbit_pages_are_not_turned_into_section_walks() -> None:
+    pmap = build_product_map_from_crawl(LONG_PAGE_CRAWL, base_template=ORBIT_PRODUCT_MAP)
+    assert not any(f.get("walk") for f in pmap["features"])
+
+
+def test_tour_includes_page_walks_but_not_click_workflows() -> None:
+    external = build_product_map_from_crawl(LONG_PAGE_CRAWL, product_name="school.example")
+    walk_sess = ConversationSession(
+        state=CallState(call_id="tour-walk"),
+        bus=EventBus("tour-walk"),
+        product_map=external,
+        config=AgentConfig(mock_mode="on"),
+        enable_tts_audio=False,
+    )
+    assert "open_home" in [f["id"] for f in walk_sess._tour_features()]
+
+    orbit_sess = ConversationSession(
+        state=CallState(call_id="tour-orbit"),
+        bus=EventBus("tour-orbit"),
+        product_map=ORBIT_PRODUCT_MAP,
+        config=AgentConfig(mock_mode="on"),
+        enable_tts_audio=False,
+    )
+    for feat in orbit_sess._tour_features():
+        assert len(feat["steps"]) == 1, feat["id"]
+
+
+def test_section_lines_are_spoken_as_written() -> None:
+    from agent.browser.skills import _format_step_guidance
+
+    line = "Further down, Our clubs: Robotics meets every Saturday"
+    assert _format_step_guidance("point", line, "", 3, 3) == f"{line}."
+    assert _format_step_guidance("click", "Opening Leads", "", 1, 2) == "First, open Leads."
+
+
+def test_page_walk_runs_for_the_tour_but_not_for_a_quick_answer() -> None:
+    pmap = build_product_map_from_crawl(LONG_PAGE_CRAWL, product_name="school.example")
+    home = next(f for f in pmap["features"] if f["id"] == "open_home")
+    state = CallState(call_id="walk-gate")
+    state.demo.rebuild(pmap)
+    executor = DemoToolExecutor(
+        state=state,
+        bus=EventBus("walk-gate"),
+        product_map=pmap,
+        config=AgentConfig(mock_mode="on"),
+    )
+
+    def actions(args: dict[str, Any]) -> list[str]:
+        return [str(s["action"]) for s in executor.feature_steps_for(home, args)]
+
+    # Opening the page to answer a question only navigates: the model's answer is spoken.
+    assert actions({"feature_id": "open_home"}) == ["goto"]
+    # The tour (or an explicit "walk me through it") walks every section.
+    assert actions({"feature_id": "open_home", "walk": True}).count("point") == 4
+    # A walk the prospect cut off is finished when the page is opened again.
+    state.demo.start_feature("open_home")
+    state.demo.finish_actions("open_home", completed=False)
+    assert status(state.demo, "open_home") == "partial"
+    assert actions({"feature_id": "open_home"}).count("point") == 4

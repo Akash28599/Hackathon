@@ -51,6 +51,81 @@ def _repeated_text(pages: list[dict[str, Any]]) -> set[str]:
     return {text for text, n in counts.items() if n > len(pages) / 2}
 
 
+_MAX_WALK_SECTIONS = 4  # sections narrated per page, after the top of the page
+_SECTION_LEADS = ("Further down,", "Below that,", "Next on this page,", "After that,")
+_PLACEHOLDER_PURPOSE = re.compile(r"^(?:interactive screen for|explore)\b", re.IGNORECASE)
+# Carousel and widget labels that sometimes sit in heading tags. Whole-heading matches only, so
+# real sections such as "3 easy steps", "Next generation learning" or "Menu" are kept.
+_WIDGET_HEADING = re.compile(
+    r"^(?:go\s+to\s+slide\s*\d+|slide\s*\d+(?:\s+of\s+\d+)?|\d+|previous|prev|next|close)$",
+    re.IGNORECASE,
+)
+
+
+def _spoken_snippet(text: str, limit: int = 180) -> str:
+    """Trim page copy to what one spoken line can carry, ending on a sentence when possible."""
+    clean = " ".join(str(text).split())
+    if len(clean) <= limit:
+        return clean
+    cut = clean[:limit]
+    end = max(cut.rfind(". "), cut.rfind("! "), cut.rfind("? "))
+    if end >= 60:
+        return cut[: end + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
+def _section_walk(
+    page: dict[str, Any], *, title: str, purpose: str, chrome_text: set[str]
+) -> list[dict[str, Any]]:
+    """`point` steps that scroll to each section of a crawled page and say what it holds.
+
+    Every line is built only from the page's own heading and copy (never invented). The first
+    line is the top of the page; the rest follow the page from top to bottom.
+    """
+    sections = [
+        s
+        for s in page.get("sections") or []
+        if isinstance(s, dict)
+        and str(s.get("heading", "")).strip()
+        and str(s.get("heading", "")).strip() not in chrome_text
+        and not _WIDGET_HEADING.match(str(s.get("heading", "")).strip())
+    ]
+    if not sections:
+        return []
+
+    steps: list[dict[str, Any]] = []
+    about = purpose if purpose and not _PLACEHOLDER_PURPOSE.match(purpose) else ""
+    spoken_bodies = {_spoken_snippet(about).lower()} if about else set()
+    intro = sections[0] if str(sections[0].get("level", "")) == "h1" else None
+    if intro is not None:
+        head = str(intro["heading"]).strip()
+        body = _spoken_snippet(about or str(intro.get("text") or ""))
+        spoken_bodies.add(body.lower())
+        say = f"Here at the top: {head}." + (f" {body}" if body else "")
+        steps.append(_point_step(head, say))
+        sections = sections[1:]
+
+    for idx, sec in enumerate(sections[:_MAX_WALK_SECTIONS]):
+        head = str(sec["heading"]).strip()
+        body = _spoken_snippet(str(sec.get("text") or ""))
+        if body.lower() in spoken_bodies:
+            body = ""
+        spoken_bodies.add(body.lower())
+        lead = "First on this page," if not steps else _SECTION_LEADS[idx % len(_SECTION_LEADS)]
+        say = f"{lead} {head}: {body}" if body else f"{lead} the {head} section."
+        steps.append(_point_step(head, say))
+    return steps
+
+
+def _point_step(heading: str, say: str) -> dict[str, Any]:
+    return {
+        "action": "point",
+        "target": {"role": "heading", "name": heading},
+        "label": heading if len(heading) <= 60 else f"{heading[:59]}…",
+        "say": say,
+    }
+
+
 def _site_summary(website_facts: list[dict[str, Any]]) -> str:
     """The site's own first descriptive sentence, so the greeting says what it actually is."""
     for wf in website_facts:
@@ -158,24 +233,32 @@ def build_product_map_from_crawl(
             guard = check_action_allowed(f"{nav_id} {title} {path}", safe=False)
             if guard.allowed:
                 nav_testid = f"nav-{path.strip('/').split('/')[0] or 'home'}"
-                features_out.append(
-                    {
-                        "id": nav_id,
-                        "name": title,
-                        "page": path,
-                        "description": purpose,
-                        "benefit": f"Gives your team fast live visibility into {title}.",
-                        "personas": ["sales manager", "founder", "operations"],
-                        "steps": [
-                            {
-                                "action": "goto",
-                                "target": {"path": path, "testid": nav_testid},
-                                "say": f"Opening {title}",
-                            }
-                        ],
-                        "safe": True,
-                    }
+                nav_feature: dict[str, Any] = {
+                    "id": nav_id,
+                    "name": title,
+                    "page": path,
+                    "description": purpose,
+                    "benefit": f"Gives your team fast live visibility into {title}.",
+                    "personas": ["sales manager", "founder", "operations"],
+                    "steps": [
+                        {
+                            "action": "goto",
+                            "target": {"path": path, "testid": nav_testid},
+                            "say": f"Opening {title}",
+                        }
+                    ],
+                    "safe": True,
+                }
+                # A real website is read top to bottom: walk its sections, not just the top.
+                walk = (
+                    _section_walk(page, title=title, purpose=purpose, chrome_text=chrome_text)
+                    if is_external
+                    else []
                 )
+                if walk:
+                    nav_feature["steps"].extend(walk)
+                    nav_feature["walk"] = True
+                features_out.append(nav_feature)
 
         # Extract safe interactive button workflows found on the screen.
         for btn in page.get("buttons", []):

@@ -35,6 +35,13 @@ logger = logging.getLogger(__name__)
 
 class ShowFeatureArgs(BaseModel):
     feature_id: str = Field(description="Feature ID from product map")
+    walk: bool = Field(
+        default=False,
+        description=(
+            "Website pages only: true to scroll through and explain every section of the page "
+            "top to bottom; false just opens it so you can answer the question yourself"
+        ),
+    )
 
 
 class FreeformActionArgs(BaseModel):
@@ -266,7 +273,7 @@ class DemoToolExecutor:
         await self.bus.emit("tool.called", {"tool": name, "args": args})
 
         if name == "show_feature":
-            return await self._show_feature(str(args.get("feature_id", "")))
+            return await self._show_feature(str(args.get("feature_id", "")), args)
         if name == "freeform_action":
             return await self._freeform_action(str(args.get("goal", "")))
         if name == "explore_website":
@@ -327,7 +334,22 @@ class DemoToolExecutor:
                 },
             )
 
-    async def _show_feature(self, feature_id: str) -> dict[str, Any]:
+    def feature_steps_for(self, feat: dict[str, Any], args: dict[str, Any]) -> list[dict[str, Any]]:
+        """The steps one show_feature call runs.
+
+        A website page's section walk (`point` steps) runs when asked for (the guided tour, or
+        ``walk``) or to finish a walk that was cut off. Opening a page to answer a question only
+        navigates, so the model's own answer is what gets spoken.
+        """
+        steps = list(feat.get("steps") or [])
+        if not feat.get("walk") or args.get("walk"):
+            return steps
+        earlier = self.state.demo.feature(str(feat.get("id", "")))
+        if earlier is not None and earlier.status == "partial":
+            return steps
+        return [s for s in steps if str(s.get("action")) != "point"]
+
+    async def _show_feature(self, feature_id: str, args: dict[str, Any]) -> dict[str, Any]:
         feat = find_feature(self.product_map, feature_id)
         if feat is None:
             return {"ok": False, "error": f"Feature '{feature_id}' not found in product map"}
@@ -337,12 +359,14 @@ class DemoToolExecutor:
         demo = self.state.demo
         earlier = demo.feature(fid)
         actions_already_done = earlier is not None and earlier.actions_finished
+        run_steps = self.feature_steps_for(feat, args)  # before start_feature changes the status
         demo.start_feature(fid, name=str(feat.get("name") or fid), page=str(feat.get("page") or ""))
-        run_feat = feat
+        run_feat = {**feat, "steps": run_steps}
         if actions_already_done:
             # Every click, fill and save already happened (e.g. the lead was saved before the
             # prospect cut in): going back must not repeat them, only return to the page.
-            nav_steps = [s for s in feat.get("steps") or [] if str(s.get("action")) == "goto"]
+            # `point` only scrolls and explains, so unheard sections are still walked.
+            nav_steps = [s for s in run_steps if str(s.get("action")) in ("goto", "point")]
             run_feat = {**feat, "steps": nav_steps}
 
         async def _on_step(step_info: dict[str, Any]) -> None:

@@ -47,14 +47,18 @@ The API imports agent code directly (`from agent...`). `app/runtime.py`, `agent/
 
 ### Two call runtimes share one conversation core
 `agent/agents/session_runner.py:ConversationSession` is the turn engine. It handles a prospect message, routes it to MetaMate or Ava, runs the LLM with tools, executes those tools on the browser, runs Coach in the background, and synthesizes TTS. Three callers use it:
-1. **In-process WebSocket path, the main demo path.** `app/runtime.py:CallRuntimeManager`, created in `app/main.py:create_app()`, owns one `ConversationSession` per call. The browser call room (`frontend/web/src/app/call/[id]/page.tsx`) connects to `/ws/call/{call_id}` and sends `prospect.message`, `language.set`, `turn.cancel`, and `human.request`. It receives events, screen frames (base64), and TTS audio. Mic audio goes separately to `/ws/stt` or `/api/stt/transcribe` (`app/routers/stt.py`). `end_call_session()` writes the report (`agents/analyst.py`) and the proposal (`agents/deal_desk.py`) and resets the demo sandbox.
+1. **In-process WebSocket path, the main demo path.** `app/runtime.py:CallRuntimeManager`, created in `app/main.py:create_app()`, owns one `ConversationSession` per call. The browser call room (`frontend/web/src/app/call/[id]/page.tsx`) connects to `/ws/call/{call_id}` (the dispatch is in `app/routers/calls.py`) and sends `prospect.message`, `language.set`, `voice.set`, `interpreter.toggle`, `turn.cancel`, `voice.played`, `prospect.speaking`, `remote.click` (buyer co-browsing clicks), and `human.request`. It receives events, screen frames (base64), and TTS audio. Mic audio goes separately to `/ws/stt` or `/api/stt/transcribe` (`app/routers/stt.py`). `end_call_session()` writes the report (`agents/analyst.py`) and the proposal (`agents/deal_desk.py`) and resets the demo sandbox.
 2. **LiveKit worker.** `agent/main.py` uses the LiveKit Agents `AgentSession` with `MetaMateLiveKitAgent`/`AvaLiveKitAgent`, publishes the Playwright screencast as the video track `metamate-screen`, and fetches setup from the API's `/api/setup`. Events go out on the data topic `metamate.events`, and human commands come in on `metamate.commands`.
 3. **The eval suite** (`agent/eval/run_eval.py`).
 
 A change to turn behavior usually belongs in `ConversationSession` or `tools/demo_tools.py`, so that every caller gets it.
 
+`agent/demo_progress.py` tracks what the prospect actually *heard* for each product-map feature, separately from the chat history, so an interrupted walkthrough resumes from where it was cut off. On the WebSocket path, a line counts as heard only when the browser sends `voice.played`; a `turn.cancel` marks every unacknowledged line as cut off. Callers with no browser (the eval, LiveKit, runs without TTS) mark lines heard as soon as they are sent.
+
+**Human handoff and Interpreter Mode.** Once a teammate joins (`state.active_agent == "human"`), the AI stays silent unless addressed ("MetaMate, …", "Hey Ava"). If the prospect then speaks a non-English language, Interpreter Mode turns on automatically and `_interpret_turn` translates between the prospect's language and `state.team_language`. It turns off again whenever the AI takes back the lead. Team Console commands (`show_feature`, `transfer_to_*`, `interpreter_toggle`, `say`) go through `ConversationSession.handle_human_command`.
+
 ### LLM and mock mode
-`agent/llm.py:LLMRouter.complete_turn()` tries providers in this order: `LLM_PROVIDER`, then groq, gemini, openrouter, and anthropic. It skips any provider without a key, and on an error or 429 it falls through to the next one. Groq, Gemini, and OpenRouter use the OpenAI-compatible client. Anthropic uses its own SDK, with optional Azure Foundry. The provider order comes from `agent/config.py:AgentConfig.available_llm_providers()`.
+`agent/llm.py:LLMRouter.complete_turn()` tries providers in this order: `LLM_PROVIDER`, then groq, gemini, openrouter, and anthropic. It skips any provider without a key, and on an error or 429 it falls through to the next one. Groq, Gemini, and OpenRouter use the OpenAI-compatible client. Anthropic uses its own SDK, with optional Azure Foundry. The provider order comes from `agent/config.py:AgentConfig.available_llm_providers()`. `NVIDIA_API_KEY`/`NVIDIA_LLM_MODEL` are read into `AgentConfig`, but no NVIDIA provider is wired into `LLMRouter`. `STT_PROVIDER=nvidia` still uses Deepgram for WebSocket STT, and the code logs a warning about it.
 
 `MOCK_MODE` takes `auto`, `on`, or `off`:
 - `auto` appends the rule-based `MockLLM` as the last provider, and mocks any service whose key is empty (speech, Slack, calendar, LiveKit).
@@ -67,7 +71,7 @@ This is why the whole app runs with no external keys. When adding a service, kee
 - **Silent agents:**
   - Coach (`coach.py`) runs per turn and sends hints to the agent and to the team console.
   - Analyst and Deal Desk run after the call.
-- **Tools:** schemas and the executor are in `tools/demo_tools.py`, with Pydantic validation and `TOOL_SCHEMAS`. Handoff routing is in `tools/handoff.py` and covers routing rules, calendar free/busy across multiple calendars, Slack, and LiveKit tokens/invite codes. Product-map lookup is in `tools/knowledge.py`.
+- **Tools:** schemas and the executor are in `tools/demo_tools.py`, with Pydantic validation and `TOOL_SCHEMAS`. Handoff routing is in `tools/handoff.py` and covers routing rules, calendar free/busy across multiple calendars, Slack, Microsoft Teams (an Adaptive Card with a "Join Live Call" button, sent to `TEAMS_WEBHOOK_URL`), and LiveKit tokens/invite codes. Product-map lookup is in `tools/knowledge.py`.
 - **Browser:**
   - `browser/controller.py` runs Chromium at 1280×720 with a CDP screencast.
   - `skills.py` holds fixed feature skills driven by `data-testid`.
@@ -80,7 +84,10 @@ This is why the whole app runs with no external keys. When adding a service, kee
 - **Speech:** `speech/language_router.py` picks STT/TTS per language: Deepgram/Cartesia/ElevenLabs for English, Spitch for Yoruba/Hausa/Igbo, and Sarvam for Hindi.
 
 ### Database
-`app/db.py:DatabaseManager` connects to `DATABASE_URL` and falls back to `DATABASE_POOLER_URL`. On startup it runs `ensure_schema` (create_all plus seeding from `app/seed.py`, which also holds `ORBIT_PRODUCT_MAP`). The models are in `app/models.py`. The DB is remote (Seoul), so writes are batched or async and must never block the voice loop. The browser never talks to the DB directly.
+`app/db.py:DatabaseManager` connects to `DATABASE_URL` and falls back to `DATABASE_POOLER_URL`. On startup it runs `ensure_schema` (create_all plus seeding from `app/seed.py`, which also holds `ORBIT_PRODUCT_MAP`). The models are in `app/models.py`. The DB is remote (Seoul), so writes are batched or async and must never block the voice loop. The browser never talks to the DB directly. The test fixture `sample_settings` in `backend/api/tests/conftest.py` uses `.invalid` DB hosts, so tests never reach Supabase. Build new API tests on it.
+
+### Admin auth
+`app/auth.py` guards the admin console (Setup, Team Console, Analytics, the call list) using `ADMIN_EMAIL`/`ADMIN_PASSWORD`. `POST /api/admin/login` returns a stateless HMAC-signed bearer token that expires after `ADMIN_SESSION_HOURS`. Protect a route with `Depends(require_admin)`. The `setup` and `team` routers apply it to the whole router, and `analytics` applies it per route. In `calls`, only the `GET /api/calls` list is protected. Every other call route, and the call socket `/ws/call/{id}`, stays open, because prospects and invited teammates use them. WebSockets take the token from the `?token=` query parameter, because browsers cannot set headers on them. On the frontend, `apiFetch` adds the header and `adminWsUrl` adds the query parameter. The LiveKit worker logs in itself before fetching `/api/setup`. After a call, `app/report_email.py` emails the report to `ADMIN_REPORT_EMAILS`, or to `ADMIN_EMAIL` if that is empty. It sends through Resend if configured, otherwise through SMTP, and otherwise only logs it.
 
 ### Frontends (Next.js 16, React 19, Tailwind 4)
 `frontend/web/AGENTS.md` warns that this Next.js version has breaking changes. Read `node_modules/next/dist/docs/` before writing Next.js code, and leave the auto-generated block in that file alone.
