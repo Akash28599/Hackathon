@@ -75,6 +75,7 @@ class SkillResult(BaseModel):
     blocked: bool = False
     keep_highlight: bool = False
     error: str | None = None
+    cancelled: bool = False  # stopped part-way because the prospect interrupted
 
 
 def _resolve_locator(page: Any, target: dict[str, Any]) -> Any:
@@ -163,6 +164,7 @@ async def execute_feature_skill(
                 steps_run=steps_run,
                 current_page=urlparse(page.url).path or current_path,
                 message="Stopped walkthrough when you interrupted.",
+                cancelled=True,
             )
 
         action = str(step.get("action", "click")).lower()

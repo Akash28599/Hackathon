@@ -1,4 +1,5 @@
 export interface TranscriptTurn {
+  id?: string;
   speaker: string;
   role: string;
   text: string;

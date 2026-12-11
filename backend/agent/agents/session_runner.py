@@ -17,9 +17,9 @@ from ..speech.tts_synthesize import synthesize_speech_b64
 from ..state import CallState, EventBus
 from ..tools.demo_tools import TOOL_SCHEMAS, DemoToolExecutor, openai_tool_definitions
 from ..tools.knowledge import find_feature
-from .ava import build_ava_system_prompt
+from .ava import ava_prompt_parts
 from .coach import CoachSupervisor
-from .metamate import build_metamate_system_prompt
+from .metamate import metamate_prompt_parts
 
 logger = logging.getLogger(__name__)
 
@@ -61,16 +61,60 @@ class ConversationSession:
             llm_router=self.llm,
         )
         self.executor.set_product_map_hook(self._on_product_map_updated)
+        if not self.state.demo.features:
+            self.state.demo.rebuild(product_map)
         self._has_introduced = False
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._turn_seq = 0
 
     def _on_product_map_updated(self, new_map: dict[str, Any]) -> None:
         self.product_map = new_map
+        if not self.state.demo.same_product(new_map):
+            self.state.demo.rebuild(new_map)
 
     def cancel_active_turn(self) -> None:
-        """Signal any running multi-step browser walkthrough to stop immediately."""
+        """Signal any running multi-step browser walkthrough to stop immediately.
+
+        Sent by the call room when the prospect cuts in, so any agent line the browser has
+        not yet confirmed as played is recorded as cut off.
+        """
         self._turn_seq += 1
+        self.state.demo.interrupted()
+
+    def mark_turn_heard(self, turn_id: str) -> None:
+        """The call room finished playing this agent turn's audio."""
+        self.state.demo.line_heard(turn_id)
+
+    def _track_spoken(self, turn_entry: dict[str, Any], feature_id: str | None = None) -> None:
+        """Remember a line the prospect is about to hear; without TTS nothing will confirm it."""
+        self.state.demo.line_sent(
+            str(turn_entry.get("id", "")),
+            str(turn_entry.get("text", "")),
+            feature_id=feature_id,
+            heard_now=not self.enable_tts_audio,
+        )
+
+    async def _screen_note(self) -> str:
+        note = f"Page: {self.state.current_page}"
+        if self.browser is not None and self.browser.page is not None:
+            excerpt = await get_visible_page_text(self.browser.page, limit=420)
+            if excerpt:
+                note = f"{note}\nVisible text: {excerpt}"
+        return note
+
+    def _build_system_prompt(
+        self, *, is_ava: bool, coach_hint: str, screen: str
+    ) -> tuple[str, str]:
+        """(cached rules, per-turn context) for the active persona."""
+        builder = ava_prompt_parts if is_ava else metamate_prompt_parts
+        return builder(
+            self.product_map,
+            coach_hint=coach_hint,
+            prospect=self.state.prospect,
+            need=str(self.state.bant.get("need") or ""),
+            demo_progress=self.state.demo.prompt_block(),
+            screen=screen,
+        )
 
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
         """Return instantly with a localized greeting while warming browser + voice in parallel."""
@@ -134,13 +178,19 @@ class ConversationSession:
             latency_ms=None,
         )
 
+        # The call room plays the greeting from its first snapshot, which carries no turn id to
+        # acknowledge, so count it as heard rather than letting the first message mark it cut off.
+        self.state.demo.line_sent(
+            str(turn_entry["id"]), greeting_text, feature_id=None, heard_now=True
+        )
+
         async def _warmup() -> None:
             async def _start_browser() -> None:
                 if start_browser and self.browser is not None:
                     await self.browser.start()
 
             await asyncio.gather(
-                self._emit_spoken_turn(turn_entry),
+                self._emit_spoken_turn(turn_entry, track=False),
                 _start_browser(),
                 return_exceptions=True,
             )
@@ -173,6 +223,7 @@ class ConversationSession:
         t0 = time.perf_counter()
         self._turn_seq += 1
         my_turn = self._turn_seq
+        self.state.demo.new_turn()
         secrets_list = [self.config.demo_pass.get_secret_value()]
 
         role_norm = "team" if speaker_role == "team" else "prospect"
@@ -270,26 +321,17 @@ class ConversationSession:
                 f"{hint_for_turn} (Already introduced; answer directly without re-asking recording consent.)"
             ).strip()
 
-        system_prompt = (
-            build_ava_system_prompt(self.product_map, coach_hint=hint_for_turn)
-            if is_ava
-            else build_metamate_system_prompt(self.product_map, coach_hint=hint_for_turn)
-        )
-
         fast_nav = self._maybe_fast_nav_result(text) if self._has_introduced else None
         if fast_nav is not None:
             result = fast_nav
         else:
+            system_prompt, system_context = self._build_system_prompt(
+                is_ava=is_ava, coach_hint=hint_for_turn, screen=await self._screen_note()
+            )
             llm_messages = [dict(m) for m in history]
-            if llm_messages and llm_messages[-1]["role"] == "user":
-                screen_note = f"Current screen: {self.state.current_page}"
-                if self.browser is not None and self.browser.page is not None:
-                    excerpt = await get_visible_page_text(self.browser.page, limit=420)
-                    if excerpt:
-                        screen_note = f"{screen_note} | Visible: {excerpt}"
-                llm_messages[-1]["content"] = f"[{screen_note}] {llm_messages[-1]['content']}"
             result = await self.llm.complete_turn(
                 system_prompt=system_prompt,
+                system_context=system_context,
                 messages=llm_messages,
                 tools=openai_tool_definitions(include_transfer_to_ava=not is_ava),
                 tool_schemas=TOOL_SCHEMAS,
@@ -321,6 +363,13 @@ class ConversationSession:
             predicted_text = self._predict_reply_from_calls(result.tool_calls)
         target_lang = self.state.language
         target_persona = self.state.active_agent
+        turn_feature_id: str | None = None
+        for tc in result.tool_calls:
+            if tc.name == "show_feature" and turn_feature_id is None:
+                feat_match = find_feature(
+                    self.product_map, str((tc.arguments or {}).get("feature_id", ""))
+                )
+                turn_feature_id = str(feat_match["id"]) if feat_match else None
         for tc in result.tool_calls:
             if tc.name == "set_language" and tc.arguments.get("code"):
                 target_lang = str(tc.arguments["code"])
@@ -359,6 +408,7 @@ class ConversationSession:
                 latency_ms=plan_latency,
                 extra_secrets=secrets_list,
             )
+            self._track_spoken(plan_turn_entry)
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
             await self.bus.emit(
                 "transcript.turn",
@@ -427,6 +477,7 @@ class ConversationSession:
                 extra_secrets=secrets_list,
             )
             step_spoken_texts.append(clean_step)
+            self._track_spoken(last_step_turn, turn_feature_id)
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
             await self.bus.emit(
                 "transcript.turn",
@@ -510,6 +561,7 @@ class ConversationSession:
                 latency_ms=voice_latency_ms,
                 extra_secrets=secrets_list,
             )
+            self._track_spoken(turn_entry, turn_feature_id)
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
             await self.bus.emit(
                 "transcript.turn",
@@ -580,7 +632,7 @@ class ConversationSession:
                         latency_ms=total_latency_ms,
                         extra_secrets=secrets_list,
                     )
-                    await self._emit_spoken_turn(corr_turn)
+                    await self._emit_spoken_turn(corr_turn, feature_id=turn_feature_id)
                     reply_text = corr_text
                     turn_entry = corr_turn
         else:
@@ -615,6 +667,7 @@ class ConversationSession:
                 latency_ms=total_latency_ms,
                 extra_secrets=secrets_list,
             )
+            self._track_spoken(turn_entry, turn_feature_id)
 
             await self.bus.emit(
                 "orb.state", {"state": "speaking", "agent": self.state.active_agent}
@@ -719,8 +772,12 @@ class ConversationSession:
         await self._emit_spoken_turn(turn)
         return {"intro": intro, "turn": turn}
 
-    async def _emit_spoken_turn(self, turn_entry: dict[str, Any]) -> tuple[str | None, str]:
+    async def _emit_spoken_turn(
+        self, turn_entry: dict[str, Any], *, feature_id: str | None = None, track: bool = True
+    ) -> tuple[str | None, str]:
         """Synthesize voice for a spoken turn and broadcast transcript + orb state."""
+        if track:
+            self._track_spoken(turn_entry, feature_id)
         audio_b64: str | None = None
         audio_mime = ""
         if self.enable_tts_audio:
@@ -901,9 +958,10 @@ class ConversationSession:
         if not cleaned or self._is_meta_commentary(cleaned):
             if tool_outputs:
                 return self._fallback_reply_from_tools(tool_outputs)
+            product = str(self.product_map.get("product") or "the product")
             return (
                 "Sorry, I didn't quite catch that — could you say that again, "
-                "or tell me which part of Orbit CRM you'd like to explore?"
+                f"or tell me which part of {product} you'd like to explore?"
             )
         return cleaned
 

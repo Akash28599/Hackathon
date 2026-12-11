@@ -537,6 +537,8 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 await session.executor.execute("set_language", {"code": code})
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
+            elif msg_type == "voice.played":
+                session.mark_turn_heard(str(msg.get("turn_id", "")))
             elif msg_type == "human.request":
                 await session.executor.execute(
                     "request_human",
