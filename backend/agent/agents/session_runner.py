@@ -46,6 +46,14 @@ _TOUR_CLOSING = "That's the quick tour. Ask me about anything you'd like to see 
 # After the prospect directs the browser ("go to leads", "scroll down"), the tour waits this
 # long for a follow-up ("explain this section") before picking up where it left off.
 _TOUR_DIRECTED_HOLD_SEC = 10.0
+# "Close the form", "close this lead page", "cancel that", "close it": the open form or pop-up.
+# Never the call, the app or the laptop (those are not things on the shared screen).
+_CLOSE_REQUEST = re.compile(
+    r"\b(?:close|cancel|dismiss|exit|shut)\b(?:\s+(?:the|this|that|out|of|add|new))*"
+    r"(?:\s+[a-z]+){0,2}?\s*\b(?:form|modal|popup|pop-up|pop|dialog|window|page|box|panel|it|this|that)\b"
+    r"|^\s*(?:close|cancel)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
 # Ends the guided tour for good.
 _TOUR_END = re.compile(
     r"\b(?:(?:stop|end|skip|cancel|quit|finish)\s+(?:the\s+|this\s+)?(?:demo|tour|walkthrough)"
@@ -101,7 +109,7 @@ _DESTRUCTIVE_REQUEST_RE = re.compile(
     r"|users|history|tables|settings|reports)\b)",
     re.IGNORECASE,
 )
-_BROWSER_TOOLS = {"show_feature", "freeform_action", "scroll_page"}
+_BROWSER_TOOLS = {"show_feature", "freeform_action", "scroll_page", "close_dialog"}
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?।])\s+")
 
 
@@ -129,6 +137,27 @@ def _clean_translation_output(raw: str) -> str:
     ):
         clean = clean[1:-1].strip()
     return _TRANSLATION_LABEL_RE.sub("", clean).strip()
+
+
+# With a teammate on the call, the customer can still tell MetaMate to drive the screen (English
+# or Hindi). Questions that are not screen requests go to the teammate.
+_AGENT_COMMAND = re.compile(
+    r"^(?:(?:ok(?:ay)?|so|now|and|please|pls|can you|could you|would you|will you|let'?s|hey)\s+)*"
+    r"(?:show|open|go\s+(?:to|back)|take\s+(?:me|us)|navigate|scroll|close|cancel|dismiss|explain\s+(?:this|that|the)|"
+    r"walk\s+(?:me|us)|demo|click|zoom|switch\s+to|bring\s+up|pull\s+up|display|start\s+the)\b"
+    r"|\b(?:the\s+agent|ai\s+agent|metamate)\b"
+    r"|(?:दिखा|खोल|बंद\s*कर|स्क्रॉल|नीचे\s*(?:जा|कर|ले)|ऊपर\s*(?:जा|कर|ले)|ले\s*चल|पर\s*जा|समझा)"
+    r"|\b(?:dikha|khol|band\s*kar|scroll\s*kar|le\s*chalo|samjha)",
+    re.IGNORECASE,
+)
+
+
+def _is_plain_english(text: str) -> bool:
+    """English words only: no Devanagari or Nigerian-language letters, no Hindi/Pidgin phrasing."""
+    clean = text.strip()
+    if not clean or not clean.isascii():
+        return False
+    return detect_utterance_language(clean, current_lang="en-IN") in (None, "en-NG")
 
 
 def _interpreter_intro_text(member_name: str, member_role: str, lang: str) -> str:
@@ -354,6 +383,9 @@ class ConversationSession:
 
     async def _screen_note(self, section_view: dict[str, str] | None = None) -> str:
         note = f"Page: {self.state.current_page}"
+        if self.state.offered_slots:
+            offered = "; ".join(f"{s['id']}={s['label']}" for s in self.state.offered_slots[:6])
+            note = f"{note}\nMeeting slots offered: {offered}"
         view = section_view or {}
         if view.get("heading") or view.get("text"):
             note = f"{note}\nSection in view: {view.get('heading') or '(no heading)'}"
@@ -370,9 +402,6 @@ class ConversationSession:
         tour_note = self._tour_status_note()
         if tour_note:
             note = f"{note}\n{tour_note}"
-        if self.state.offered_slots:
-            offered = "; ".join(f"{s['id']}={s['label']}" for s in self.state.offered_slots[:6])
-            note = f"{note}\nMeeting slots offered: {offered}"
         return note
 
     def _turn_context(self, *, is_ava: bool, coach_hint: str, screen: str) -> str:
@@ -748,6 +777,18 @@ class ConversationSession:
             )
         )
 
+        # The customer asks MetaMate to drive the screen while a teammate is on the call: act on it
+        # like an addressed request (in the customer's language), instead of staying quiet.
+        if (
+            not wake_ai
+            and role_norm == "prospect"
+            and self.state.active_agent == "human"
+            and record_prospect_turn
+            and scripted is None
+            and _AGENT_COMMAND.search(clean_strip)
+        ):
+            wake_ai = True
+
         # If a teammate is already on the call and the prospect switches to a non-English language,
         # auto-activate Interpreter Mode and translate this utterance right away.
         if (
@@ -784,6 +825,28 @@ class ConversationSession:
         # Interpreter mode only makes sense while a teammate leads: after a hand-back or transfer
         # the AI must answer again instead of translating every turn.
         if self.state.interpreter_mode and self.state.active_agent != "human":
+            await self._stop_interpreter()
+
+        # The customer went back to English: everyone on the call understands them directly, so
+        # interpreting stops (it starts again by itself if they speak Hindi or another language).
+        if (
+            self.state.interpreter_mode
+            and role_norm == "prospect"
+            and record_prospect_turn
+            and scripted is None
+            and not wake_ai
+            and _is_plain_english(text)
+        ):
+            self.state.language = self.state.team_language
+            self.state.prospect["language"] = self.state.team_language
+            await self.bus.emit(
+                "language.switched",
+                {
+                    "code": self.state.team_language,
+                    "label": LANGUAGE_LABELS.get(self.state.team_language, "English"),
+                    "auto_detected": True,
+                },
+            )
             await self._stop_interpreter()
 
         # Interpreter mode: live two-way translation when a non-English prospect meets an English teammate
@@ -924,13 +987,13 @@ class ConversationSession:
                     "prospect": {**self.state.prospect, "voice_gender": prev_voice},
                     "has_introduced": self._has_introduced,
                     "product_map": self.product_map,
-                    "screen_section": " ".join(
-                        p for p in (section_view["heading"], section_view["text"]) if p
-                    ),
                     "scheduling": {
                         "offered": bool(self.state.offered_slots),
                         "pending_slot": self.state.pending_meeting_slot,
                     },
+                    "screen_section": " ".join(
+                        p for p in (section_view["heading"], section_view["text"]) if p
+                    ),
                 },
             )
             if not result.text and not result.tool_calls:
@@ -1172,7 +1235,10 @@ class ConversationSession:
             try:
                 # Open any page first, then scroll it: "go to leads and scroll down".
                 calls = result.tool_calls
-                first = [i for i, tc in enumerate(calls) if tc.name != "scroll_page"]
+                first = sorted(
+                    (i for i, tc in enumerate(calls) if tc.name != "scroll_page"),
+                    key=lambda i: calls[i].name != "close_dialog",
+                )
                 later = [i for i, tc in enumerate(calls) if tc.name == "scroll_page"]
                 outs: list[dict[str, Any] | BaseException] = [{} for _ in calls]
                 firsts = await asyncio.gather(
@@ -1196,7 +1262,7 @@ class ConversationSession:
                 for pending in step_clips.values():
                     pending.cancel()
 
-        ui_tool_names = {"show_feature", "show_roi", "scroll_page"}
+        ui_tool_names = {"show_feature", "show_roi", "scroll_page", "close_dialog"}
         # Tools whose result does not change what is said: speak first, run them after. If one
         # fails, the emitted_early branch below sends a corrected reply.
         speak_first_tools = ui_tool_names | {
@@ -1788,6 +1854,19 @@ class ConversationSession:
         audio_mime = ""
         tts_unavail = False
 
+        if role_norm == "prospect" and self.enable_tts_audio and translated != clean_src:
+            # The teammate hears the customer's words in English, spoken by MetaMate.
+            audio_b64, audio_mime = await synthesize_speech_b64(
+                translated,
+                language=tgt,
+                persona="metamate",
+                voice_gender=normalize_voice_gender(self.state.voice_gender),
+                config=self.config,
+            )
+            if audio_b64:
+                self.latest_audio_b64 = audio_b64
+                self.latest_audio_mime = audio_mime
+                self.latest_audio_audience = "team"
         if role_norm == "team":
             if self.enable_tts_audio:
                 audio_b64, audio_mime = await synthesize_speech_b64(
@@ -1821,10 +1900,8 @@ class ConversationSession:
             extra_secrets=secrets_list,
         )
 
-        if role_norm == "team" and audio_b64:
-            await self.bus.emit(
-                "orb.state", {"state": "speaking", "agent": self.state.active_agent}
-            )
+        if audio_b64:
+            await self.bus.emit("orb.state", {"state": "speaking", "agent": self.state.active_agent})
         else:
             await self.bus.emit("orb.state", {"state": "idle", "agent": self.state.active_agent})
 
@@ -1832,8 +1909,8 @@ class ConversationSession:
             "transcript.turn",
             {
                 **trans_turn,
-                "audio_b64": audio_b64 if role_norm == "team" else None,
-                "audio_mime": audio_mime if role_norm == "team" else "",
+                "audio_b64": audio_b64,
+                "audio_mime": audio_mime if audio_b64 else "",
             },
         )
         await self.bus.emit(
@@ -2048,9 +2125,15 @@ class ConversationSession:
         if scroll is not None:
             direction, section, (a, b) = scroll
             nav_text = f"{lower[:a]} {lower[b:]}"  # "go to leads and scroll down" -> "go to leads"
-        elif len(words) > 7:
+        elif len(words) > 7 and not _CLOSE_REQUEST.search(lower):
             return None
 
+        close_match = _CLOSE_REQUEST.search(nav_text)
+        if close_match:
+            calls.append(ToolCallRequest(id="fast-close-1", name="close_dialog", arguments={}))
+            acks.append("Sure, closed.")
+            # "close the leads page, take me to the dashboard": navigate by what follows "close".
+            nav_text = f"{nav_text[: close_match.start()]} {nav_text[close_match.end():]}"
         feat_id, name = self._fast_nav_target(nav_text)
         if feat_id:
             calls.append(
@@ -2119,6 +2202,16 @@ class ConversationSession:
                 return f"Here's {str(feat.get('name', 'that view')).strip()}."
         if name_of == "scroll_page":
             return self._scroll_ack(str(args.get("direction") or "down"), str(args.get("section") or ""))
+        if name_of == "close_dialog":
+            if len(tool_calls) > 1:
+                nxt = tool_calls[1]
+                if getattr(nxt, "name", "") == "show_feature":
+                    feat = find_feature(
+                        self.product_map, str((getattr(nxt, "arguments", {}) or {}).get("feature_id") or "")
+                    )
+                    if feat:
+                        return f"Sure, closing that. Here's {str(feat.get('name', 'that view')).strip()}."
+            return "Sure, closed."
         return ""
 
     @staticmethod
@@ -2290,6 +2383,8 @@ class ConversationSession:
             feat = find_feature(self.product_map, str(args.get("feature_id") or ""))
             if feat:
                 return f"Here's {str(feat.get('name', 'that view')).strip()}."
+        if tool_name == "close_dialog":
+            return str(res.get("message") or "Closed.")
         if tool_name == "scroll_page":
             if res.get("success") is False and res.get("message"):
                 return str(res["message"])

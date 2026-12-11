@@ -21,8 +21,8 @@ export default function LandingPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
-      <LandingNavbar onBookDemo={() => openDemoModal()} />
+    <div className="min-h-screen bg-[#F8F6FF] text-[#19172F]">
+      <LandingNavbar />
       <main>
         <HeroSection
           onTryLiveDemo={() => openDemoModal()}
@@ -31,9 +31,9 @@ export default function LandingPage() {
           }
         />
         <TrustedLogos />
-        <FeaturesSection />
-        <HowItWorksAndDashboard />
-        <IntegrationsAndTestimonials />
+        {/* <FeaturesSection /> */}
+        {/* <HowItWorksAndDashboard /> */}
+        {/* <IntegrationsAndTestimonials /> */}
         <PricingAndFooter
           onSelectPlan={(plan) =>
             openDemoModal(`Explore how MetaMate supports your ${plan} workspace goals live.`)

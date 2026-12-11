@@ -22,6 +22,7 @@ from playwright.async_api import (
 )
 
 from ..config import AgentConfig, get_agent_config
+from .dialogs import close_open_dialogs, open_dialog_name
 from .dynamic_planner import execute_dynamic_goal
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import smooth_human_walkthrough_scroll
@@ -521,6 +522,26 @@ class BrowserController:
             self._scrolling = False
         await self.capture_snapshot_b64()
         return result
+
+    async def close_dialog(self, *, accent_hex: str = "#9147FF") -> dict[str, Any]:
+        """Close the open form or pop-up without saving it, then refresh the shared screen."""
+        if self._page is None:
+            return {"ok": True, "success": True, "closed": [], "message": "Nothing is open."}
+        closed = await close_open_dialogs(self._page, accent_hex=accent_hex)
+        await self.capture_snapshot_b64()
+        still_open = await open_dialog_name(self._page)
+        if closed and not still_open:
+            message = f"Closed {closed[0]}."
+        elif still_open:
+            message = f"I couldn't close {still_open}."
+        else:
+            message = "Nothing is open to close."
+        return {
+            "ok": True,
+            "success": not still_open,
+            "closed": closed,
+            "message": message,
+        }
 
     async def halt_scroll(self) -> None:
         """The prospect spoke: freeze any scroll in progress where the viewer is looking."""

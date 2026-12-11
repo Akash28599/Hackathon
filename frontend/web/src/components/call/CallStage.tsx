@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react
 import { Captions, Languages, MoreHorizontal, MousePointerClick, Send, Volume2 } from "lucide-react";
 import {
   LiveKitRoomBridge,
+  REMOTE_TILES_ID,
   type LiveKitParticipantSummary,
 } from "@/components/call/LiveKitRoomBridge";
 import type { AgentPersona, OrbState } from "@/components/orb/MetaMateOrb";
@@ -646,6 +647,8 @@ export function CallStage({
               userSpeaking={userSpeaking}
             />
             <AgentVideoTile persona={persona} orbState={orbState} humanJoined={humanJoined} />
+            {/* Everyone else in the call (teammate, customer): drawn by the LiveKit bridge. */}
+            <div id={REMOTE_TILES_ID} className="contents" />
           </div>
         ) : (
           /* State 2: Shared Live Product Walkthrough + Video Call Tiles */
@@ -753,6 +756,7 @@ export function CallStage({
                   compact
                   dense={showCaptions}
                 />
+                <div id={REMOTE_TILES_ID} className="contents" />
               </div>
 
               {showCaptions && (
