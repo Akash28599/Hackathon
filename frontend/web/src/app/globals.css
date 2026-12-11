@@ -24,6 +24,49 @@ body {
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
+/* Landing page: hide the browser scrollbar (scrolling still works) */
+html.mm-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+html.mm-no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Landing brand system ----------
+   Royal Purple #7138E8 · Midnight Navy #19172F · Champagne Gold #F5C928
+   Lavender White #F8F6FF · Pure White #FFFFFF · Emerald Green #20B98A */
+.mm-btn-primary {
+  color: #ffffff;
+  background-image: linear-gradient(135deg, #8a5cf2 0%, #7138e8 52%, #5b27c9 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 1px 2px rgba(25, 23, 47, 0.12),
+    0 10px 24px -8px rgba(113, 56, 232, 0.55);
+  transition:
+    filter 0.2s ease,
+    box-shadow 0.2s ease,
+    transform 0.15s ease;
+}
+.mm-btn-primary:hover {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 1px 2px rgba(25, 23, 47, 0.12),
+    0 14px 30px -8px rgba(113, 56, 232, 0.65);
+}
+.mm-btn-primary:active {
+  transform: scale(0.985);
+}
+.mm-btn-primary:focus-visible {
+  outline: 2px solid #7138e8;
+  outline-offset: 2px;
+}
+.mm-btn-primary:disabled {
+  opacity: 0.6;
+  filter: none;
+}
+
 @media print {
   body {
     background-color: #ffffff;
@@ -31,5 +74,47 @@ body {
   }
   .no-print {
     display: none !important;
+  }
+}
+
+/* Dark line that orbits around a highlighted button */
+@property --mm-orbit-angle {
+  syntax: "<angle>";
+  initial-value: 0deg;
+  inherits: false;
+}
+.mm-orbit {
+  position: relative;
+  display: inline-flex;
+  border-radius: 9999px;
+}
+.mm-orbit::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: inherit;
+  padding: 2px;
+  background: conic-gradient(
+    from var(--mm-orbit-angle),
+    transparent 0deg 250deg,
+    rgba(25, 23, 47, 0.35) 300deg,
+    #19172f 350deg,
+    transparent 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  animation: mm-orbit-spin 2.6s linear infinite;
+  pointer-events: none;
+}
+@keyframes mm-orbit-spin {
+  to {
+    --mm-orbit-angle: 360deg;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mm-orbit::after {
+    animation: none;
+    background: rgba(25, 23, 47, 0.25);
   }
 }
