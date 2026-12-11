@@ -19,7 +19,7 @@ Run all commands from the repo root on Windows/PowerShell, using the root `.venv
 ```powershell
 # Services (each in its own terminal)
 cd frontend\orbit-crm; npm run dev                      # demo target product, :3001
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend\api --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend\api --reload --loop app.loop:proactor_loop --port 8000   # keep --loop: without it Playwright cannot launch Chromium on Windows
 cd frontend\web; npm run dev                            # MetaMate UI, :3000
 .\.venv\Scripts\python.exe backend\agent\main.py dev    # optional LiveKit worker (needs LiveKit keys)
 
