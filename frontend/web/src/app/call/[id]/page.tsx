@@ -41,6 +41,7 @@ export default function CallRoomPage() {
   const [showCaptions, setShowCaptions] = useState(true);
   const [showBrain, setShowBrain] = useState(false);
   const [showTextInput, setShowTextInput] = useState(false);
+  const [interactiveControl, setInteractiveControl] = useState(false);
   const [viewMode, setViewMode] = useState<"video" | "demo">("video");
   const [camOn, setCamOn] = useState(false);
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
@@ -483,6 +484,23 @@ export default function CallRoomPage() {
     restartForLanguage(code);
   }
 
+  async function sendRemoteClick(x: number, y: number) {
+    stopAgentSpeech(false);
+    pushTrace("tool", "Interactive Click", `Buyer clicked (${x}, ${y}) on shared product`);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "remote.click", x, y }));
+      return;
+    }
+    try {
+      await apiFetch(`/api/calls/${callId}/click`, {
+        method: "POST",
+        body: JSON.stringify({ x, y }),
+      });
+    } catch {
+      // Ignore transient click errors
+    }
+  }
+
   async function requestHumanNow(role = "sales") {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(
@@ -568,6 +586,9 @@ export default function CallRoomPage() {
           callStartedAt={callStartedAt}
           elapsedSeconds={elapsedSeconds}
           onToggleCaptions={() => setShowCaptions((v) => !v)}
+          interactiveControl={interactiveControl}
+          onToggleInteractiveControl={() => setInteractiveControl((v) => !v)}
+          onRemoteClick={(x, y) => void sendRemoteClick(x, y)}
           showTextInput={showTextInput}
           inputText={inputText}
           onInputChange={setInputText}

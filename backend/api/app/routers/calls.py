@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -56,6 +57,11 @@ class ProspectMessageRequest(BaseModel):
     text: str
     speaker_name: str | None = None
     speaker_role: str = "prospect"
+
+
+class RemoteClickRequest(BaseModel):
+    x: int
+    y: int
 
 
 def _rt(request: Request) -> CallRuntimeManager:
@@ -485,6 +491,17 @@ async def post_message(
     )
 
 
+@router.post("/api/calls/{call_id}/click")
+async def post_remote_click(
+    call_id: str, body: RemoteClickRequest, request: Request
+) -> dict[str, Any]:
+    rt = _rt(request)
+    session = rt.sessions.get(call_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Active call session not found")
+    return await session.handle_remote_click(body.x, body.y)
+
+
 @router.post("/api/calls/{call_id}/end")
 async def end_call(call_id: str, request: Request) -> dict[str, Any]:
     rt = _rt(request)
@@ -537,6 +554,13 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 await session.executor.execute("set_language", {"code": code})
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
+            elif msg_type == "remote.click":
+                asyncio.create_task(
+                    session.handle_remote_click(
+                        int(msg.get("x", 0)),
+                        int(msg.get("y", 0)),
+                    )
+                )
             elif msg_type == "human.request":
                 await session.executor.execute(
                     "request_human",

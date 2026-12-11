@@ -23,6 +23,7 @@ from playwright.async_api import (
 
 from ..config import AgentConfig, get_agent_config
 from .dynamic_planner import execute_dynamic_goal
+from .guardrail import check_action_allowed, is_same_origin
 from .highlight import smooth_human_walkthrough_scroll
 from .skills import SkillResult, execute_feature_skill
 
@@ -331,6 +332,98 @@ class BrowserController:
                 )
             )
         return result
+
+    async def remote_click_at(
+        self, x: int, y: int, *, accent_hex: str = "#10B981"
+    ) -> dict[str, Any]:
+        """Forward a guarded prospect click from the live video stream into Playwright."""
+        cx = max(0, min(self.WIDTH - 1, int(x)))
+        cy = max(0, min(self.HEIGHT - 1, int(y)))
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
+
+        if self._page is None:
+            started = await self.start()
+            if not started or self._page is None:
+                return {"ok": False, "blocked": False, "error": "Playwright browser unavailable"}
+
+        page = self._page
+        prev_path = urlparse(page.url).path or self.current_page
+        hit = await page.evaluate(
+            """([px, py]) => {
+                const raw = document.elementFromPoint(px, py);
+                if (!raw) return null;
+                const el = raw.closest("button, a, input, select, textarea, [role='button'], [data-testid]") || raw;
+                const text = (el.innerText || el.value || el.getAttribute("placeholder") || "").trim().slice(0, 80);
+                const aria = (el.getAttribute("aria-label") || "").trim();
+                const testid = (el.getAttribute("data-testid") || "").trim();
+                const href = (el.getAttribute("href") || "").trim();
+                const tag = (el.tagName || "").toLowerCase();
+                const interactive = ["button", "a", "input", "select", "textarea"].includes(tag) || el.getAttribute("role") === "button" || Boolean(testid);
+                return {tag, text, aria, testid, href, interactive};
+            }""",
+            [cx, cy],
+        )
+        label = ""
+        tag = ""
+        testid = ""
+        interactive = False
+        href = ""
+        if isinstance(hit, dict):
+            tag = str(hit.get("tag") or "")
+            testid = str(hit.get("testid") or "")
+            href = str(hit.get("href") or "")
+            interactive = bool(hit.get("interactive"))
+            label = str(hit.get("text") or hit.get("aria") or testid or "").strip()
+
+        if href and href.startswith(("http://", "https://")) and not is_same_origin(href, self.base_url):
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": "Guardrail blocked navigation outside the demo application origin.",
+                "label": label or href,
+                "current_page": prev_path,
+            }
+
+        guard = check_action_allowed(f"{label} {testid}".strip(), safe=False, require_label=False)
+        if not guard.allowed:
+            await self.capture_snapshot_b64()
+            return {
+                "ok": False,
+                "blocked": True,
+                "reason": guard.reason,
+                "label": label,
+                "current_page": prev_path,
+            }
+
+        # Render transient click ring in the page DOM so screencast shows exact prospect click feedback.
+        with contextlib.suppress(Exception):
+            await page.evaluate(
+                """([px, py, color]) => {
+                    const dot = document.createElement("div");
+                    dot.style.cssText = `position:fixed;left:${px-14}px;top:${py-14}px;width:28px;height:28px;border-radius:9999px;border:3px solid ${color};background:${color}33;z-index:2147483647;pointer-events:none;box-shadow:0 0 18px ${color};`;
+                    document.body.appendChild(dot);
+                    setTimeout(() => dot.remove(), 750);
+                }""",
+                [cx, cy, accent_hex],
+            )
+            await page.mouse.move(cx, cy, steps=5)
+            await page.mouse.click(cx, cy)
+            await page.wait_for_timeout(220)
+
+        new_path = urlparse(page.url).path or prev_path
+        self.current_page = new_path
+        await self.capture_snapshot_b64()
+        return {
+            "ok": True,
+            "blocked": False,
+            "label": label,
+            "tag": tag,
+            "testid": testid,
+            "interactive": interactive,
+            "current_page": new_path,
+            "page_changed": new_path != prev_path,
+        }
 
     async def open_site(
         self, url: str, *, demo_user: str = "", demo_pass: str = ""

@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { Check, Download, Printer } from "lucide-react";
+import { Check, Download, MessageCircle, Printer } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { API_URL, apiFetch } from "@/lib/api";
+import { buildWhatsAppRecapUrl } from "@/lib/whatsapp";
 
 interface ProposalData {
   product: string;
@@ -28,19 +29,49 @@ interface ProposalData {
 export default function ProposalPage() {
   const params = useParams<{ callId: string }>();
   const [proposal, setProposal] = useState<ProposalData | null>(null);
+  const [proposalShareUrl, setProposalShareUrl] = useState("");
 
   useEffect(() => {
+    setProposalShareUrl(`${window.location.origin}/proposal/${params.callId}`);
     void apiFetch<{ proposal: ProposalData }>(`/api/proposals/${params.callId}`).then((res) =>
       setProposal(res.proposal)
     );
   }, [params.callId]);
+
+  const whatsappUrl = proposal
+    ? buildWhatsAppRecapUrl({
+        product: proposal.product,
+        company: proposal.company,
+        prospectName: proposal.prospect_name,
+        planName: proposal.recommended_plan?.name,
+        planPrice: proposal.recommended_plan?.public_price,
+        monthlyRoiNgn: proposal.roi_estimate?.estimated_monthly_value_ngn,
+        nextStep: proposal.next_step?.when
+          ? `${String(proposal.next_step.type || "Meeting").toUpperCase()} (${proposal.next_step.when})`
+          : String(proposal.next_step?.type || "Follow-up meeting"),
+        owner: proposal.owner,
+        proposalUrl: proposalShareUrl,
+      })
+    : "";
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <AppNav />
 
       <main className="max-w-4xl mx-auto px-6 py-8">
-        <div className="flex justify-end gap-3 mb-5 no-print">
+        <div className="flex flex-wrap justify-end gap-3 mb-5 no-print">
+          {whatsappUrl && (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="share-whatsapp-proposal"
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+            >
+              <MessageCircle className="h-4 w-4" />
+              Share on WhatsApp
+            </a>
+          )}
           <button
             type="button"
             onClick={() => window.print()}

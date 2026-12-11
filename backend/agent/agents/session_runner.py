@@ -696,6 +696,65 @@ class ConversationSession:
             "audio_mime": audio_mime,
         }
 
+    async def handle_remote_click(self, x: int, y: int) -> dict[str, Any]:
+        """Execute a prospect's interactive canvas click in Playwright with guardrails and brief co-narration."""
+        self.cancel_active_turn()
+        if self.browser is None:
+            return {"ok": False, "blocked": False, "error": "Shared browser is not active"}
+
+        click_res = await self.browser.remote_click_at(x, y)
+        if click_res.get("blocked"):
+            reason = str(click_res.get("reason") or "Restricted action blocked by guardrail")
+            await self.bus.emit(
+                "guardrail.blocked",
+                {"action": "remote_click", "reason": reason, "label": click_res.get("label", "")},
+            )
+            if self.state.active_agent != "human":
+                msg = (
+                    f"Guardrail blocked {click_res.get('label') or 'that action'} — "
+                    "destructive and billing controls stay disabled during live demos."
+                )
+                turn = self.state.add_transcript_turn(
+                    speaker="Ava" if self.state.active_agent == "ava" else "MetaMate",
+                    role=self.state.active_agent,
+                    text=msg,
+                    lang=self.state.language,
+                )
+                await self._emit_spoken_turn(turn)
+            return click_res
+
+        if click_res.get("current_page"):
+            self.state.current_page = str(click_res["current_page"])
+        label = str(click_res.get("label") or "").strip()
+        if click_res.get("page_changed") or click_res.get("interactive"):
+            await self.bus.emit(
+                "skill.executed",
+                {
+                    "feature_id": "remote_click",
+                    "name": label or self.state.current_page,
+                    "page": self.state.current_page,
+                    "verified": True,
+                },
+            )
+            if self.state.active_agent != "human" and (click_res.get("page_changed") or label):
+                if click_res.get("page_changed"):
+                    note = (
+                        f"You opened {self.state.current_page} — feel free to click around or ask "
+                        "me to walk through any section here."
+                    )
+                else:
+                    note = (
+                        f"You clicked {label} — go ahead and try it out or ask me if you have a question."
+                    )
+                turn = self.state.add_transcript_turn(
+                    speaker="Ava" if self.state.active_agent == "ava" else "MetaMate",
+                    role=self.state.active_agent,
+                    text=note,
+                    lang=self.state.language,
+                )
+                await self._emit_spoken_turn(turn)
+        return click_res
+
     async def handle_human_command(
         self, command: str, payload: dict[str, Any] | None = None
     ) -> dict[str, Any]:

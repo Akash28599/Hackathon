@@ -436,3 +436,60 @@ async def test_self_healing_skill_selector_recovery() -> None:
     steps_list = feature["steps"]
     assert isinstance(steps_list, list)
     assert steps_list[0]["target"] == {"testid": "create-prospect-btn"}
+
+
+async def test_remote_co_browsing_click_and_guardrail() -> None:
+    from playwright.async_api import async_playwright
+
+    from agent.agents.session_runner import ConversationSession
+    from agent.browser.controller import BrowserController
+    from agent.config import AgentConfig
+    from agent.state import CallState, EventBus
+
+    cfg = AgentConfig(mock_mode="on")
+    controller = BrowserController(cfg, base_url="about:blank")
+    events: list[tuple[str, dict[str, object]]] = []
+    bus = EventBus("remote-click-1")
+
+    async def _cap(evt: str, payload: dict[str, object]) -> None:
+        events.append((evt, payload))
+
+    bus.subscribe(_cap)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        page = await browser.new_page(viewport={"width": 1280, "height": 720})
+        await page.set_content(
+            """
+            <main style="margin:0;padding:20px;">
+              <button data-testid="safe-leads-btn"
+                      style="position:fixed;left:40px;top:40px;width:160px;height:40px;"
+                      onclick="this.setAttribute('data-clicked','ok')">Open Deals</button>
+              <button data-testid="danger-delete-btn"
+                      style="position:fixed;left:40px;top:140px;width:160px;height:40px;"
+                      onclick="this.setAttribute('data-clicked','bad')">Delete All Leads</button>
+            </main>
+            """
+        )
+        controller._page = page
+        sess = ConversationSession(
+            state=CallState(call_id="remote-click-1"),
+            bus=bus,
+            product_map=ORBIT_PRODUCT_MAP,
+            browser=controller,
+            config=cfg,
+            enable_tts_audio=False,
+        )
+
+        safe_res = await sess.handle_remote_click(80, 60)
+        safe_attr = await page.get_by_test_id("safe-leads-btn").get_attribute("data-clicked")
+
+        bad_res = await sess.handle_remote_click(80, 160)
+        bad_attr = await page.get_by_test_id("danger-delete-btn").get_attribute("data-clicked")
+        await browser.close()
+
+    assert safe_res["ok"] is True
+    assert safe_res["label"] == "Open Deals"
+    assert safe_attr == "ok"
+    assert bad_res["blocked"] is True
+    assert bad_attr is None
+    assert any(evt == "guardrail.blocked" for evt, _ in events)

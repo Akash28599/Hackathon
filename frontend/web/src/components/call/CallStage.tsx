@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useRef } from "react";
-import { Captions, MoreHorizontal, Send, Volume2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { Captions, MoreHorizontal, MousePointerClick, Send, Volume2 } from "lucide-react";
 import {
   LiveKitRoomBridge,
   type LiveKitParticipantSummary,
@@ -35,6 +35,9 @@ interface CallStageProps {
   callStartedAt: string | null;
   elapsedSeconds: number;
   onToggleCaptions: () => void;
+  interactiveControl: boolean;
+  onToggleInteractiveControl: () => void;
+  onRemoteClick: (x: number, y: number) => void;
   showTextInput: boolean;
   inputText: string;
   onInputChange: (val: string) => void;
@@ -434,6 +437,9 @@ export function CallStage({
   callStartedAt,
   elapsedSeconds,
   onToggleCaptions,
+  interactiveControl,
+  onToggleInteractiveControl,
+  onRemoteClick,
   showTextInput,
   inputText,
   onInputChange,
@@ -443,6 +449,45 @@ export function CallStage({
 }: CallStageProps) {
   const showProductStage = viewMode === "demo" && Boolean(screenB64 && !lkScreenActive);
   const latestCaption = captions.length ? captions[captions.length - 1] : null;
+  const screenImgRef = useRef<HTMLImageElement | null>(null);
+  const [clickRipple, setClickRipple] = useState<{ leftPct: number; topPct: number; id: number } | null>(
+    null
+  );
+
+  const handleScreenClick = useCallback(
+    (e: MouseEvent<HTMLImageElement>) => {
+      if (!interactiveControl || !screenImgRef.current) return;
+      const img = screenImgRef.current;
+      const rect = img.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+
+      const natW = img.naturalWidth || 1280;
+      const natH = img.naturalHeight || 720;
+      const scale = Math.min(rect.width / natW, rect.height / natH);
+      const renderW = natW * scale;
+      const renderH = natH * scale;
+      const offX = (rect.width - renderW) / 2;
+      const offY = (rect.height - renderH) / 2;
+
+      const relX = e.clientX - rect.left - offX;
+      const relY = e.clientY - rect.top - offY;
+      if (relX < 0 || relX > renderW || relY < 0 || relY > renderH) return;
+
+      const targetX = Math.round((relX / renderW) * 1280);
+      const targetY = Math.round((relY / renderH) * 720);
+      const rippleId = Date.now();
+      setClickRipple({
+        leftPct: ((e.clientX - rect.left) / rect.width) * 100,
+        topPct: ((e.clientY - rect.top) / rect.height) * 100,
+        id: rippleId,
+      });
+      setTimeout(() => {
+        setClickRipple((curr) => (curr?.id === rippleId ? null : curr));
+      }, 650);
+      onRemoteClick(targetX, targetY);
+    },
+    [interactiveControl, onRemoteClick]
+  );
 
   return (
     <section className="relative flex-1 min-h-0 flex flex-col gap-3">
@@ -481,12 +526,45 @@ export function CallStage({
           /* State 2: Shared Live Product Walkthrough + Video Call Tiles */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
             <div className="lg:col-span-9 relative rounded-2xl overflow-hidden bg-[#090910] border border-white/[0.1] flex items-center justify-center">
+              <div className="absolute top-3 left-3 z-20 flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="toggle-interactive-control"
+                  onClick={onToggleInteractiveControl}
+                  title={
+                    interactiveControl
+                      ? "Hand control back to MetaMate"
+                      : "Click directly on the live product yourself"
+                  }
+                  className={`px-3 py-1.5 rounded-full border backdrop-blur-md text-[11px] font-medium flex items-center gap-1.5 transition shadow-lg ${
+                    interactiveControl
+                      ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-200 shadow-emerald-500/20"
+                      : "bg-[#151524]/85 border-white/15 text-white/85 hover:border-[#9147FF]/60 hover:text-white"
+                  }`}
+                >
+                  <MousePointerClick className="h-3.5 w-3.5" />
+                  {interactiveControl ? "Interactive Mode · Click Screen" : "Try It Yourself"}
+                </button>
+              </div>
+
               {/* eslint-disable-next-line @next/next/no-img-element */}
               <img
+                ref={screenImgRef}
                 src={`data:image/jpeg;base64,${screenB64}`}
                 alt="Live shared product walkthrough"
-                className="w-full h-full object-contain"
+                onClick={handleScreenClick}
+                className={`w-full h-full object-contain ${
+                  interactiveControl ? "cursor-crosshair" : ""
+                }`}
               />
+
+              {clickRipple && (
+                <span
+                  key={clickRipple.id}
+                  style={{ left: `${clickRipple.leftPct}%`, top: `${clickRipple.topPct}%` }}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-8 w-8 rounded-full border-2 border-emerald-400 bg-emerald-400/25 animate-ping z-20"
+                />
+              )}
 
               {/* ROI Overlay Card */}
               {roiCard && (

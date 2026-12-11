@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Copy, FileText, Mail, MessageSquare, UserCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, FileText, Mail, MessageCircle, MessageSquare, UserCheck } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { apiFetch } from "@/lib/api";
+import { buildWhatsAppRecapUrl } from "@/lib/whatsapp";
 
 interface CallReportResponse {
   call: {
@@ -63,12 +64,28 @@ export default function CallReportPage() {
   const [copied, setCopied] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [speakerFilter, setSpeakerFilter] = useState<"all" | "user" | "agent">("all");
+  const [proposalShareUrl, setProposalShareUrl] = useState("");
 
   useEffect(() => {
+    setProposalShareUrl(`${window.location.origin}/proposal/${params.callId}`);
     void apiFetch<CallReportResponse>(`/api/analytics/${params.callId}`).then(setData);
   }, [params.callId]);
 
   const rep = data?.report;
+  const whatsappUrl = data
+    ? buildWhatsAppRecapUrl({
+        company: data.call.prospect_company || "your team",
+        prospectName: data.call.prospect_name,
+        summary: rep?.summary,
+        owner: rep?.owner,
+        nextStep: rep?.next_step
+          ? `${String(rep.next_step.type || "Meeting").toUpperCase()} (${String(
+              rep.next_step.when || "Confirmed"
+            )})`
+          : undefined,
+        proposalUrl: proposalShareUrl,
+      })
+    : "";
 
   function copyEmail() {
     if (!rep?.follow_up_email) return;
@@ -109,13 +126,27 @@ export default function CallReportPage() {
               Cost: ${(data?.quality.total_cost_usd ?? 0).toFixed(4)}
             </p>
           </div>
-          <Link
-            href={`/proposal/${params.callId}`}
-            className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2"
-          >
-            <FileText className="h-4 w-4" />
-            Open Tailored Proposal
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="share-whatsapp-analytics"
+                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2 transition"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Share on WhatsApp
+              </a>
+            )}
+            <Link
+              href={`/proposal/${params.callId}`}
+              className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2"
+            >
+              <FileText className="h-4 w-4" />
+              Open Tailored Proposal
+            </Link>
+          </div>
         </div>
 
         {rep && (
