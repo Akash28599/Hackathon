@@ -198,6 +198,7 @@ async def stt_websocket(
         await websocket.close()
         return
 
+    ready_sent = False
     try:
         async with websockets.connect(
             dg_url,
@@ -211,6 +212,7 @@ async def stt_websocket(
                     "language": deepgram_language_for_code(lang),
                 }
             )
+            ready_sent = True
 
             async def _client_to_deepgram() -> None:
                 while True:
@@ -274,5 +276,10 @@ async def stt_websocket(
         return
     except Exception as exc:
         logger.warning("Deepgram STT stream closed (%s)", type(exc).__name__)
-        with contextlib.suppress(Exception):
-            await websocket.send_json({"type": "unavailable", "reason": type(exc).__name__})
+        if not ready_sent:
+            # Never connected: the browser falls back to its own recognizer.
+            with contextlib.suppress(Exception):
+                await websocket.send_json({"type": "unavailable", "reason": type(exc).__name__})
+    # The Deepgram side ended (idle drop, network blip): close so the browser reconnects at once.
+    with contextlib.suppress(Exception):
+        await websocket.close(code=1011)
