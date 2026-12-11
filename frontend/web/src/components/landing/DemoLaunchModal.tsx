@@ -19,7 +19,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
   const [teamSize, setTeamSize] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [language, setLanguage] = useState("en-IN");
-  const [voiceGender, setVoiceGender] = useState<"female" | "male">("female");
+  const [voiceGender, setVoiceGender] = useState<"default" | "female" | "male">("default");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
 
@@ -49,7 +49,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
           prospect_email: email.trim(),
           team_size: Number(teamSize) || null,
           language,
-          voice_gender: voiceGender,
+          voice_gender: voiceGender === "default" ? "" : voiceGender,
           target_url: targetUrl.trim(),
           start_browser: true,
         }),
@@ -205,8 +205,8 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
 
           <div>
             <label className="block text-xs font-medium text-[#A5A2B5] mb-1.5">AI Agent Voice</label>
-            <div className="grid grid-cols-2 gap-2">
-              {(["female", "male"] as const).map((g) => (
+            <div className="grid grid-cols-3 gap-2">
+              {(["default", "female", "male"] as const).map((g) => (
                 <button
                   key={g}
                   type="button"
@@ -218,7 +218,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                       : "bg-[#171722] border-white/10 text-[#A5A2B5] hover:border-white/25"
                   }`}
                 >
-                  {g === "female" ? "Female Voice" : "Male Voice"}
+                  {g === "default" ? "Team Default" : g === "female" ? "Female Voice" : "Male Voice"}
                 </button>
               ))}
             </div>

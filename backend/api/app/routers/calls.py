@@ -17,6 +17,7 @@ from agent.crawler.build_map import (
     enrich_product_map_descriptions,
 )
 from agent.crawler.crawl import crawl_product
+from agent.speech.language_router import normalize_voice_gender
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
 from app.auth import require_admin
 from app.models import (
@@ -41,7 +42,7 @@ class CreateCallRequest(BaseModel):
     prospect_email: str = ""
     team_size: int | None = None
     language: str = "en-IN"
-    voice_gender: str = "female"
+    voice_gender: str = ""
     start_browser: bool = True
     target_url: str = ""
     product_name: str = ""
@@ -140,12 +141,13 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         role="prospect",
         config=rt.agent_config,
     )
+    resolved_voice = normalize_voice_gender(body.voice_gender or rt.agent_config.agent_voice)
     greeting = await rt.start_call_session(
         call_row=call_row,
         start_browser=body.start_browser,
         setup_context=setup_ctx,
         target_url=target_url,
-        voice_gender=body.voice_gender,
+        voice_gender=resolved_voice,
         participants=[
             {
                 "identity": prospect_identity,
@@ -164,7 +166,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         "livekit_url": rt.settings.livekit_url,
         "prospect_identity": prospect_identity,
         "language": call_row.language,
-        "voice_gender": body.voice_gender,
+        "voice_gender": resolved_voice,
         "greeting": greeting,
     }
 

@@ -31,7 +31,7 @@ from agent.agents.ava import AvaLiveKitAgent
 from agent.agents.metamate import MetaMateLiveKitAgent
 from agent.browser.controller import BrowserController
 from agent.config import get_agent_config
-from agent.speech.language_router import build_speech_engines
+from agent.speech.language_router import build_speech_engines, normalize_voice_gender
 from agent.state import CallState, EventBus
 from agent.tools.demo_tools import DemoToolExecutor
 
@@ -124,7 +124,11 @@ async def entrypoint(ctx: JobContext) -> None:
     routing_rules = setup.get("routing_rules") or []
 
     call_id = ctx.room.name or "livekit-call"
-    state = CallState(call_id=call_id, room_name=ctx.room.name)
+    state = CallState(
+        call_id=call_id,
+        room_name=ctx.room.name,
+        voice_gender=normalize_voice_gender(cfg.agent_voice),
+    )
     bus = EventBus(call_id=call_id)
 
     async def _publish_data_event(_event_type: str, payload: dict[str, Any]) -> None:

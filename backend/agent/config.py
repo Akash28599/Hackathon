@@ -71,8 +71,12 @@ class AgentConfig(BaseSettings):
 
     # Speech
     deepgram_api_key: SecretStr = SecretStr("")
+    nvidia_api_key: SecretStr = SecretStr("")
+    nvidia_llm_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    stt_provider: str = "deepgram"
     cartesia_api_key: SecretStr = SecretStr("")
     elevenlabs_api_key: SecretStr = SecretStr("")
+    agent_voice: str = "female"
     spitch_api_key: SecretStr = SecretStr("")
     sarvam_api_key: SecretStr = SecretStr("")
 
@@ -149,6 +153,10 @@ class AgentConfig(BaseSettings):
                 target_logger.warning("SLACK_WEBHOOK_URL missing – using mock Slack cards")
             if not _has_secret(self.teams_webhook_url):
                 target_logger.warning("TEAMS_WEBHOOK_URL missing – using mock Teams alerts")
+            if self.stt_provider.strip().lower() == "nvidia":
+                target_logger.info(
+                    "STT_PROVIDER=nvidia configured – WebSocket STT using Deepgram Nova-3 live fallback"
+                )
 
 
 @lru_cache
