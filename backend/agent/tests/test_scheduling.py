@@ -383,3 +383,33 @@ def test_mock_llm_routes_scheduling_intents() -> None:
 
     site = llm.generate_turn(user_text="open stripe.com for me", **common)
     assert site.tool_calls[0].name == "explore_website"  # real URLs still open
+
+
+def test_both_agent_prompts_teach_scheduling() -> None:
+    from agent.agents.ava import build_ava_system_prompt
+    from agent.agents.metamate import build_metamate_system_prompt
+
+    for build in (build_metamate_system_prompt, build_ava_system_prompt):
+        prompt = build({"product": "Orbit CRM", "features": []})
+        assert "check_availability" in prompt and "schedule_call" in prompt
+
+
+@pytest.mark.asyncio
+async def test_conversation_offers_then_books_through_the_session() -> None:
+    from agent.agents.session_runner import ConversationSession
+
+    state = CallState(call_id="sched-2", prospect={"name": "Tolu", "email": "tolu@lagosfoods.ng"})
+    session = ConversationSession(
+        state=state,
+        bus=EventBus("sched-2"),
+        product_map={"product": "Orbit CRM", "features": []},
+        team_members=[{"id": "m1", "name": "Joy", "role": "sales", **ALL_DAY}],
+        config=_cfg(),
+        enable_tts_audio=False,
+    )
+    await session.handle_prospect_message("Can we schedule a call with sales?")
+    assert state.offered_slots
+    assert "Meeting slots offered: S1=" in await session._screen_note()
+
+    await session.handle_prospect_message("The first one works")
+    assert [m["person"] for m in state.meetings] == ["Joy"]
