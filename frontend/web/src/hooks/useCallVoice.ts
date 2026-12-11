@@ -60,6 +60,9 @@ export function useCallVoice({
   const voiceGenderRef = useRef(voiceGender);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const activeTurnUsedServerAudioRef = useRef(false);
+  // Once the agent's real (server) voice has played in this call, the computer's built-in voice
+  // is never used again: it sounds like a different person cutting in.
+  const serverVoiceHeardRef = useRef(false);
   const revealCaptionRef = useRef(onRevealCaption);
 
   useEffect(() => {
@@ -202,6 +205,7 @@ export function useCallVoice({
 
       if (item.b64 && item.mime) {
         activeTurnUsedServerAudioRef.current = true;
+        serverVoiceHeardRef.current = true;
         const audio = new Audio(`data:${item.mime};base64,${item.b64}`);
         audioRef.current = audio;
         audio.onended = () => {
@@ -221,7 +225,11 @@ export function useCallVoice({
               setOrbState(micActiveRef.current ? "listening" : "idle");
               return;
             }
-            if (activeTurnUsedServerAudioRef.current || !speakWithBrowserFallback(item.text)) {
+            if (
+              activeTurnUsedServerAudioRef.current ||
+              serverVoiceHeardRef.current ||
+              !speakWithBrowserFallback(item.text)
+            ) {
               finishOrAdvance();
             }
           });
@@ -230,13 +238,19 @@ export function useCallVoice({
 
       // If this turn already spoke via server neural TTS, never fall back to OS browser speech
       // for a missing chunk — switching voices mid-sentence sounds like a second person cut in.
-      if (!activeTurnUsedServerAudioRef.current && speakWithBrowserFallback(item.text)) {
+      if (
+        !activeTurnUsedServerAudioRef.current &&
+        !serverVoiceHeardRef.current &&
+        speakWithBrowserFallback(item.text)
+      ) {
         return;
       }
 
+      // No clip for this sentence: show it as a caption and move straight on, rather than a
+      // long silent gap in the middle of the reply.
       setTimeout(() => {
         finishOrAdvance();
-      }, 1400);
+      }, 250);
     },
     [finishOrAdvance, micActiveRef, setOrbState, speakWithBrowserFallback]
   );

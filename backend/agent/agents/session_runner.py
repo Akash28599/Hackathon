@@ -136,6 +136,19 @@ def _clean_translation_output(raw: str) -> str:
     return _TRANSLATION_LABEL_RE.sub("", clean).strip()
 
 
+# With a teammate on the call, the customer can still tell MetaMate to drive the screen (English
+# or Hindi). Questions that are not screen requests go to the teammate.
+_AGENT_COMMAND = re.compile(
+    r"^(?:(?:ok(?:ay)?|so|now|and|please|pls|can you|could you|would you|will you|let'?s|hey)\s+)*"
+    r"(?:show|open|go\s+(?:to|back)|take\s+(?:me|us)|navigate|scroll|close|cancel|dismiss|explain\s+(?:this|that|the)|"
+    r"walk\s+(?:me|us)|demo|click|zoom|switch\s+to|bring\s+up|pull\s+up|display|start\s+the)\b"
+    r"|\b(?:the\s+agent|ai\s+agent|metamate)\b"
+    r"|(?:दिखा|खोल|बंद\s*कर|स्क्रॉल|नीचे\s*(?:जा|कर|ले)|ऊपर\s*(?:जा|कर|ले)|ले\s*चल|पर\s*जा|समझा)"
+    r"|\b(?:dikha|khol|band\s*kar|scroll\s*kar|le\s*chalo|samjha)",
+    re.IGNORECASE,
+)
+
+
 def _is_plain_english(text: str) -> bool:
     """English words only: no Devanagari or Nigerian-language letters, no Hindi/Pidgin phrasing."""
     clean = text.strip()
@@ -699,6 +712,18 @@ class ConversationSession:
                 re.IGNORECASE,
             )
         )
+
+        # The customer asks MetaMate to drive the screen while a teammate is on the call: act on it
+        # like an addressed request (in the customer's language), instead of staying quiet.
+        if (
+            not wake_ai
+            and role_norm == "prospect"
+            and self.state.active_agent == "human"
+            and record_prospect_turn
+            and scripted is None
+            and _AGENT_COMMAND.search(clean_strip)
+        ):
+            wake_ai = True
 
         # If a teammate is already on the call and the prospect switches to a non-English language,
         # auto-activate Interpreter Mode and translate this utterance right away.
