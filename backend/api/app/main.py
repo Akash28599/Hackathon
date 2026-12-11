@@ -58,9 +58,11 @@ def create_app(
                 await runtime.load_setup_context()
             except Exception as exc:
                 logger.debug("Initial setup cache warmup skipped (%s)", type(exc).__name__)
+        warm_task = asyncio.create_task(runtime.keep_warm())
         try:
             yield
         finally:
+            warm_task.cancel()
             await runtime.shutdown()
             await db.dispose()
 
