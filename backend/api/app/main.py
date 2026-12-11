@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
+from app.loop import loop_can_start_browser
 from app.routers import analytics, calls, crm, setup, stt, team
 from app.runtime import CallRuntimeManager
 
@@ -42,6 +44,13 @@ def create_app(
         application.state.db = db
         application.state.runtime = runtime
         cfg.log_mock_warnings(logger)
+        if not loop_can_start_browser():
+            logger.error(
+                "This event loop (%s) cannot start Chromium, so calls will show no product "
+                "screen. uvicorn uses it on Windows with --reload or --workers; add "
+                "--loop app.loop:proactor_loop to the uvicorn command.",
+                type(asyncio.get_running_loop()).__name__,
+            )
         status = await db.initialize()
         if status.connected:
             await db.ensure_schema(demo_app_url=cfg.demo_app_url, demo_user=cfg.demo_user)
