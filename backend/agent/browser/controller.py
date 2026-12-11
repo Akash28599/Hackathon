@@ -25,6 +25,7 @@ from ..config import AgentConfig, get_agent_config
 from .dynamic_planner import execute_dynamic_goal
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import smooth_human_walkthrough_scroll
+from .scroll import ScrollDirection, freeze_scroll, scroll_viewport, section_in_view
 from .skills import SkillResult, execute_feature_skill
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,8 @@ class BrowserController:
         self._screencast_active = False
         self._lock = asyncio.Lock()
         self._walkthrough_task: asyncio.Task[Any] | None = None
+        self._scrolling = False
+        self._scroll_halted = False
         self.current_page = "/" if base_url else "/dashboard"
 
     @property
@@ -480,6 +483,54 @@ class BrowserController:
             "blocked_by_bot": self.bot_blocked,
             "title": title,
         }
+
+    async def scroll_page(
+        self,
+        *,
+        direction: ScrollDirection = "down",
+        section: str = "",
+        is_cancelled: Any | None = None,
+    ) -> dict[str, Any]:
+        """Scroll the shared page on request; stops as soon as the prospect speaks."""
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            # The idle glide after opening a page scrolls back to the top: don't fight it.
+            self._walkthrough_task.cancel()
+        if self._page is None:
+            return {"ok": False, "success": False, "message": "Demo browser is unavailable right now."}
+        self._scroll_halted = False
+
+        def _stop() -> bool:
+            return self._scroll_halted or bool(is_cancelled and is_cancelled())
+
+        self._scrolling = True
+        try:
+            result = await scroll_viewport(
+                self._page,
+                direction=direction,
+                section=section,
+                stop=_stop,
+                on_frame=self.capture_snapshot_b64,
+            )
+        finally:
+            self._scrolling = False
+        await self.capture_snapshot_b64()
+        return result
+
+    async def halt_scroll(self) -> None:
+        """The prospect spoke: freeze any scroll in progress where the viewer is looking."""
+        if self._page is None:
+            return
+        if self._walkthrough_task is not None and not self._walkthrough_task.done():
+            self._walkthrough_task.cancel()
+        if self._scrolling:
+            self._scroll_halted = True
+            await freeze_scroll(self._page)
+
+    async def section_in_view(self) -> dict[str, str]:
+        """Heading and visible text of the part of the page on screen now."""
+        if self._page is None:
+            return {"heading": "", "text": ""}
+        return await section_in_view(self._page)
 
     async def capture_snapshot_b64(self) -> str | None:
         """Capture a fresh JPEG snapshot and notify frame subscribers (fallback to CDP)."""

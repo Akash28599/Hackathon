@@ -15,6 +15,7 @@ import anthropic
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
+from .browser.scroll import parse_scroll_request
 from .config import AgentConfig, estimate_cost_usd, get_agent_config
 from .speech.language_router import detect_voice_gender_preference
 
@@ -61,6 +62,7 @@ class MockLLM:
         prospect: dict[str, Any],
         has_introduced: bool,
         product_map: dict[str, Any],
+        screen_section: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         lower = user_text.lower().strip()
@@ -318,6 +320,39 @@ class MockLLM:
                 )
             )
             reply = f"Opening {url_match.group(0)} live on screen and analyzing the site now."
+            return self._finish(reply, tool_calls, t0)
+
+        # 7b. Plain scrolling ("scroll down", "go to the bottom", "scroll to the X section")
+        scroll = parse_scroll_request(lower)
+        if scroll is not None:
+            direction, section, _ = scroll
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-scroll",
+                    name="scroll_page",
+                    arguments={"direction": direction, "section": section},
+                )
+            )
+            if section:
+                reply = f"Sure, going to {section}."
+            else:
+                reply = {
+                    "up": "Sure, scrolling up.",
+                    "top": "Sure, back to the top.",
+                    "bottom": "Sure, heading to the bottom.",
+                }.get(direction, "Sure, scrolling down.")
+            return self._finish(reply, tool_calls, t0)
+
+        # 7c. "Explain this section": describe what is on screen, nothing else
+        if re.search(
+            r"\b(?:explain|describe)\b.*\b(?:this|that|section|part|screen)\b"
+            r"|\bwhat(?:'s| is) (?:this|that) (?:section|part)\b",
+            lower,
+        ):
+            if screen_section.strip():
+                reply = f"This section shows {screen_section.strip()[:220].rstrip('.')}."
+            else:
+                reply = "This part of the screen has nothing more to explain yet. What would you like to see?"
             return self._finish(reply, tool_calls, t0)
 
         # 4. End call
@@ -773,6 +808,7 @@ class LLMRouter:
                         language=ctx.get("language", "en-IN"),
                         prospect=ctx.get("prospect", {}),
                         has_introduced=ctx.get("has_introduced", True),
+                        screen_section=str(ctx.get("screen_section") or ""),
                         product_map=ctx.get("product_map", {}),
                     )
                 res.fallback_from = first_failed_from

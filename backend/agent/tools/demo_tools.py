@@ -6,12 +6,13 @@ import ipaddress
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 
 from pydantic import BaseModel, Field, field_validator
 
 from ..browser.controller import BrowserController
+from ..browser.scroll import ScrollDirection
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
@@ -34,6 +35,17 @@ logger = logging.getLogger(__name__)
 
 class ShowFeatureArgs(BaseModel):
     feature_id: str = Field(description="Feature ID from product map")
+
+
+class ScrollPageArgs(BaseModel):
+    direction: Literal["down", "up", "top", "bottom"] = Field(
+        default="down",
+        description="down/up: one screen; top/bottom: glide to the end (stops when told)",
+    )
+    section: str = Field(
+        default="",
+        description="Optional section heading on the current page to scroll to, e.g. 'Pricing'",
+    )
 
 
 class FreeformActionArgs(BaseModel):
@@ -148,6 +160,7 @@ class SecureNextStepArgs(BaseModel):
 
 TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_feature": ShowFeatureArgs,
+    "scroll_page": ScrollPageArgs,
     "freeform_action": FreeformActionArgs,
     "explore_website": ExploreWebsiteArgs,
     "answer_from_knowledge": AnswerKnowledgeArgs,
@@ -172,6 +185,12 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
 
     defs = [
         _schema("show_feature", "Navigate live product to demo a feature_id", ShowFeatureArgs),
+        _schema(
+            "scroll_page",
+            "Scroll the current page only (down/up a screen, top/bottom, or to a section); "
+            "changes nothing on the page",
+            ScrollPageArgs,
+        ),
         _schema(
             "freeform_action",
             "Dynamically inspect live DOM & execute any multi-step safe UI workflow, click, highlight, filter, or form fill",
@@ -266,6 +285,10 @@ class DemoToolExecutor:
 
         if name == "show_feature":
             return await self._show_feature(str(args.get("feature_id", "")))
+        if name == "scroll_page":
+            return await self._scroll_page(
+                str(args.get("direction") or "down"), str(args.get("section") or "")
+            )
         if name == "freeform_action":
             return await self._freeform_action(str(args.get("goal", "")))
         if name == "explore_website":
@@ -387,6 +410,34 @@ class DemoToolExecutor:
             },
         )
         return {"success": True, "feature_id": feat["id"], "current_page": self.state.current_page}
+
+    async def _scroll_page(self, direction: str, section: str) -> dict[str, Any]:
+        """Move the view only: no walkthrough, no clicks, nothing changed on the page."""
+        if direction not in ("down", "up", "top", "bottom"):
+            direction = "down"
+        if self.browser is None:
+            result: dict[str, Any] = {
+                "ok": True,
+                "success": True,
+                "message": f"Scrolled {direction}.",
+            }
+        else:
+            result = await self.browser.scroll_page(
+                direction=cast(ScrollDirection, direction),
+                section=section,
+                is_cancelled=self._cancel_check,
+            )
+        await self.bus.emit(
+            "page.scrolled",
+            {
+                "direction": direction,
+                "section": section,
+                "scroll_y": result.get("scroll_y"),
+                "success": bool(result.get("success")),
+                "page": self.state.current_page,
+            },
+        )
+        return result
 
     async def _freeform_action(self, goal: str) -> dict[str, Any]:
         if self.browser is not None:

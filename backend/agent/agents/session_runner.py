@@ -14,6 +14,7 @@ from typing import Any
 
 from ..browser.controller import BrowserController
 from ..browser.locate import get_visible_page_text
+from ..browser.scroll import parse_scroll_request
 from ..config import AgentConfig, get_agent_config
 from ..llm import LLMResult, LLMRouter, ToolCallRequest
 from ..speech.language_router import (
@@ -40,8 +41,37 @@ logger = logging.getLogger(__name__)
 _ENGLISH_CODES = {"en-IN", "en-NG", "en"}
 _SECONDS_PER_WORD = 0.38  # Aura-2 speaking pace, for knowing roughly when a reply finishes
 _TOUR_PAUSE_SEC = 1.6  # silence left after a reply before the tour moves on
-_TOUR_STOP = re.compile(
-    r"\b(?:stop|wait|hold on|pause|one (?:sec|second|minute)|no more|that's enough)\b",
+# After the prospect directs the browser ("go to leads", "scroll down"), the tour waits this
+# long for a follow-up ("explain this section") before picking up where it left off.
+_TOUR_DIRECTED_HOLD_SEC = 10.0
+# Ends the guided tour for good.
+_TOUR_END = re.compile(
+    r"\b(?:(?:stop|end|skip|cancel|quit|finish)\s+(?:the\s+|this\s+)?(?:demo|tour|walkthrough)"
+    r"|no more|that's enough|that is enough)\b",
+    re.IGNORECASE,
+)
+# Pauses it (and freezes a scroll) until the prospect is ready again.
+_TOUR_PAUSE = re.compile(
+    r"\b(?:stop|wait|hold on|hold up|pause|one (?:sec|second|minute|moment))\b",
+    re.IGNORECASE,
+)
+_TOUR_CONTINUE = re.compile(
+    r"^\W*(?:ok(?:ay)?\W+|alright\W+|great\W+|thanks?\W+|got it\W+)?(?:please\s+)?"
+    r"(?:continue|resume|go on|carry on|keep going|proceed|move on|next|let'?s continue"
+    r"|continue the (?:demo|tour)|resume the (?:demo|tour))\b",
+    re.IGNORECASE,
+)
+_TOUR_REQUEST = re.compile(
+    r"\b(?:(?:give|show|run|start|do|begin)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|your\s+)?"
+    r"(?:quick\s+|full\s+|short\s+|product\s+|guided\s+)*(?:demo|tour|walkthrough|walk-through)\b"
+    r"|show me around|walk me through (?:the product|everything|it all|the whole|the app|orbit)"
+    r"|take me through (?:the product|everything|the app)|(?:quick\s+)?tour of\b)",
+    re.IGNORECASE,
+)
+# The prospect asks about what is on screen: send the visible section's text to the model.
+_SCREEN_QUESTION = re.compile(
+    r"\b(?:explain|describe|section|this part|on (?:the )?screen|looking at|what(?:'s| is) (?:this|that|here)"
+    r"|tell me (?:about|more about) (?:this|that|it)|what does (?:this|that|it) (?:show|mean|do))\b",
     re.IGNORECASE,
 )
 _COMMITMENT_RE = re.compile(
@@ -69,7 +99,7 @@ _DESTRUCTIVE_REQUEST_RE = re.compile(
     r"|users|history|tables|settings|reports)\b)",
     re.IGNORECASE,
 )
-_BROWSER_TOOLS = {"show_feature", "freeform_action"}
+_BROWSER_TOOLS = {"show_feature", "freeform_action", "scroll_page"}
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?।])\s+")
 
 
@@ -259,7 +289,12 @@ class ConversationSession:
         # Guided tour: started once, after the prospect's first reply (or right after the
         # greeting when the launch form already gave their name).
         self._tour_task: asyncio.Task[None] | None = None
-        self._tour_stopped = False
+        # idle (never asked) | running | paused (prospect said "wait") | done | stopped
+        self._tour_state = "idle"
+        self._tour_done_ids: set[str] = set()
+        self._tour_current = ""  # the view the tour is on (or last finished)
+        self._tour_line_ends_at = 0.0  # when the last tour line has been heard in full
+        self._tour_hold_until = 0.0  # extra wait while the prospect directs the browser
         self._turns_running = 0
         self._quiet_after = 0.0
 
@@ -271,6 +306,8 @@ class ConversationSession:
         self._turn_seq += 1
         # The prospect is talking over the agent: keep the tour from starting its next step.
         self._quiet_after = time.monotonic() + 4.0
+        self._tour_mark_interrupted()
+        self._halt_scroll_soon()
 
     def _voice_agent(self) -> str:
         """Who speaks an AI reply: while a teammate leads, a "MetaMate, ..." answer is MetaMate's."""
@@ -316,6 +353,26 @@ class ConversationSession:
     def note_prospect_speaking(self) -> None:
         """The prospect started talking: hold the guided tour so it does not talk over them."""
         self._quiet_after = max(self._quiet_after, time.monotonic() + 3.0)
+        self._tour_mark_interrupted()
+        self._halt_scroll_soon()
+
+    def _halt_scroll_soon(self) -> None:
+        """Freeze a scroll in progress where the prospect is looking (they started talking)."""
+        if self.browser is None:
+            return
+        task = asyncio.create_task(self.browser.halt_scroll())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def _tour_mark_interrupted(self) -> None:
+        """The prospect cut off the tour's current line: walk that view again on resume."""
+        if (
+            self._tour_state in ("running", "paused")
+            and self._tour_current
+            and time.monotonic() < self._tour_line_ends_at
+        ):
+            self._tour_done_ids.discard(self._tour_current)
+            self._tour_line_ends_at = 0.0
 
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
         """Return instantly with a localized greeting while warming browser + voice in parallel."""
@@ -473,9 +530,13 @@ class ConversationSession:
 
         ``scripted`` replaces the LLM decision (the tour uses it to show a feature).
         """
-        prospect_spoke = record_prospect_turn and speaker_role != "team"
-        if prospect_spoke and _TOUR_STOP.search(text):
-            self.stop_tour()
+        prospect_spoke = record_prospect_turn and speaker_role != "team" and scripted is None
+        pause_requested = False
+        if prospect_spoke:
+            self._tour_mark_interrupted()
+            if self.browser is not None:
+                await self.browser.halt_scroll()
+            scripted, pause_requested = await self._tour_command(text)
         self._turns_running += 1
         try:
             out = await self._handle_turn(
@@ -490,7 +551,70 @@ class ConversationSession:
         self._quiet_after = (
             time.monotonic() + speech_seconds(str(out.get("reply") or "")) + _TOUR_PAUSE_SEC
         )
+        if prospect_spoke and self._tour_state in ("running", "paused"):
+            self._after_prospect_turn(out, pause_requested=pause_requested)
         return out
+
+    async def _tour_command(self, text: str) -> tuple[LLMResult | None, bool]:
+        """Start, pause, resume or end the guided tour from what the prospect said.
+
+        Returns a scripted reply when the words were only a tour command, and whether the
+        prospect asked the tour to wait.
+        """
+        if self.state.active_agent != "metamate" or self.state.interpreter_mode:
+            return None, False
+        if _TOUR_END.search(text):
+            if self._tour_state in ("running", "paused"):
+                self.stop_tour()
+                return self._scripted_reply(
+                    await self._localize("Sure, I'll stop the tour. What would you like to see?")
+                ), False
+            return None, False
+        if _TOUR_REQUEST.search(text) and self._tour_state == "paused":
+            self._tour_state = "running"
+            self._tour_hold_until = 0.0
+            return self._scripted_reply(await self._localize("Sure, let's continue.")), False
+        if _TOUR_REQUEST.search(text) and self._tour_state != "running":
+            if self._start_tour(restart=True):
+                product = str(self.product_map.get("product") or "the product")
+                return self._scripted_reply(
+                    await self._localize(f"Sure, let me give you a quick tour of {product}.")
+                ), False
+            return None, False
+        active = self._tour_state in ("running", "paused")
+        if active and _TOUR_CONTINUE.search(text) and len(text.split()) <= 8:
+            self._tour_state = "running"
+            self._tour_hold_until = 0.0
+            return self._scripted_reply(await self._localize("Sure, let's continue.")), False
+        if active and _TOUR_PAUSE.search(text):
+            self._tour_state = "paused"
+            if len(text.split()) <= 4:
+                return self._scripted_reply(await self._localize("Sure, I'll wait.")), True
+            return None, True
+        return None, False
+
+    def _after_prospect_turn(self, out: dict[str, Any], *, pause_requested: bool) -> None:
+        """Decide when the tour picks up again after the prospect's own request."""
+        if pause_requested:
+            self._tour_state = "paused"  # held until the prospect asks for something else
+            return
+        self._tour_state = "running"
+        tools = {str(t.get("tool")) for t in out.get("tools") or [] if isinstance(t, dict)}
+        if tools & _BROWSER_TOOLS:
+            # They are steering the screen and may ask about it next ("explain this section").
+            self._tour_hold_until = time.monotonic() + _TOUR_DIRECTED_HOLD_SEC
+        else:
+            self._tour_hold_until = 0.0
+
+    @staticmethod
+    def _scripted_reply(text: str, tool_calls: list[ToolCallRequest] | None = None) -> LLMResult:
+        return LLMResult(
+            text=text,
+            tool_calls=tool_calls or [],
+            provider="tour-control",
+            model="rules",
+            latency_ms=0.0,
+        )
 
     async def _handle_turn(
         self,
@@ -686,6 +810,13 @@ class ConversationSession:
         # prompt keeps the prompt cache warm (a miss costs a few hundred ms per turn).
         system_prompt = self._system_prompt(is_ava=is_ava)
 
+        section_view = {"heading": "", "text": ""}
+        if scripted is None and self.browser is not None and self.browser.page is not None:
+            section_view = await self.browser.section_in_view()
+            if not _SCREEN_QUESTION.search(text):
+                section_view["text"] = ""  # the heading is enough unless they ask about the screen
+            else:
+                section_view["text"] = section_view["text"][:500]
         fast_nav = scripted or (
             self._maybe_fast_nav_result(text)
             if self._has_introduced and auto_lang is None and not destructive_request
@@ -700,9 +831,18 @@ class ConversationSession:
                 if hint_for_turn:
                     screen_note = f"Coach hint: {hint_for_turn} | {screen_note}"
                 if self.browser is not None and self.browser.page is not None:
-                    excerpt = await get_visible_page_text(self.browser.page, limit=420)
-                    if excerpt:
-                        screen_note = f"{screen_note} | Visible: {excerpt}"
+                    if section_view["heading"] or section_view["text"]:
+                        heading = section_view["heading"] or "(no heading)"
+                        screen_note = f"{screen_note} | Section in view: {heading}"
+                        if section_view["text"]:
+                            screen_note = f"{screen_note}: {section_view['text']}"
+                    if not section_view["text"]:
+                        excerpt = await get_visible_page_text(self.browser.page, limit=420)
+                        if excerpt:
+                            screen_note = f"{screen_note} | Visible: {excerpt}"
+                tour_note = self._tour_status_note()
+                if tour_note:
+                    screen_note = f"{screen_note} | {tour_note}"
                 llm_messages[-1]["content"] = f"[{screen_note}] {llm_messages[-1]['content']}"
             result = await self.llm.complete_turn(
                 system_prompt=system_prompt,
@@ -717,6 +857,9 @@ class ConversationSession:
                     "prospect": {**self.state.prospect, "voice_gender": prev_voice},
                     "has_introduced": self._has_introduced,
                     "product_map": self.product_map,
+                    "screen_section": " ".join(
+                        p for p in (section_view["heading"], section_view["text"]) if p
+                    ),
                 },
             )
             if not result.text and not result.tool_calls:
@@ -943,19 +1086,33 @@ class ConversationSession:
                 is_cancelled=lambda: self._turn_seq != my_turn,
             )
             try:
-                return list(
-                    await asyncio.gather(
-                        *(self.executor.execute(tc.name, tc.arguments) for tc in result.tool_calls),
-                        return_exceptions=True,
-                    )
+                # Open any page first, then scroll it: "go to leads and scroll down".
+                calls = result.tool_calls
+                first = [i for i, tc in enumerate(calls) if tc.name != "scroll_page"]
+                later = [i for i, tc in enumerate(calls) if tc.name == "scroll_page"]
+                outs: list[dict[str, Any] | BaseException] = [{} for _ in calls]
+                firsts = await asyncio.gather(
+                    *(self.executor.execute(calls[i].name, calls[i].arguments) for i in first),
+                    return_exceptions=True,
                 )
+                for i, out in zip(first, firsts, strict=True):
+                    outs[i] = out
+                for i in later:
+                    if self._turn_seq != my_turn:
+                        outs[i] = {"ok": True, "success": False, "stopped": True}
+                        continue
+                    try:
+                        outs[i] = await self.executor.execute(calls[i].name, calls[i].arguments)
+                    except Exception as exc:
+                        outs[i] = exc
+                return outs
             finally:
                 self.executor.set_narration_hook(None)
                 self.executor.set_step_hooks(on_step_speak=None, is_cancelled=None)
                 for pending in step_clips.values():
                     pending.cancel()
 
-        ui_tool_names = {"show_feature", "show_roi"}
+        ui_tool_names = {"show_feature", "show_roi", "scroll_page"}
         # Tools whose result does not change what is said: speak first, run them after. If one
         # fails, the emitted_early branch below sends a corrected reply.
         speak_first_tools = ui_tool_names | {
@@ -1056,7 +1213,27 @@ class ConversationSession:
                 if isinstance(o.get("result"), dict)
                 and (o["result"].get("success") is False or o["result"].get("blocked"))
             ]
-            if failed_outputs and providers and providers[0] != "mock" and not already_refused:
+            scroll_misses = [
+                str(o["result"].get("message") or "")
+                for o in failed_outputs
+                if o["tool"] == "scroll_page" and not o["result"].get("stopped")
+            ]
+            if scroll_misses and len(scroll_misses) == len(failed_outputs):
+                # "Scrolling down" was already said: correct it with what really happened.
+                corr_text = await self._localize(" ".join(m for m in scroll_misses if m))
+                if corr_text:
+                    corr_turn = self.state.add_transcript_turn(
+                        speaker=active_speaker,
+                        role=target_persona,
+                        text=corr_text,
+                        lang=target_lang,
+                        latency_ms=total_latency_ms,
+                        extra_secrets=secrets_list,
+                    )
+                    await self._emit_spoken_turn(corr_turn)
+                    reply_text = f"{reply_text} {corr_text}".strip()
+                    turn_entry = {**corr_turn, "text": reply_text}
+            elif failed_outputs and providers and providers[0] != "mock" and not already_refused:
                 corr_text = await self._synthesize_grounded_reply(
                     user_text=text,
                     initial_text=reply_text,
@@ -1170,8 +1347,9 @@ class ConversationSession:
 
     async def handle_remote_click(self, x: int, y: int) -> dict[str, Any]:
         """Execute a prospect's interactive canvas click in Playwright with guardrails and brief co-narration."""
-        self.stop_tour()
         self.cancel_active_turn()
+        if self._tour_state == "running":
+            self._tour_hold_until = time.monotonic() + _TOUR_DIRECTED_HOLD_SEC
         if self.browser is None:
             return {"ok": False, "blocked": False, "error": "Shared browser is not active"}
 
@@ -1740,7 +1918,11 @@ class ConversationSession:
         return speech.audio_b64, speech.audio_mime
 
     def _maybe_fast_nav_result(self, text: str) -> LLMResult | None:
-        """Ultra-low-latency direct routing for short explicit UI navigation commands."""
+        """Ultra-low-latency direct routing for short explicit "go to" and "scroll" commands.
+
+        Going somewhere is acknowledged in a few words, with no explanation: the prospect asks
+        for that separately ("explain this section").
+        """
         if (
             self.state.language not in {"en-NG", "en-IN", "en"}
             or self.state.active_agent != "metamate"
@@ -1749,90 +1931,72 @@ class ConversationSession:
             return None
         lower = text.lower().strip()
         words = lower.split()
-        if not words or len(words) > 7 or "?" in lower:
+        if not words or len(words) > 10 or "?" in lower:
             return None
         blocked_words = {
-            "how",
-            "why",
-            "what",
-            "price",
-            "pricing",
-            "discount",
-            "delete",
-            "remove",
-            "human",
-            "add",
-            "create",
-            "click",
-            "export",
-            "filter",
-            "search",
-            "advance",
-            "fill",
-            "press",
-            "download",
-            "roi",
-            "yoruba",
-            "pidgin",
-            "hausa",
-            "igbo",
-            "hindi",
-            "abeg",
-            "wetin",
-            "sannu",
-            "biko",
-            "kedu",
-            "namaste",
-            "bawo",
-        }
+            "how", "why", "what", "explain", "describe", "tell", "mean", "about",
+            "price", "pricing", "discount", "delete", "remove", "human",
+            "add", "create", "click", "export", "filter", "search", "advance", "fill",
+            "press", "download", "roi", "yoruba", "pidgin", "hausa", "igbo", "hindi",
+            "abeg", "wetin", "sannu", "biko", "kedu", "namaste", "bawo",
+        }  # fmt: skip
         token_words = set(re.findall(r"[a-z]+", lower))
         if (token_words & blocked_words) or "how far" in lower:
             return None
 
-        target_map: tuple[tuple[tuple[str, ...], str, str], ...] = (
-            (
-                ("reports", "report", "analytics", "forecast"),
-                "revenue_reports",
-                "Sure — I'm gliding over to Revenue Reports so you can see the monthly Naira forecast and branch breakdown.",
-            ),
-            (
-                ("leads", "lead", "prospects"),
-                "view_leads",
-                "Here is the Leads workspace — your inbound Nigerian prospects are organized by stage and Naira value here.",
-            ),
-            (
-                ("deals", "deal", "pipeline", "kanban"),
-                "deals_pipeline",
-                "Opening the Deals pipeline now so you can track every opportunity from Discovery to Closed Won.",
-            ),
-            (
-                ("dashboard", "overview", "home"),
-                "dashboard_overview",
-                "Switching back to the main Revenue Dashboard so you have the executive overview in view.",
-            ),
-            (
-                ("settings", "setting", "configuration", "preferences"),
-                "workspace_settings",
-                "Here are the Workspace Settings, where an admin sets the currency and timezone for the whole team.",
-            ),
-        )
-        for keywords, feat_id, spoken in target_map:
-            if any(k in lower for k in keywords) and find_feature(self.product_map, feat_id):
-                return LLMResult(
-                    text=spoken,
-                    tool_calls=[
-                        ToolCallRequest(
-                            id="fast-nav-1",
-                            name="show_feature",
-                            arguments={"feature_id": feat_id},
-                        )
-                    ],
-                    provider="fast-nav",
-                    model="direct-skill",
-                    latency_ms=1.0,
-                )
+        calls: list[ToolCallRequest] = []
+        acks: list[str] = []
+        nav_text = lower
+        scroll = parse_scroll_request(lower)
+        if scroll is not None:
+            direction, section, (a, b) = scroll
+            nav_text = f"{lower[:a]} {lower[b:]}"  # "go to leads and scroll down" -> "go to leads"
+        elif len(words) > 7:
+            return None
 
-        # Dynamically match any discovered page/feature when demonstrating external websites
+        feat_id, name = self._fast_nav_target(nav_text)
+        if feat_id:
+            calls.append(
+                ToolCallRequest(
+                    id="fast-nav-1", name="show_feature", arguments={"feature_id": feat_id}
+                )
+            )
+            acks.append(f"Here's {name}.")
+        if scroll is not None:
+            calls.append(
+                ToolCallRequest(
+                    id="fast-scroll-1",
+                    name="scroll_page",
+                    arguments={"direction": direction, "section": section},
+                )
+            )
+            ack = self._scroll_ack(direction, section)
+            acks.append(ack if not acks else ack.removeprefix("Sure, ").capitalize())
+        if not calls:
+            return None
+        return LLMResult(
+            text=" ".join(acks),
+            tool_calls=calls,
+            provider="fast-nav",
+            model="direct-skill",
+            latency_ms=1.0,
+        )
+
+    def _fast_nav_target(self, lower: str) -> tuple[str, str]:
+        """(feature id, name) of the view a short command names, or ("", "")."""
+        target_map: tuple[tuple[tuple[str, ...], str], ...] = (
+            (("reports", "report", "analytics", "forecast"), "revenue_reports"),
+            (("leads", "lead", "prospects"), "view_leads"),
+            (("deals", "deal", "pipeline", "kanban"), "deals_pipeline"),
+            (("dashboard", "overview", "home"), "dashboard_overview"),
+            (("settings", "setting", "configuration", "preferences"), "workspace_settings"),
+        )
+        for keywords, feat_id in target_map:
+            if any(re.search(rf"\b{k}\b", lower) for k in keywords):
+                feat = find_feature(self.product_map, feat_id)
+                if feat:
+                    return feat_id, str(feat.get("name") or feat_id)
+        # Any discovered page/feature when demonstrating an external website
         if self.product_map.get("mode") == "external":
             for feat in self.product_map.get("features", []) or []:
                 f_id = str(feat.get("id", ""))
@@ -1842,35 +2006,33 @@ class ConversationSession:
                     (f_page and len(f_page) > 2 and f_page in lower)
                     or (f_name and len(f_name) > 2 and f_name in lower)
                 ):
-                    return LLMResult(
-                        text=f"Opening {feat.get('name', f_page or 'that section')} on screen now.",
-                        tool_calls=[
-                            ToolCallRequest(
-                                id="fast-nav-ext",
-                                name="show_feature",
-                                arguments={"feature_id": f_id},
-                            )
-                        ],
-                        provider="fast-nav",
-                        model="dynamic-site-map",
-                        latency_ms=1.0,
-                    )
-        return None
+                    return f_id, str(feat.get("name") or f_page or "that section")
+        return "", ""
 
     def _predict_reply_from_calls(self, tool_calls: list[Any]) -> str:
         if not tool_calls:
             return ""
         first = tool_calls[0]
-        if getattr(first, "name", "") == "show_feature":
-            feat_id = str((getattr(first, "arguments", {}) or {}).get("feature_id") or "")
-            feat = find_feature(self.product_map, feat_id)
+        name_of = getattr(first, "name", "")
+        args = getattr(first, "arguments", {}) or {}
+        if name_of == "show_feature":
+            feat = find_feature(self.product_map, str(args.get("feature_id") or ""))
             if feat:
-                name = str(feat.get("name", "this view")).strip()
-                benefit = str(feat.get("benefit", "")).strip()
-                if benefit:
-                    return f"Here is {name} live on screen — {benefit}. What would you like me to highlight next?"
-                return f"I've opened {name} for you here. Would you like me to walk through the details?"
+                # Going to a page is just that: a short acknowledgement, no explanation.
+                return f"Here's {str(feat.get('name', 'that view')).strip()}."
+        if name_of == "scroll_page":
+            return self._scroll_ack(str(args.get("direction") or "down"), str(args.get("section") or ""))
         return ""
+
+    @staticmethod
+    def _scroll_ack(direction: str, section: str) -> str:
+        if section.strip():
+            return f"Sure, going to {section.strip()}."
+        return {
+            "up": "Sure, scrolling up.",
+            "top": "Sure, back to the top.",
+            "bottom": "Sure, heading to the bottom.",
+        }.get(direction, "Sure, scrolling down.")
 
     @staticmethod
     def _is_meta_commentary(text: str) -> bool:
@@ -2025,14 +2187,13 @@ class ConversationSession:
                 res.get("message") or "That action is restricted by MetaMate safety guardrails."
             )
         if tool_name == "show_feature":
-            feat_id = str(args.get("feature_id") or "")
-            feat = find_feature(self.product_map, feat_id)
+            feat = find_feature(self.product_map, str(args.get("feature_id") or ""))
             if feat:
-                name = str(feat.get("name", "this view")).strip()
-                benefit = str(feat.get("benefit", "")).strip()
-                if benefit:
-                    return f"Here is {name} live on screen — {benefit}. What would you like me to highlight next?"
-                return f"I've opened {name} for you here. Would you like me to walk through the numbers or add a record?"
+                return f"Here's {str(feat.get('name', 'that view')).strip()}."
+        if tool_name == "scroll_page":
+            if res.get("success") is False and res.get("message"):
+                return str(res["message"])
+            return self._scroll_ack(str(args.get("direction") or "down"), str(args.get("section") or ""))
         if tool_name == "freeform_action":
             if res.get("message"):
                 return str(res["message"])
@@ -2064,18 +2225,30 @@ class ConversationSession:
             logger.debug("LLM warm-up skipped (%s)", type(exc).__name__)
 
     def stop_tour(self) -> None:
-        self._tour_stopped = True
+        if self._tour_state in ("running", "paused"):
+            self._tour_state = "stopped"
         if self._tour_task is not None:
             self._tour_task.cancel()
+            self._tour_task = None
 
-    def _start_tour(self) -> None:
-        if self._tour_task is not None or self._tour_stopped:
-            return
-        if self.product_map.get("blocked_by_bot"):
-            return  # the site refuses automated browsing, so there is nothing to show
+    def _start_tour(self, *, restart: bool = False) -> bool:
+        """Start the guided tour; ``restart`` begins again after one that finished or stopped."""
+        if self._tour_task is not None and not self._tour_task.done():
+            self._tour_state = "running"
+            return True
+        if self.product_map.get("blocked_by_bot") or not self._tour_features():
+            return False  # nothing the browser can show
+        if self._tour_state in ("done", "stopped") and not restart:
+            return False
+        if self._tour_state in ("done", "stopped", "idle"):
+            self._tour_done_ids = set()
+            self._tour_current = ""
+        self._tour_state = "running"
+        self._tour_hold_until = 0.0
         self._tour_task = asyncio.create_task(self._run_tour())
         self._background_tasks.add(self._tour_task)
         self._tour_task.add_done_callback(self._background_tasks.discard)
+        return True
 
     def _tour_features(self) -> list[dict[str, Any]]:
         """The product's views in map order: safe features that are a single navigation step."""
@@ -2085,37 +2258,58 @@ class ConversationSession:
             if f.get("safe") and len(f.get("steps") or []) == 1
         ]
 
+    def _next_tour_feature(self) -> dict[str, Any] | None:
+        for feature in self._tour_features():
+            if str(feature.get("id", "")) not in self._tour_done_ids:
+                return feature
+        return None
+
+    def _tour_status_note(self) -> str:
+        """One line for the model so it knows whether a tour is under way."""
+        if self._tour_state in ("running", "paused"):
+            feat = find_feature(self.product_map, self._tour_current) if self._tour_current else None
+            where = f" (on {feat.get('name')})" if feat else ""
+            if self._tour_state == "paused":
+                return (
+                    f"Guided tour: paused{where}; it resumes after this request or when the "
+                    "user says continue. Do not restart it."
+                )
+            return (
+                f"Guided tour: in progress{where}; it resumes by itself after this request. "
+                "Do not re-show pages the tour will cover."
+            )
+        if self._tour_state == "done":
+            return "Guided tour: finished."
+        return ""
+
     def _tour_should_stop(self) -> bool:
         return (
-            self._tour_stopped
+            self._tour_state not in ("running", "paused")
             or self.state.active_agent != "metamate"
             or bool(self.state.handoffs)
             or self.state.next_step is not None
         )
 
     async def _wait_until_quiet(self) -> bool:
-        """Wait until no turn is running and the last reply has had time to be spoken."""
+        """Wait until the tour may speak: not paused, no turn running, nobody talking."""
         while not self._tour_should_stop():
-            if self._turns_running == 0 and time.monotonic() >= self._quiet_after:
+            now = time.monotonic()
+            if (
+                self._tour_state == "running"
+                and self._turns_running == 0
+                and now >= self._quiet_after
+                and now >= self._tour_hold_until
+            ):
                 return True
             await asyncio.sleep(0.25)
         return False
 
-    async def _tour_line(self, feature: dict[str, Any], *, first: bool, last: bool) -> str:
-        name = str(feature.get("name", "this view")).strip()
-        description = str(feature.get("description", "")).strip().rstrip(".")
-        benefit = str(feature.get("benefit", "")).strip()
-        lead = "Let me start with" if first else "Next up,"
-        line = f"{lead} {name}: {description[:1].lower()}{description[1:]}. {benefit}"
-        if last:
-            line += (
-                " That's the quick tour. Ask me about anything you'd like to see in more detail."
-            )
+    async def _localize(self, line: str) -> str:
+        """The same words in the prospect's language; product names stay in English."""
         providers = self.llm.config.available_llm_providers()
         if self.state.language in _ENGLISH_CODES or not providers or providers[0] == "mock":
             return line
         try:
-            # Same approved facts, only translated; product names stay in English on screen.
             out = await self.llm.complete_turn(
                 system_prompt=(
                     f"Translate the text into the language with code {self.state.language} for "
@@ -2131,40 +2325,88 @@ class ConversationSession:
             logger.warning("Tour translation failed (%s)", type(exc).__name__)
             return line
 
+    async def _tour_line(
+        self, feature: dict[str, Any], *, first: bool, last: bool, resuming: bool = False
+    ) -> str:
+        name = str(feature.get("name", "this view")).strip()
+        description = str(feature.get("description", "")).strip().rstrip(".")
+        benefit = str(feature.get("benefit", "")).strip()
+        lead = f"Back to {name}" if resuming else (f"Let me start with {name}" if first else f"Next up, {name}")
+        line = f"{lead}: {description[:1].lower()}{description[1:]}. {benefit}".strip()
+        if last:
+            line += (
+                " That's the quick tour. Ask me about anything you'd like to see in more detail."
+            )
+        return await self._localize(line)
+
     async def _run_tour(self) -> None:
-        """Walk through the product's views without waiting for the prospect to say "next"."""
-        features = self._tour_features()
-        for idx, feature in enumerate(features):
-            feat_id = str(feature.get("id", ""))
-            if feat_id in self.state.features_shown:
-                continue  # the prospect already asked for it
-            if not await self._wait_until_quiet():
-                return
-            remaining = [
-                f for f in features[idx + 1 :] if f.get("id") not in self.state.features_shown
-            ]
-            line = await self._tour_line(
-                feature, first=not self.state.features_shown, last=not remaining
-            )
-            if not await self._wait_until_quiet():
-                return
-            await self.handle_prospect_message(
-                line,
-                record_prospect_turn=False,
-                scripted=LLMResult(
-                    text=line,
-                    tool_calls=[
-                        ToolCallRequest(
-                            id=f"tour-{feat_id}",
-                            name="show_feature",
-                            arguments={"feature_id": feat_id},
-                        )
-                    ],
-                    provider="guided-tour",
-                    model="product-map",
-                    latency_ms=0.0,
-                ),
-            )
+        """Walk through the product's views one by one, picking up where any interruption left off.
+
+        A view counts as toured only once its line was heard in full: if the prospect cuts in
+        (a question, "go to leads", "scroll down"), the tour waits for that to be handled and
+        then returns to the view it was on.
+        """
+        try:
+            while True:
+                feature = self._next_tour_feature()
+                if feature is None:
+                    # The last line may still be cut off; then that view is walked again.
+                    if time.monotonic() < self._tour_line_ends_at and not self._tour_should_stop():
+                        await asyncio.sleep(0.25)
+                        continue
+                    break
+                if not await self._wait_until_quiet():
+                    return
+                feature = self._next_tour_feature()
+                if feature is None:
+                    continue
+                feat_id = str(feature.get("id", ""))
+                resuming = feat_id == self._tour_current
+                remaining = [
+                    f
+                    for f in self._tour_features()
+                    if str(f.get("id", "")) not in self._tour_done_ids and f.get("id") != feat_id
+                ]
+                line = await self._tour_line(
+                    feature,
+                    first=not self._tour_done_ids and not resuming,
+                    last=not remaining,
+                    resuming=resuming,
+                )
+                if not await self._wait_until_quiet():
+                    return
+                upcoming = self._next_tour_feature()
+                if upcoming is None or str(upcoming.get("id", "")) != feat_id:
+                    continue  # the plan changed while the line was being prepared
+                self._tour_current = feat_id
+                started = time.monotonic()
+                out = await self.handle_prospect_message(
+                    line,
+                    record_prospect_turn=False,
+                    scripted=LLMResult(
+                        text=line,
+                        tool_calls=[
+                            ToolCallRequest(
+                                id=f"tour-{feat_id}",
+                                name="show_feature",
+                                arguments={"feature_id": feat_id},
+                            )
+                        ],
+                        provider="guided-tour",
+                        model="product-map",
+                        latency_ms=0.0,
+                    ),
+                )
+                if out.get("cancelled"):
+                    continue  # cut off before it was spoken: this view comes again
+                self._tour_done_ids.add(feat_id)
+                # Roughly when the prospect has heard the whole line (voice starts ~1 s later).
+                self._tour_line_ends_at = started + 1.0 + speech_seconds(str(out.get("reply") or line))
+            if self._tour_state in ("running", "paused"):
+                self._tour_state = "done"
+        finally:
+            if self._tour_task is asyncio.current_task():
+                self._tour_task = None
 
     async def close(self) -> None:
         self.stop_tour()

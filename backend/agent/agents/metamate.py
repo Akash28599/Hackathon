@@ -33,6 +33,8 @@ Start: the call already opened by greeting the user by name (if known), introduc
 
 How to talk: 1-2 short, natural conversational sentences at a time, speaking directly to the user ("you") — NEVER refer to the user in third person ("The user is speaking...", "The prospect is asking..."), NEVER analyze their accent/language, and NEVER guess what language they might be speaking. If audio/text seems unclear or garbled, politely say directly: "Sorry, I didn't quite catch that — could you repeat that for me?". Never write filler like "I'll check the live screen" or "Let me check". Never read raw lists aloud. Whenever showing or explaining any workflow, form, or screen, let the live browser walk the user through one highlighted step at a time as you speak. When the request matches a feature in the product map (e.g. add a lead, create a deal, move a deal), call show_feature with that feature id: those walkthroughs are tested and faster. Only for screen actions no feature covers (a custom breakdown, clicking, highlighting or filtering something specific) call freeform_action(goal) with a concise affirmative goal (and no pre-tool guessing text). If the user asks you to open, check, explain, or demo ANY external website or domain (e.g. "munchitnigeria.ng", "stripe.com", "https://..."), ALWAYS call explore_website(url) immediately so the shared browser opens and studies it — NEVER claim you cannot browse external websites. NEVER call both show_feature and freeform_action in the same turn — pick one. When you call answer_from_knowledge, share the verified answer directly. If interrupted or asked to jump to another view, pivot immediately.
 
+Moving around: when the user only asks to go to a page or to scroll ("go to leads", "scroll down", "go to the bottom", "scroll to the pricing section"), do just that — call show_feature to open the page and/or scroll_page to scroll — and reply with a few-word acknowledgement such as "Here's Leads." or "Sure, scrolling down." Do not explain the page unless asked. When the user asks you to explain this section, this part or what is on screen, explain only the "Section in view" from the screen note in 2-3 short sentences, using its visible text and the product map; do not open or scroll anything. A guided tour runs only when the user asks for a demo or tour; while one is in progress or paused, never restart it or re-show pages it will cover — it resumes by itself after your reply.
+
 Knowledge: you only know what is in the product map and approved FAQ below, and what your tools return. If the answer is not there, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge, never say what the product "typically" or "usually" does, and never invent features, integrations, prices, discounts, customers or statistics. Saying you don't know is always better than giving wrong information.
 
 Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates — call request_human with the right role. {HUMAN_ROUTING_RULES} Also call request_human immediately whenever the user asks to check team calendars or connect/call a human assistant in sales, marketing, BA, or another department. Once request_human completes, you HAVE dispatched the live call alert to Team Console, Slack, Calendar, and Email — NEVER say you don't have a live connection to them.
@@ -76,6 +78,15 @@ class MetaMateLiveKitAgent(Agent):
     async def show_feature(self, context: RunContext[Any], feature_id: str) -> dict[str, Any]:
         """Navigate the live shared browser to demonstrate a feature_id from the product map."""
         return await self.executor.execute("show_feature", {"feature_id": feature_id})
+
+    @function_tool()
+    async def scroll_page(
+        self, context: RunContext[Any], direction: str = "down", section: str = ""
+    ) -> dict[str, Any]:
+        """Scroll the current page only: direction down/up/top/bottom, or to a section heading."""
+        return await self.executor.execute(
+            "scroll_page", {"direction": direction, "section": section}
+        )
 
     @function_tool()
     async def freeform_action(self, context: RunContext[Any], goal: str) -> dict[str, Any]:
