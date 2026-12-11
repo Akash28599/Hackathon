@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import clear_highlight, highlight_locator, type_human_text
+from .scroll import scroll_to_element
 
 StepEventHook = Callable[[dict[str, Any]], Awaitable[None]]
 FrameHook = Callable[[], Awaitable[Any]]
@@ -388,6 +389,21 @@ async def execute_feature_skill(
                             error=f"Blocked external origin: {full_url}",
                         )
                     await page.goto(full_url, wait_until="domcontentloaded", timeout=10000)
+                elif action == "scroll":
+                    # Open the page if needed, then bring one of its sections into view.
+                    path = str(target.get("path") or feature.get("page") or "")
+                    if path and (urlparse(page.url).path or "/") != path:
+                        await page.goto(
+                            f"{base_url.rstrip('/')}{path}",
+                            wait_until="domcontentloaded",
+                            timeout=10000,
+                        )
+                        await page.wait_for_timeout(600)
+                    if multi_step_sync:
+                        await _speak_once()
+                    await scroll_to_element(page, str(target.get("selector") or "body"))
+                    if on_frame is not None:
+                        await on_frame()
                 else:
                     early_res = await _run_target_step(
                         page,
@@ -537,4 +553,6 @@ async def execute_feature_skill(
         repaired=bool(healed_steps),
         healed_steps=healed_steps,
         message=f"Demonstrated {feature.get('name', feature_id)} live on {current_path}{repair_note}.",
+        # A section the view was scrolled to stays in view (no idle glide back to the top).
+        keep_highlight=bool(steps) and str(steps[-1].get("action", "")).lower() == "scroll",
     )

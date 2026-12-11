@@ -192,16 +192,6 @@ export default function CallReportPage() {
                     </ul>
                   </div>
                 )}
-                <div className="mt-4 flex flex-wrap gap-2">
-                  {rep.features_shown.map((f) => (
-                    <span
-                      key={f}
-                      className="text-xs font-semibold px-2.5 py-1 rounded-full bg-[#E9D5FF]/60 text-[#702CF5] border border-[#E9D5FF]"
-                    >
-                      {f}
-                    </span>
-                  ))}
-                </div>
               </div>
 
               {/* Timeline markers: Questions, Confusion, Handoffs */}

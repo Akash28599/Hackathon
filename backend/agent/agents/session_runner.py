@@ -32,6 +32,7 @@ from ..tools.demo_tools import (
     openai_tool_definitions,
 )
 from ..tools.knowledge import find_feature
+from ..tools.self_demo import SELF_DEMO_RE
 from .ava import build_ava_system_prompt
 from .coach import CoachSupervisor
 from .metamate import build_metamate_system_prompt
@@ -156,6 +157,28 @@ def _interpreter_intro_text(member_name: str, member_role: str, lang: str) -> st
         lang,
         f"{member_name} from {role_clean} has joined. I'll translate between you.",
     )
+
+
+# Opening line when the launch form gave no name: introduce, note the recording, ask the name.
+_NAME_QUESTION = {
+    "en": "Hello! I'm MetaMate, your AI demo specialist for {product}. This session is recorded — may I know your name?",
+    "pcm": "How far! I be MetaMate, AI assistant for {product}. We dey record dis demo — wetin be your name?",
+    "yo": "Ẹ káàbọ̀! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. A ń gba àfihàn yìí sílẹ̀ — kí ni orúkọ yín?",
+    "ha": "Sannu! Ni ne MetaMate, mataimakin AI na {product}. Muna nadar wannan demo — mene ne sunanka?",
+    "ig": "Nnọọ! Abụ m MetaMate, onye inyeaka AI maka {product}. Anyị na-edekọ ngosi a — kedu aha gị?",
+    "hi": "नमस्ते! मैं MetaMate हूँ, {product} का AI सहायक। हम यह डेमो रिकॉर्ड कर रहे हैं — आपका नाम क्या है?",
+}
+# "Yes" to the agent's offer of a walkthrough.
+_TOUR_YES = re.compile(
+    r"^\W*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|alright|go ahead|please do|proceed|of course"
+    r"|definitely|why not|let'?s go|let'?s do it|sounds good|go on|haan|bẹ́ẹ̀ni|beeni|ee|yauwa|to)\b(?!\s+\w+\s+\w+\s+\w+)",
+    re.IGNORECASE,
+)
+_WALKTHROUGH_OFFER = re.compile(
+    r"(?:walk you through|show you around|quick tour|tour of|waka you through|fi .* hàn yín"
+    r"|nuna maka|gosi gị|दिखाऊँ)",
+    re.IGNORECASE,
+)
 
 
 def speech_seconds(text: str) -> float:
@@ -377,7 +400,6 @@ class ConversationSession:
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
         """Return instantly with a localized greeting while warming browser + voice in parallel."""
         product = str(self.product_map.get("product", "Orbit CRM"))
-        is_external = self.product_map.get("mode") == "external"
         prospect_name = str(self.state.prospect.get("name") or "").strip()
         # The landing page and Setup page send placeholder names when none was typed.
         placeholder_names = {"Lagos Prospect", "Demo Guest"}
@@ -385,84 +407,57 @@ class ConversationSession:
             f" {prospect_name}" if prospect_name and prospect_name not in placeholder_names else ""
         )
         known = bool(name_prefix)
-        # Greet by name, introduce MetaMate, give recording notice, and wait for the prospect's lead.
-        if is_external:
-            if self.product_map.get("blocked_by_bot"):
-                greeting_text = (
-                    f"Hello{name_prefix}! I'm MetaMate, an AI product guide. This session is "
-                    f"recorded. {product} blocks automated browsing, so tell me what you'd like "
-                    "to know from its public pages"
-                    + ("." if known else " — and may I know your name?")
-                )
-            else:
-                greeting_text = (
-                    f"Hello{name_prefix}! I'm MetaMate, your AI product guide for {product}. "
-                    "This session is recorded — "
-                    + (
-                        "what would you like to explore first?"
-                        if known
-                        else "may I know your name and what you'd like to see first?"
-                    )
-                )
-        else:
-            greetings = {
+        # Greet by name, introduce MetaMate, give the recording notice, then ask permission:
+        # nothing is shown until the prospect says yes (or asks for something specific).
+        lang = self.state.language
+        lang_key = "en" if lang in _ENGLISH_CODES else lang
+        if self.product_map.get("blocked_by_bot"):
+            greeting_text = (
+                f"Hello{name_prefix}! I'm MetaMate, an AI product guide. This session is "
+                f"recorded. {product} blocks automated browsing, so tell me what you'd like "
+                "to know from its public pages"
+                + ("." if known else " — and may I know your name?")
+            )
+        elif known or lang_key not in _NAME_QUESTION:
+            subject = "myself" if self.product_map.get("mode") == "self" else product
+            intro = (
+                "an AI sales specialist, and today I'm demoing myself"
+                if self.product_map.get("mode") == "self"
+                else f"your AI demo specialist for {product}"
+            )
+            templates = {
                 "en": (
-                    f"Hello{name_prefix}! I'm MetaMate, your AI demo specialist for {product}. "
-                    "This demo is recorded — "
+                    f"Hello{name_prefix}! I'm MetaMate, {intro}. This session is recorded. "
                     + (
-                        "what would you like me to show you first?"
-                        if known
-                        else "may I know your name and what you'd like to explore today?"
+                        f"Shall I walk you through {product} now?"
+                        if subject != "myself"
+                        else "Shall I walk you through what I do?"
                     )
                 ),
                 "pcm": (
-                    f"How far{name_prefix}! I be MetaMate, AI assistant for {product}. "
-                    "We dey record dis demo — "
-                    + (
-                        "wetin you wan make I show you first?"
-                        if known
-                        else "wetin be your name and wetin you wan see today?"
-                    )
+                    f"How far{name_prefix}! I be MetaMate, AI assistant for {product}. We dey "
+                    f"record dis demo. Make I waka you through {product} now?"
                 ),
                 "yo": (
                     f"Ẹ káàbọ̀{name_prefix}! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. "
-                    "A ń gba àfihàn yìí sílẹ̀ — "
-                    + (
-                        "kí ni ẹ fẹ́ rí lákọ̀ọ́kọ́?"
-                        if known
-                        else "kí ni orúkọ yín àti ohun tí ẹ fẹ́ wò lónìí?"
-                    )
+                    f"A ń gba àfihàn yìí sílẹ̀. Ṣé kí n fi {product} hàn yín báyìí?"
                 ),
                 "ha": (
                     f"Sannu{name_prefix}! Ni ne MetaMate, mataimakin AI na {product}. "
-                    "Muna nadar wannan demo — "
-                    + (
-                        "me kake son in nuna maka da farko?"
-                        if known
-                        else "mene ne sunanka kuma me kake son gani yau?"
-                    )
+                    f"Muna nadar wannan demo. Zan iya nuna maka {product} yanzu?"
                 ),
                 "ig": (
                     f"Nnọọ{name_prefix}! Abụ m MetaMate, onye inyeaka AI maka {product}. "
-                    "Anyị na-edekọ ngosi a — "
-                    + (
-                        "gịnị ka ị chọrọ ka m gosi gị mbụ?"
-                        if known
-                        else "kedu aha gị na ihe ị chọrọ ịhụ taa?"
-                    )
+                    f"Anyị na-edekọ ngosi a. Ka m gosi gị {product} ugbu a?"
                 ),
                 "hi": (
                     f"नमस्ते{name_prefix}! मैं MetaMate हूँ, {product} का AI सहायक। "
-                    "हम यह डेमो रिकॉर्ड कर रहे हैं — "
-                    + (
-                        "बताइए, आप सबसे पहले क्या देखना चाहेंगे?"
-                        if known
-                        else "आपका नाम क्या है और आप आज क्या देखना चाहेंगे?"
-                    )
+                    f"हम यह डेमो रिकॉर्ड कर रहे हैं। क्या मैं आपको अभी {product} दिखाऊँ?"
                 ),
             }
-            lang = self.state.language
-            greeting_text = greetings.get("en" if lang in _ENGLISH_CODES else lang, greetings["en"])
+            greeting_text = templates.get(lang_key, templates["en"])
+        else:
+            greeting_text = _NAME_QUESTION[lang_key].format(product=product)
         self._has_introduced = True
 
         turn_entry = self.state.add_transcript_turn(
@@ -570,11 +565,23 @@ class ConversationSession:
                     await self._localize("Sure, I'll stop the tour. What would you like to see?")
                 ), False
             return None, False
+        if (
+            self._tour_state in ("idle", "done", "stopped")
+            and len(text.split()) <= 6
+            and _TOUR_YES.search(text)
+            and self._last_agent_offered_walkthrough()
+            and self._start_tour(restart=True)
+        ):
+            return self._scripted_reply(await self._localize("Great, let's start.")), False
         if _TOUR_REQUEST.search(text) and self._tour_state == "paused":
             self._tour_state = "running"
             self._tour_hold_until = 0.0
             return self._scripted_reply(await self._localize("Sure, let's continue.")), False
         if _TOUR_REQUEST.search(text) and self._tour_state != "running":
+            if SELF_DEMO_RE.search(text) and self.product_map.get("mode") != "self":
+                # "Give me a demo of MetaMate": switch to MetaMate's own site, then tour it.
+                self.stop_tour()
+                await self.executor.execute("explore_website", {"url": "metamate"})
             if self._start_tour(restart=True):
                 product = str(self.product_map.get("product") or "the product")
                 return self._scripted_reply(
@@ -592,6 +599,14 @@ class ConversationSession:
                 return self._scripted_reply(await self._localize("Sure, I'll wait.")), True
             return None, True
         return None, False
+
+    def _last_agent_offered_walkthrough(self) -> bool:
+        """Did the agent's last line ask whether to walk the prospect through the product?"""
+        for turn in reversed(self.state.transcript):
+            if turn.get("role") in ("metamate", "ava"):
+                line = str(turn.get("text") or "").strip()
+                return line.endswith("?") and bool(_WALKTHROUGH_OFFER.search(line))
+        return False
 
     def _after_prospect_turn(self, out: dict[str, Any], *, pause_requested: bool) -> None:
         """Decide when the tour picks up again after the prospect's own request."""
@@ -1996,8 +2011,8 @@ class ConversationSession:
                 feat = find_feature(self.product_map, feat_id)
                 if feat:
                     return feat_id, str(feat.get("name") or feat_id)
-        # Any discovered page/feature when demonstrating an external website
-        if self.product_map.get("mode") == "external":
+        # Any discovered page/feature (or self-demo section) when demonstrating another site
+        if self.product_map.get("mode") in ("external", "self"):
             for feat in self.product_map.get("features", []) or []:
                 f_id = str(feat.get("id", ""))
                 f_name = str(feat.get("name", "")).lower()
@@ -2255,7 +2270,7 @@ class ConversationSession:
         return [
             f
             for f in self.product_map.get("features") or []
-            if f.get("safe") and len(f.get("steps") or []) == 1
+            if f.get("safe") and len(f.get("steps") or []) == 1 and f.get("tour", True)
         ]
 
     def _next_tour_feature(self) -> dict[str, Any] | None:
@@ -2332,7 +2347,7 @@ class ConversationSession:
         description = str(feature.get("description", "")).strip().rstrip(".")
         benefit = str(feature.get("benefit", "")).strip()
         lead = f"Back to {name}" if resuming else (f"Let me start with {name}" if first else f"Next up, {name}")
-        line = f"{lead}: {description[:1].lower()}{description[1:]}. {benefit}".strip()
+        line = f"{lead}. {description}. {benefit}".strip()
         if last:
             line += (
                 " That's the quick tour. Ask me about anything you'd like to see in more detail."

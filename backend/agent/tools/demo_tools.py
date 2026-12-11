@@ -29,6 +29,7 @@ from .handoff import (
     send_teams_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
+from .self_demo import SELF_DEMO_RE, is_metamate_url, metamate_product_map
 
 logger = logging.getLogger(__name__)
 
@@ -508,6 +509,10 @@ class DemoToolExecutor:
     async def _explore_website(self, url: str) -> dict[str, Any]:
         import asyncio as _asyncio
 
+        if is_metamate_url(url, self.config) or (
+            "." not in url and "/" not in url and SELF_DEMO_RE.search(url)
+        ):
+            return await self._open_self_demo(url if is_metamate_url(url, self.config) else "")
         norm_url, is_orbit, err = self._normalize_external_url(url, self.config.demo_app_url)
         if err:
             return {"ok": False, "success": False, "message": err}
@@ -615,6 +620,30 @@ class DemoToolExecutor:
             "summary": built.get("summary", ""),
             "facts": facts_sample,
             "message": msg,
+        }
+
+    async def _open_self_demo(self, url: str) -> dict[str, Any]:
+        """MetaMate demoing itself: open its public site with the curated self-demo map."""
+        built = metamate_product_map(url, self.config)
+        site = str(built["target_url"])
+        if self.browser is not None:
+            await self.browser.open_site(site)  # public visitor: no credentials are typed
+        self.product_map = built
+        if self._product_map_hook is not None:
+            self._product_map_hook(built)
+        self.state.current_page = "/"
+        self.state.prospect["target_url"] = site
+        await self.bus.emit(
+            "skill.executed",
+            {"feature_id": "explore_website", "name": "MetaMate", "page": "/", "verified": True},
+        )
+        return {
+            "ok": True,
+            "success": True,
+            "url": site,
+            "product": "MetaMate",
+            "message": "I've opened MetaMate's own website on your screen.",
+            "summary": built["summary"],
         }
 
     def _answer_knowledge(self, question: str) -> dict[str, Any]:

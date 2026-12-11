@@ -106,21 +106,25 @@ _SECTION_IN_VIEW_JS = """
     const vh = window.innerHeight;
     const vw = window.innerWidth;
     const inView = (r) => r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw && r.height > 0;
-    const headings = Array.from(document.querySelectorAll("h1, h2, h3, h4, [role='heading']"))
+    // An open dialog (a form or modal) is what the viewer is looking at.
+    const dialogs = Array.from(document.querySelectorAll("[role='dialog'], [aria-modal='true']"))
+        .filter((d) => { const r = d.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+    const root = dialogs.length ? dialogs[dialogs.length - 1] : document.body;
+    const headings = Array.from(root.querySelectorAll("h1, h2, h3, h4, [role='heading']"))
         .filter((h) => !h.closest("nav, aside, [role='navigation']"))
         .map((h) => ({ h, r: h.getBoundingClientRect() }))
         .filter(({ h, r }) => r.width > 0 && r.height > 0 && (h.innerText || "").trim());
     let heading = "";
-    // The last heading above the upper third of the screen, else the first one on screen.
-    const above = headings.filter(({ r }) => r.top <= vh * 0.35);
-    if (above.length) heading = above[above.length - 1].h.innerText;
+    // The first heading in the upper part of the screen; else the last one scrolled past.
+    const onScreen = headings.find(({ r }) => r.top >= 0 && r.top <= vh * 0.6);
+    if (onScreen) heading = onScreen.h.innerText;
     else {
-        const visible = headings.find(({ r }) => inView(r));
-        if (visible) heading = visible.h.innerText;
+        const above = headings.filter(({ r }) => r.top < 0);
+        if (above.length) heading = above[above.length - 1].h.innerText;
     }
     const parts = [];
     let total = 0;
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const range = document.createRange();
     while (walker.nextNode() && total < limit) {
         const node = walker.currentNode;
@@ -141,6 +145,34 @@ _SECTION_IN_VIEW_JS = """
     };
 }
 """
+
+
+# Brings an element (a landing-page section) to the top of the view, below any sticky header.
+_SCROLL_TO_ELEMENT_JS = """
+(selector) => {
+    const el = document.querySelector(selector);
+    if (!el) return false;
+    const scroller = window.__mmScroller();
+    const doc = document.scrollingElement || document.documentElement;
+    const top = scroller === doc ? 0 : scroller.getBoundingClientRect().top;
+    const header = Array.from(document.querySelectorAll("header, nav")).find((h) => {
+        const st = window.getComputedStyle(h);
+        return (st.position === "sticky" || st.position === "fixed") && h.getBoundingClientRect().top <= 0;
+    });
+    const offset = header ? header.getBoundingClientRect().height + 8 : 8;
+    const y = scroller.scrollTop + el.getBoundingClientRect().top - top - offset;
+    scroller.scrollTo({ top: Math.max(0, y), behavior: "smooth" });
+    return true;
+}
+"""
+
+
+async def scroll_to_element(page: Any, selector: str) -> None:
+    """Scroll so ``selector`` sits at the top of the view; raises if it is not on the page."""
+    await _ensure_helpers(page)
+    if not await page.evaluate(_SCROLL_TO_ELEMENT_JS, selector):
+        raise LookupError(f"Section not found: {selector}")
+    await asyncio.sleep(0.7)
 
 
 async def _ensure_helpers(page: Any) -> None:

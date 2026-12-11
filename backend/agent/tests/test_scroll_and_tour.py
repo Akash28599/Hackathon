@@ -248,3 +248,65 @@ async def test_a_glide_to_the_bottom_stops_when_told(chromium_page: Any) -> None
     res = await scroll_viewport(chromium_page, direction="bottom", stop=_stop)
     assert res["stopped"] and not res["at_bottom"]
     assert res["scroll_y"] > 0
+
+
+# --- greeting asks permission; MetaMate demos itself -----------------------------------
+
+
+async def _started(call_id: str, name: str = "Ary") -> ConversationSession:
+    sess, _ = _session(call_id)
+    sess._has_introduced = False
+    sess.state.prospect["name"] = name
+    await sess.start(start_browser=False)
+    sess._quiet_after = 0.0
+    return sess
+
+
+async def test_greeting_uses_the_name_and_asks_before_showing_anything(quick_tour: None) -> None:
+    sess = await _started("greet-1")
+    greeting = _agent_lines(sess)[0]
+    assert greeting.startswith("Hello Ary!")
+    assert greeting.endswith("Shall I walk you through Orbit CRM now?")
+    await asyncio.sleep(0.5)
+    assert sess._tour_state == "idle"  # nothing runs until the prospect agrees
+
+
+async def test_yes_to_the_offer_starts_the_walkthrough(quick_tour: None) -> None:
+    sess = await _started("greet-2")
+    res = await sess.handle_prospect_message("Yes please")
+    assert res["reply"] == "Great, let's start."
+    await _until(lambda: "dashboard_overview" in sess._tour_done_ids)
+    sess.stop_tour()
+
+
+async def test_a_specific_request_after_the_greeting_does_not_start_the_tour(
+    quick_tour: None,
+) -> None:
+    sess = await _started("greet-3")
+    await sess.handle_prospect_message("show me the deals")
+    assert sess._tour_state == "idle"
+
+
+def test_metamate_urls_are_recognised() -> None:
+    from agent.tools.self_demo import is_metamate_url
+
+    cfg = AgentConfig(mock_mode="on", web_url="http://localhost:3000")
+    assert is_metamate_url("http://localhost:3000/", cfg)
+    assert is_metamate_url("https://web-production-edbbfec1.up.railway.app/", cfg)
+    assert not is_metamate_url("http://localhost:3001", cfg)
+    assert not is_metamate_url("https://stripe.com", cfg)
+
+
+async def test_demo_of_metamate_switches_to_its_own_site_and_tours_it(quick_tour: None) -> None:
+    sess, _ = _session("self-1")
+    res = await sess.handle_prospect_message("give me a demo of MetaMate")
+    assert sess.product_map["product"] == "MetaMate"
+    assert "quick tour of MetaMate" in res["reply"]
+    await _until(lambda: "mm_overview" in sess._tour_done_ids)
+    # The admin screens are never part of the tour; the form opens only on request.
+    assert all(f["page"] == "/" for f in sess._tour_features())
+    assert "mm_start_demo" not in {f["id"] for f in sess._tour_features()}
+    sess.stop_tour()
+    integrations = next(f for f in sess.product_map["features"] if f["id"] == "mm_integrations")
+    line = await sess._tour_line(integrations, first=False, last=False)
+    assert "Slack and custom APIs" in line  # descriptions keep their capitals

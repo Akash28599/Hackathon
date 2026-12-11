@@ -104,7 +104,18 @@ async def generate_call_report(
                 }
             )
 
-    shown_summary = ", ".join(features) if features else "initial discovery"
+    # Readable page names, never tool or feature ids ("view_leads"), in anything people read.
+    names_by_id = {
+        str(f.get("id")): str(f.get("name") or "").strip()
+        for f in product_map.get("features") or []
+        if isinstance(f, dict)
+    }
+    shown_names: list[str] = []
+    for f in features:
+        name = names_by_id.get(f) or f.replace("_", " ").strip().capitalize()
+        if name and name not in shown_names:
+            shown_names.append(name)
+    shown_summary = ", ".join(shown_names) if shown_names else "initial discovery"
     user_turns = sum(1 for t in state.transcript if t.get("role") == "prospect")
     agent_turns = sum(1 for t in state.transcript if t.get("role") in {"metamate", "ava"})
     team_turns = sum(1 for t in state.transcript if t.get("role") == "team")
@@ -131,8 +142,8 @@ async def generate_call_report(
         "human_commitments": list(state.human_commitments),
     }
     key_topics: list[str] = []
-    for f in features:
-        key_topics.append(f"Demonstrated {f.replace('_', ' ')}")
+    for name in shown_names:
+        key_topics.append(f"Demonstrated {name}")
     for q in questions[:5]:
         q_txt = str(q.get("text", "")).strip()
         if q_txt:
