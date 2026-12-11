@@ -370,6 +370,9 @@ class ConversationSession:
         tour_note = self._tour_status_note()
         if tour_note:
             note = f"{note}\n{tour_note}"
+        if self.state.offered_slots:
+            offered = "; ".join(f"{s['id']}={s['label']}" for s in self.state.offered_slots[:6])
+            note = f"{note}\nMeeting slots offered: {offered}"
         return note
 
     def _turn_context(self, *, is_ava: bool, coach_hint: str, screen: str) -> str:
@@ -924,6 +927,10 @@ class ConversationSession:
                     "screen_section": " ".join(
                         p for p in (section_view["heading"], section_view["text"]) if p
                     ),
+                    "scheduling": {
+                        "offered": bool(self.state.offered_slots),
+                        "pending_slot": self.state.pending_meeting_slot,
+                    },
                 },
             )
             if not result.text and not result.tool_calls:

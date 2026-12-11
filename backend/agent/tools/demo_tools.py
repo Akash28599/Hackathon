@@ -5,7 +5,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
@@ -31,6 +31,20 @@ from .handoff import (
     send_teams_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
+from .scheduling import (
+    SEARCH_DAYS,
+    InMemoryMeetingStore,
+    MeetingStore,
+    SlotTakenError,
+    collect_busy,
+    compute_open_slots,
+    format_slot_label,
+    members_for_role,
+    parse_day,
+    resolve_requested_slot,
+    roster_for,
+    within_roster,
+)
 from .self_demo import SELF_DEMO_RE, is_metamate_url, metamate_product_map
 
 logger = logging.getLogger(__name__)

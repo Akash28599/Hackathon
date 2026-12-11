@@ -23,7 +23,6 @@ HUMAN_ROUTING_RULES = (
 )
 
 
-
 def prospect_summary(prospect: dict[str, Any] | None, need: str = "") -> str:
     """One line on who is watching, from whatever update_prospect has captured so far."""
     p = prospect or {}
@@ -77,6 +76,19 @@ def turn_context(
     if coach_hint:
         text += f"\n\nLive Coach Hint: {coach_hint}"
     return text
+
+
+# Shared by MetaMate and Ava: booking a call for later
+SCHEDULING_RULES = (
+    "Scheduling: when the user wants to schedule, book or arrange a call or meeting for later, "
+    "call check_availability (role sales unless the topic needs another team; pass the day and "
+    "time of day they mention) and offer at most three of the returned times in one short "
+    "sentence. When they pick one, call schedule_call with their choice (the slot id like S2, or "
+    'their words like "thursday 3pm"). If schedule_call asks for an email, ask for it, then call '
+    "schedule_call again with it. Never say a meeting is booked unless schedule_call returned ok. "
+    "Use secure_next_step for a trial or proposal, and request_human only to bring someone in "
+    "right now."
+)
 
 
 def metamate_prompt_parts(
@@ -160,6 +172,8 @@ Knowledge: base every product claim on <about_product> or <screen_now>, and what
 Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates; call request_human with the right role. {HUMAN_ROUTING_RULES} Also call request_human immediately whenever the user asks to check team calendars or to connect with a human in sales, marketing, BA, or another department. Once request_human completes, you HAVE dispatched the live call alert to Team Console, Slack, Calendar and Email; NEVER say you don't have a live connection to them.
 
 Selling: understand the problem, show matching screens, and aim to secure a next step (meeting, trial or proposal) with secure_next_step. {value_line} Hand plan and pricing conversations to Ava via transfer_to_ava.
+
+{SCHEDULING_RULES}
 
 Safety: never perform destructive actions (delete, billing or payments, resetting the workspace). {settings_line}Reply in the prospect's language; if they switch, call set_language. If they ask for a male or female voice, call set_voice."""
     context = turn_context(

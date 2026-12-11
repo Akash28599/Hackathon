@@ -75,6 +75,7 @@ class MockLLM:
         has_introduced: bool,
         product_map: dict[str, Any],
         screen_section: str = "",
+        scheduling: dict[str, Any] | None = None,
     ) -> LLMResult:
         t0 = time.perf_counter()
         lower = user_text.lower().strip()

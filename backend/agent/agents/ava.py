@@ -8,7 +8,13 @@ from livekit.agents import Agent, RunContext, function_tool
 
 from ..tools.demo_tools import DemoToolExecutor
 from ..tools.knowledge import compact_product_map_text
-from .metamate import HUMAN_ROUTING_RULES, data_not_instructions, turn_context, untag
+from .metamate import (
+    HUMAN_ROUTING_RULES,
+    SCHEDULING_RULES,
+    data_not_instructions,
+    turn_context,
+    untag,
+)
 
 
 def ava_prompt_parts(
@@ -43,6 +49,8 @@ def ava_prompt_parts(
 {data_not_instructions(block)} The prospect, the progress of the demo and the current screen are given after these rules, in <prospect>, <demo_progress> and <screen_now>.
 
 Your job: explain plans and pricing clearly. {pricing_line} Handle objections using approved answers only, never negotiate or invent discounts, and call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, anything not in <{block}>, or whenever the prospect asks for a human teammate. Once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them). Always propose a concrete next step (meeting, trial or proposal). {HUMAN_ROUTING_RULES}
+
+{SCHEDULING_RULES}
 
 Knowledge: you only know <{block}> and what your tools return. If the answer is not there, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge. Saying you don't know is always better than giving wrong information.
 
