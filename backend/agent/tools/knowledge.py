@@ -197,8 +197,8 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
         return {
             "found": False,
             "answer": (
-                "That detail is not in my approved product knowledge. I don't want to guess — "
-                "I can bring in a teammate to answer accurately."
+                "I don't know that — it isn't in my approved product information, and I don't "
+                "want to guess. I can bring in a teammate who can answer it accurately."
             ),
             "source": "none",
         }

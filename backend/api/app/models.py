@@ -100,7 +100,7 @@ class Call(SQLModel, table=True):
     room_name: str = Field(index=True, unique=True)
     status: str = Field(default="active", index=True)  # active | ended
     mode: str = "mock"  # livekit | mock
-    language: str = "en-NG"
+    language: str = "en-IN"
     product_id: str | None = Field(default=None, foreign_key="products.id")
     prospect_name: str = ""
     prospect_company: str = ""
@@ -166,7 +166,7 @@ class TranscriptTurn(SQLModel, table=True):
     speaker: str
     role: str  # prospect | metamate | ava | human
     text: str = Field(sa_column=Column(Text, nullable=False))
-    lang: str = "en-NG"
+    lang: str = "en-IN"
     latency_ms: float | None = None
     ts: datetime = Field(
         default_factory=utcnow,

@@ -1,6 +1,6 @@
 # MetaMate — Contextual Conversational Human-in-Loop AI Demo Agent
 
-MetaMate joins live customer video calls, drives the real product via Playwright Chromium with glowing on-screen highlights, converses in Nigerian English, Nigerian Pidgin, Yorùbá, Hausa, Igbo, and Hindi, escalates commercial/legal/complex questions to human specialists in the same room, and produces instant post-call analytics and Naira (₦) proposals.
+MetaMate joins live customer video calls, drives the real product via Playwright Chromium with glowing on-screen highlights, converses in Indian English (default), Nigerian English, Nigerian Pidgin, Yorùbá, Hausa, Igbo, and Hindi, escalates commercial/legal/complex questions to human specialists in the same room, and produces instant post-call analytics and Naira (₦) proposals.
 
 ## Architecture (Frontend & Backend Split)
 
@@ -26,8 +26,9 @@ MetaMate joins live customer video calls, drives the real product via Playwright
 
 3. **Start MetaMate FastAPI Backend (`:8000` or `:8001` if `:8000` is occupied):**
    ```powershell
-   .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend\api --reload --port 8000
+   .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend\api --reload --loop app.loop:proactor_loop --port 8000
    ```
+   Keep `--loop app.loop:proactor_loop` on Windows: with `--reload`, uvicorn otherwise uses an event loop that cannot launch Chromium, and calls show no product screen.
 
 4. **Start MetaMate Web App (`:3000`):**
    ```powershell

@@ -45,7 +45,7 @@ def build_speech_engines(
 ) -> tuple[Any, Any]:
     """Return (stt_plugin, tts_plugin) for the requested language and persona."""
     cfg = config or get_agent_config()
-    code = language if language in SUPPORTED_LANGUAGES else "en-NG"
+    code = language if language in SUPPORTED_LANGUAGES else "en-IN"
 
     if code in {"yo", "ha", "ig"}:
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()

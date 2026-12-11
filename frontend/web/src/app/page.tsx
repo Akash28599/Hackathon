@@ -20,6 +20,47 @@ export default function LandingPage() {
     setModalOpen(true);
   }
 
+  async function launchInstantDemo() {
+    if (launching) return;
+    setLaunching(true);
+    setLaunchError("");
+    try {
+      const res = await apiFetch<{
+        call_id: string;
+        token?: string;
+        livekit_url?: string;
+        prospect_identity?: string;
+      }>("/api/calls", {
+        method: "POST",
+        body: JSON.stringify({
+          prospect_name: "Lagos Prospect",
+          prospect_company: "Victoria Island Demo Co",
+          team_size: 12,
+          language: "en-IN",
+          start_browser: true,
+        }),
+      });
+      if (res.token && res.livekit_url) {
+        sessionStorage.setItem(
+          `metamate_lk_${res.call_id}`,
+          JSON.stringify({
+            token: res.token,
+            url: res.livekit_url,
+            identity: res.prospect_identity ?? "",
+          })
+        );
+      }
+      router.push(`/call/${res.call_id}`);
+    } catch (err) {
+      setLaunchError(
+        err instanceof Error ? err.message : "Could not reach MetaMate API — opening setup modal."
+      );
+      setModalOpen(true);
+    } finally {
+      setLaunching(false);
+    }
+  }
+
   return (
     <div className="min-h-screen bg-[#090910] text-white">
       <LandingNavbar onBookDemo={() => openDemoModal()} />
