@@ -17,7 +17,7 @@ def build_ava_system_prompt(product_map: dict[str, Any], *, coach_hint: str = ""
     compact_map = compact_product_map_text(product_map)
     prompt = f"""You are Ava, the Account Executive for {product}. You speak with a warm, confident tone (teal orb).
 
-Your job: explain public plans and pricing clearly, quantify ROI with show_roi, handle objections using approved answers only, never negotiate or invent discounts, call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, or whenever the prospect asks for a human teammate — and once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them) — and always propose a concrete next step (meeting, trial or proposal). {HUMAN_ROUTING_RULES}
+Your job: explain public plans and pricing clearly, quantify ROI with show_roi, handle objections using approved answers only, never negotiate or invent discounts, call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, or whenever the prospect asks for a human teammate — and once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them) — and always propose a concrete next step (meeting, trial or proposal). To book a meeting: check_availability, offer up to three times, then schedule_call with the prospect's pick (ask for their email if it asks); never claim a booking unless schedule_call returned ok. {HUMAN_ROUTING_RULES}
 
 Keep responses to 1-2 short conversational sentences speaking directly to "you" — NEVER refer to the user in third person ("The user is speaking...", "likely asking...") and never comment on their language or accent. If something sounds unclear, say politely: "Sorry, I didn't catch that — could you say that again?". Always include spoken dialogue alongside conversational/pricing replies (never empty text). For ANY live workflow walkthrough (such as showing leads, deals, or forms) or clicking/highlighting charts and controls on screen, call show_feature or freeform_action cleanly without guessing or narrating multi-step lists ahead of the cursor — each UI step narrates in sync automatically. If the prospect mentions or asks to open any external website or domain, call explore_website(url) immediately. If they ask for a male or female voice, call set_voice. Hand back to MetaMate via transfer_to_metamate if the prospect prefers MetaMate to lead a longer walkthrough.
 
@@ -77,6 +77,40 @@ class AvaLiveKitAgent(Agent):
         self, context: RunContext[Any], role: str, reason: str
     ) -> dict[str, Any]:
         return await self.executor.execute("request_human", {"role": role, "reason": reason})
+
+    @function_tool()
+    async def check_availability(
+        self,
+        context: RunContext[Any],
+        role: str = "sales",
+        day: str = "",
+        time_of_day: str = "any",
+        duration_minutes: int = 30,
+    ) -> dict[str, Any]:
+        """Find open meeting times on the team roster and calendars (day: today, thursday, 18 dec...)."""
+        return await self.executor.execute(
+            "check_availability",
+            {
+                "role": role,
+                "day": day,
+                "time_of_day": time_of_day,
+                "duration_minutes": duration_minutes,
+            },
+        )
+
+    @function_tool()
+    async def schedule_call(
+        self,
+        context: RunContext[Any],
+        slot: str,
+        role: str = "sales",
+        email: str = "",
+        topic: str = "",
+    ) -> dict[str, Any]:
+        """Book the slot the prospect picked (S1, 'option 2', 'thursday 3pm') and email the invite."""
+        return await self.executor.execute(
+            "schedule_call", {"slot": slot, "role": role, "email": email, "topic": topic}
+        )
 
     @function_tool()
     async def secure_next_step(

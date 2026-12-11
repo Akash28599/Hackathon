@@ -391,7 +391,11 @@ class BrowserController:
             interactive = bool(hit.get("interactive"))
             label = str(hit.get("text") or aria or title or testid or "").strip()
 
-        if href and href.startswith(("http://", "https://")) and not is_same_origin(href, self.base_url):
+        if (
+            href
+            and href.startswith(("http://", "https://"))
+            and not is_same_origin(href, self.base_url)
+        ):
             return {
                 "ok": False,
                 "blocked": True,

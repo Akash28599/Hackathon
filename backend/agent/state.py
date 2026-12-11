@@ -70,6 +70,11 @@ class CallState(BaseModel):
     intent_score: int = 35
     handoffs: list[dict[str, Any]] = Field(default_factory=list)
     next_step: dict[str, Any] | None = None
+    # Meeting slots last offered to the prospect (check_availability) and meetings booked
+    offered_slots: list[dict[str, Any]] = Field(default_factory=list)
+    offered_slots_role: str = "sales"
+    pending_meeting_slot: str = ""  # slot chosen before the prospect gave an email
+    meetings: list[dict[str, Any]] = Field(default_factory=list)
     owner: dict[str, Any] | None = None
     current_page: str = "/dashboard"
     language: str = "en-IN"

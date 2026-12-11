@@ -50,6 +50,7 @@ export default function CallRoomPage() {
   const [brainTraces, setBrainTraces] = useState<BrainTraceItem[]>([]);
   const [roiCard, setRoiCard] = useState<RoiOverlay | null>(null);
   const [handoffToast, setHandoffToast] = useState<string | null>(null);
+  const [offeredSlots, setOfferedSlots] = useState<Array<{ id: string; label: string }>>([]);
   const [handoffMeetUrl, setHandoffMeetUrl] = useState<string | null>(null);
   const [humanJoined, setHumanJoined] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(true);
@@ -602,6 +603,17 @@ export default function CallRoomPage() {
           );
           setOrbState("handing_off");
           pushTrace("handoff", `Handoff -> ${person}`, String(data.reason || ""));
+        } else if (msg.type === "availability.offered") {
+          const slots = Array.isArray(data.slots)
+            ? (data.slots as Array<{ id: string; label: string }>)
+            : [];
+          setOfferedSlots(slots.slice(0, 3));
+          pushTrace("tool", "Availability", `${slots.length} open ${String(data.role || "sales")} slots`);
+        } else if (msg.type === "meeting.scheduled") {
+          setOfferedSlots([]);
+          setHandoffMeetUrl(null);
+          setHandoffToast(`Meeting booked with ${String(data.person)} on ${String(data.label)}`);
+          pushTrace("handoff", `Meeting -> ${String(data.person)}`, String(data.label || ""));
         } else if (msg.type === "call.ending") {
           // The agent wrapped up: the prospect's tab ends the call once, for everyone.
           if (participantRole !== "team") void endDemoCall();
@@ -835,6 +847,32 @@ export default function CallRoomPage() {
               Dismiss
             </button>
           </span>
+        </div>
+      )}
+
+      {offeredSlots.length > 0 && (
+        <div
+          data-testid="meeting-slots"
+          className="mx-5 mt-1 rounded-xl bg-[#F8F5FF] border border-[#E9D5FF] px-4 py-2 text-xs text-[#171638] flex flex-wrap items-center gap-2"
+        >
+          <span className="font-semibold">Pick a meeting time:</span>
+          {offeredSlots.map((slot, i) => (
+            <button
+              key={slot.id}
+              type="button"
+              onClick={() => void sendProspectMessage(`Book option ${i + 1}`)}
+              className="px-2.5 py-1 rounded-md bg-white border border-[#702CF5]/40 hover:bg-[#702CF5] hover:text-white font-semibold transition"
+            >
+              {slot.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={() => setOfferedSlots([])}
+            className="ml-auto text-[#525072] hover:text-[#171638] font-medium"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 

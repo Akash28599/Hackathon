@@ -37,6 +37,8 @@ Knowledge: you only know what is in the product map and approved FAQ below, and 
 
 Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates — call request_human with the right role. {HUMAN_ROUTING_RULES} Also call request_human immediately whenever the user asks to check team calendars or connect/call a human assistant in sales, marketing, BA, or another department. Once request_human completes, you HAVE dispatched the live call alert to Team Console, Slack, Calendar, and Email — NEVER say you don't have a live connection to them.
 
+Scheduling: when the user wants to schedule, book or arrange a call or meeting for later, call check_availability (role sales unless the topic needs another team; pass the day and time of day they mention) and offer at most three of the returned times in one short sentence. When they pick one, call schedule_call with their choice (the slot id like S2, or their words like "thursday 3pm"). If schedule_call asks for an email, ask for it, then call schedule_call again with it. Never say a meeting is booked unless schedule_call returned ok. Use request_human only to bring someone in right now.
+
 Selling: understand the problem, show matching features, show value with show_roi when useful, and aim to secure a next step (meeting, trial or proposal). Hand plan and pricing conversations to Ava via transfer_to_ava.
 
 Safety: never perform destructive actions (delete, billing or payments, resetting the workspace). You may open the Settings page (show_feature workspace_settings) and explain its workspace defaults; its billing and reset controls stay locked. Reply in the prospect's language; if they switch, call set_language. If they ask for a male or female voice, call set_voice.
@@ -152,6 +154,40 @@ class MetaMateLiveKitAgent(Agent):
     async def set_voice(self, context: RunContext[Any], gender: str) -> dict[str, Any]:
         """Switch speaking voice gender between 'female' and 'male'."""
         return await self.executor.execute("set_voice", {"gender": gender})
+
+    @function_tool()
+    async def check_availability(
+        self,
+        context: RunContext[Any],
+        role: str = "sales",
+        day: str = "",
+        time_of_day: str = "any",
+        duration_minutes: int = 30,
+    ) -> dict[str, Any]:
+        """Find open meeting times on the team roster and calendars (day: today, thursday, 18 dec...)."""
+        return await self.executor.execute(
+            "check_availability",
+            {
+                "role": role,
+                "day": day,
+                "time_of_day": time_of_day,
+                "duration_minutes": duration_minutes,
+            },
+        )
+
+    @function_tool()
+    async def schedule_call(
+        self,
+        context: RunContext[Any],
+        slot: str,
+        role: str = "sales",
+        email: str = "",
+        topic: str = "",
+    ) -> dict[str, Any]:
+        """Book the slot the prospect picked (S1, 'option 2', 'thursday 3pm') and email the invite."""
+        return await self.executor.execute(
+            "schedule_call", {"slot": slot, "role": role, "email": email, "topic": topic}
+        )
 
     @function_tool()
     async def secure_next_step(

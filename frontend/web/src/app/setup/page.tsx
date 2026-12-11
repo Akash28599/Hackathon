@@ -27,6 +27,10 @@ interface EditableTeamMember {
   calendar_id: string;
   slack_handle: string;
   is_available: boolean;
+  timezone?: string;
+  work_days?: string;
+  work_start?: string;
+  work_end?: string;
 }
 
 interface SetupPayload {
@@ -195,6 +199,8 @@ export default function SetupPage() {
       setSaveToast("Saved Team Roster & Calendar IDs to PostgreSQL");
       await loadSetup();
       setTimeout(() => setSaveToast(""), 3000);
+    } catch (err) {
+      setSaveToast(err instanceof Error ? err.message : "Could not save the roster");
     } finally {
       setSavingTeam(false);
     }
@@ -210,6 +216,10 @@ export default function SetupPage() {
         calendar_id: "",
         slack_handle: "",
         is_available: true,
+        timezone: "",
+        work_days: "mon,tue,wed,thu,fri",
+        work_start: "09:00",
+        work_end: "18:00",
       },
     ]);
   }
@@ -505,7 +515,7 @@ export default function SetupPage() {
                 />
                 <input
                   value={m.calendar_id}
-                  placeholder="Google Calendar ID"
+                  placeholder="Google Calendar ID (shared publicly)"
                   onChange={(e) =>
                     setTeamDraft((prev) =>
                       prev.map((row, i) =>
@@ -515,6 +525,30 @@ export default function SetupPage() {
                   }
                   className="md:col-span-3 rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5 text-[#525072]"
                 />
+                <div className="md:col-span-12 flex flex-wrap items-center gap-2 text-[#525072]">
+                  <span className="font-semibold">Roster</span>
+                  {(
+                    [
+                      ["work_days", "mon,tue,wed,thu,fri", "Work days", "w-48"],
+                      ["work_start", "09:00", "Start (HH:MM)", "w-20"],
+                      ["work_end", "18:00", "End (HH:MM)", "w-20"],
+                      ["timezone", "Timezone (e.g. Asia/Kolkata)", "Timezone", "w-48"],
+                    ] as const
+                  ).map(([field, placeholder, label, width]) => (
+                    <input
+                      key={field}
+                      aria-label={`${label} for ${m.name || "member"}`}
+                      value={m[field] ?? ""}
+                      placeholder={placeholder}
+                      onChange={(e) =>
+                        setTeamDraft((prev) =>
+                          prev.map((row, i) => (i === idx ? { ...row, [field]: e.target.value } : row))
+                        )
+                      }
+                      className={`${width} rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5`}
+                    />
+                  ))}
+                </div>
                 <div className="md:col-span-2 flex items-center justify-end gap-2">
                   <button
                     type="button"

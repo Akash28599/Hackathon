@@ -59,7 +59,8 @@ _BLOCKED_ACTION_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _COMPILED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (label, re.compile(unicodedata.normalize("NFC", pattern))) for label, pattern in _BLOCKED_ACTION_RULES
+    (label, re.compile(unicodedata.normalize("NFC", pattern)))
+    for label, pattern in _BLOCKED_ACTION_RULES
 )
 
 # Kept for callers that only need the rule names.

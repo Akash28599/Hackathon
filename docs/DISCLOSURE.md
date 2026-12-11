@@ -12,7 +12,7 @@ This document tracks all external libraries, third-party APIs/services, and AI-a
 | Deepgram / Cartesia / ElevenLabs | English & Pidgin STT/TTS | M3–M14 | Optional; captions/browser Web Speech fallback when empty |
 | Spitch API | Yoruba (`yo`), Hausa (`ha`), Igbo (`ig`) STT & TTS | M12 | Custom LiveKit plugin wrapper + `livekit-plugins-spitch` |
 | Sarvam AI | Hindi (`hi-IN`) STT & TTS | M12 | Custom LiveKit plugin wrapper + `livekit-plugins-sarvam` |
-| Google Calendar API | Service-account `freebusy.query` and `events.insert` for human handoffs | M7 | Mock schedule check when service account JSON absent |
+| Google Calendar API (API key) | Read-only `freeBusy` / `events.list` on teammates' public calendars; bookings are stored in Postgres and invites sent by email (.ics) | M7 | Team roster hours + booked meetings when no key is set |
 | Slack Incoming Webhooks | Block Kit handoff briefing cards with "Join call" action | M7 | Mock card logged & displayed in `/team` when webhook empty |
 | Resend / Langfuse (optional) | Transactional follow-up email & LLM observability | M10 | Configured via env vars |
 
@@ -39,7 +39,7 @@ This document tracks all external libraries, third-party APIs/services, and AI-a
 | `openai` | `3.66.0` | OpenAI-compatible client for Groq / OpenRouter / Gemini |
 | `anthropic` | `1.17.0` | Anthropic SDK with prompt caching |
 | `google-genai` | `3.9.0` | Gemini client |
-| `google-api-python-client` / `google-auth` | `2.204.0` / `2.63.4` | Google Calendar free/busy and event creation |
+| `google-auth` | `2.63.4` | Dependency of the Gemini client (no Google service account is used) |
 | `spitch` | `1.54.0` | Spitch West African speech SDK |
 | `beautifulsoup4` | `4.15.0` | HTML parsing helper |
 | `pillow` / `numpy` | `13.0.0` / `2.4.6` | Screencast JPEG-to-RGBA frame conversion |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 from collections.abc import AsyncIterator
@@ -28,7 +29,16 @@ logger = logging.getLogger(__name__)
 DbTarget = Literal["direct", "pooler"]
 
 _CREDENTIALS_RE = re.compile(r"://([^/@\s]+)@")
-_CONNECT_TIMEOUT_SECONDS = 5.0
+# Remote poolers (e.g. Supabase in another region) can take 3-5s just for the TLS +
+# auth handshake, so 5s caused spurious timeouts. Override with DB_CONNECT_TIMEOUT_SECONDS.
+# (table, column DDL) added after the first release; applied idempotently by ensure_schema
+_ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("team_members", "timezone VARCHAR NOT NULL DEFAULT ''"),
+    ("team_members", "work_days VARCHAR NOT NULL DEFAULT 'mon,tue,wed,thu,fri'"),
+    ("team_members", "work_start VARCHAR NOT NULL DEFAULT '09:00'"),
+    ("team_members", "work_end VARCHAR NOT NULL DEFAULT '18:00'"),
+)
+_CONNECT_TIMEOUT_SECONDS = float(os.environ.get("DB_CONNECT_TIMEOUT_SECONDS", "20"))
 
 
 class DbHealthStatus(BaseModel):
@@ -280,8 +290,43 @@ class DatabaseManager:
 
         async with self._engine.begin() as conn:
             await conn.run_sync(SQLModel.metadata.create_all)
-            if self._engine.dialect.name == "postgresql":
-                for table_name in SQLModel.metadata.tables:
+
+        if self._engine.dialect.name == "postgresql":
+            # ALTER TABLE takes an exclusive lock. Only alter what actually needs it, one table
+            # per short transaction, so a second process starting up (uvicorn --reload) or
+            # live queries cannot deadlock against a lock held across every table.
+            for table_name, column_ddl in _ADDED_COLUMNS:
+                column = column_ddl.split()[0]
+                async with self._engine.begin() as conn:
+                    exists = (
+                        await conn.execute(
+                            text(
+                                "SELECT 1 FROM information_schema.columns WHERE table_schema = "
+                                "'public' AND table_name = :t AND column_name = :c"
+                            ),
+                            {"t": table_name, "c": column},
+                        )
+                    ).first()
+                    if exists is None:
+                        await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+                        await conn.execute(
+                            text(
+                                f'ALTER TABLE public."{table_name}" '
+                                f"ADD COLUMN IF NOT EXISTS {column_ddl}"
+                            )
+                        )
+            async with self._engine.begin() as conn:
+                rows = await conn.execute(
+                    text(
+                        "SELECT c.relname FROM pg_class c JOIN pg_namespace n "
+                        "ON n.oid = c.relnamespace WHERE n.nspname = 'public' "
+                        "AND c.relkind = 'r' AND NOT c.relrowsecurity"
+                    )
+                )
+                missing_rls = {r[0] for r in rows} & set(SQLModel.metadata.tables)
+            for table_name in sorted(missing_rls):
+                async with self._engine.begin() as conn:
+                    await conn.execute(text("SET LOCAL lock_timeout = '10s'"))
                     await conn.execute(
                         text(f'ALTER TABLE public."{table_name}" ENABLE ROW LEVEL SECURITY')
                     )

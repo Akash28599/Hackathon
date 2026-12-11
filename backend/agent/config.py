@@ -84,7 +84,9 @@ class AgentConfig(BaseSettings):
     slack_webhook_url: SecretStr = SecretStr("")
     # Teams channel "Workflows" webhook (Post to a channel when a webhook request is received)
     teams_webhook_url: SecretStr = SecretStr("")
-    google_service_account_file: str = "./secrets/google-service-account.json"
+    # Google Calendar is read with an API key (no service account): teammates' calendars must be
+    # shared publicly with at least "See only free/busy". Bookings are stored in our database.
+    google_calendar_api_key: SecretStr = SecretStr("")
     google_calendar_ids: str = ""
     resend_api_key: SecretStr = SecretStr("")
     email_from: str = ""
@@ -153,6 +155,10 @@ class AgentConfig(BaseSettings):
                 target_logger.warning("SLACK_WEBHOOK_URL missing – using mock Slack cards")
             if not _has_secret(self.teams_webhook_url):
                 target_logger.warning("TEAMS_WEBHOOK_URL missing – using mock Teams alerts")
+            if not _has_secret(self.google_calendar_api_key):
+                target_logger.warning(
+                    "GOOGLE_CALENDAR_API_KEY missing – scheduling uses team roster + booked meetings only"
+                )
             if self.stt_provider.strip().lower() == "nvidia":
                 target_logger.info(
                     "STT_PROVIDER=nvidia configured – WebSocket STT using Deepgram Nova-3 live fallback"

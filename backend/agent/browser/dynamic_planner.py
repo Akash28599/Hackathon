@@ -663,7 +663,9 @@ async def resolve_broken_skill_step(
     safe_elements: list[dict[str, Any]] = []
     for el in elements:
         label = " ".join(
-            str(el.get(k) or "").strip() for k in ("text", "aria", "title", "testid", "href") if el.get(k)
+            str(el.get(k) or "").strip()
+            for k in ("text", "aria", "title", "testid", "href")
+            if el.get(k)
         )
         if check_action_allowed(label, safe=False, require_label=True).allowed:
             safe_elements.append(el)

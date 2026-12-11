@@ -76,6 +76,8 @@ _SENTENCE_END_RE = re.compile(r"(?<=[.!?।])\s+")
 def _first_sentences(text: str, count: int) -> str:
     parts = [p for p in _SENTENCE_END_RE.split(text.strip()) if p]
     return " ".join(parts[:count]) if parts else text
+
+
 _DESTRUCTIVE_REFUSAL = (
     "I can't delete or change data in this demo; a guardrail locks that. I can show you how "
     "your team manages leads safely instead, or bring in a teammate."
@@ -102,17 +104,10 @@ def _interpreter_intro_text(member_name: str, member_role: str, lang: str) -> st
     role_clean = member_role.strip() or "Sales"
     templates = {
         "hi": (
-            f"{role_clean} से {member_name} कॉल में जुड़ गए हैं। "
-            "मैं आप दोनों के बीच हर बात का अनुवाद करूँगी।"
+            f"{role_clean} से {member_name} कॉल में जुड़ गए हैं। मैं आप दोनों के बीच हर बात का अनुवाद करूँगी।"
         ),
-        "yo": (
-            f"{member_name} láti {role_clean} ti darapọ̀ mọ́ wa. "
-            "N ó ṣe ìtumọ̀ láàárín yín."
-        ),
-        "ha": (
-            f"{member_name} daga {role_clean} ya shigo kiran. "
-            "Zan fassara magana tsakanin ku."
-        ),
+        "yo": (f"{member_name} láti {role_clean} ti darapọ̀ mọ́ wa. N ó ṣe ìtumọ̀ láàárín yín."),
+        "ha": (f"{member_name} daga {role_clean} ya shigo kiran. Zan fassara magana tsakanin ku."),
         "ig": (
             f"{member_name} si {role_clean} abanyela na mkparịta ụka a. "
             "Aga m atụgharị asụsụ n'etiti unu."
@@ -662,6 +657,11 @@ class ConversationSession:
             llm_messages = [dict(m) for m in history]
             if llm_messages and llm_messages[-1]["role"] == "user":
                 screen_note = f"Current screen: {self.state.current_page}"
+                if self.state.offered_slots:
+                    offered = "; ".join(
+                        f"{s['id']}={s['label']}" for s in self.state.offered_slots[:6]
+                    )
+                    screen_note = f"{screen_note} | Meeting slots offered: {offered}"
                 if hint_for_turn:
                     screen_note = f"Coach hint: {hint_for_turn} | {screen_note}"
                 if self.browser is not None and self.browser.page is not None:
@@ -682,6 +682,10 @@ class ConversationSession:
                     "prospect": {**self.state.prospect, "voice_gender": prev_voice},
                     "has_introduced": self._has_introduced,
                     "product_map": self.product_map,
+                    "scheduling": {
+                        "offered": bool(self.state.offered_slots),
+                        "pending_slot": self.state.pending_meeting_slot,
+                    },
                 },
             )
             if not result.text and not result.tool_calls:
@@ -692,6 +696,10 @@ class ConversationSession:
                     prospect={**self.state.prospect, "voice_gender": prev_voice},
                     has_introduced=self._has_introduced,
                     product_map=self.product_map,
+                    scheduling={
+                        "offered": bool(self.state.offered_slots),
+                        "pending_slot": self.state.pending_meeting_slot,
+                    },
                 )
         if destructive_request:
             kept = [tc for tc in result.tool_calls if tc.name not in _BROWSER_TOOLS]
@@ -1181,9 +1189,7 @@ class ConversationSession:
                         "me to walk through any section here."
                     )
                 else:
-                    note = (
-                        f"You clicked {label} — go ahead and try it out or ask me if you have a question."
-                    )
+                    note = f"You clicked {label} — go ahead and try it out or ask me if you have a question."
                 turn = self.state.add_transcript_turn(
                     speaker="Ava" if self.state.active_agent == "ava" else "MetaMate",
                     role=self.state.active_agent,
@@ -1242,7 +1248,9 @@ class ConversationSession:
 
     def _native_voice_missing(self, lang: str) -> bool:
         """Yoruba, Hausa and Igbo replies have no voice without Spitch: captions only."""
-        return lang in {"yo", "ha", "ig"} and not self.config.spitch_api_key.get_secret_value().strip()
+        return (
+            lang in {"yo", "ha", "ig"} and not self.config.spitch_api_key.get_secret_value().strip()
+        )
 
     async def _maybe_warn_tts_unavailable(self, lang: str) -> bool:
         """Emit a single warning per unavailable language so captions-only mode stays explicit."""
@@ -1302,7 +1310,9 @@ class ConversationSession:
                     "member_role": role_label,
                 },
             )
-            english_intro = f"{member_name} from {role_label} has joined. I'll translate between you."
+            english_intro = (
+                f"{member_name} from {role_label} has joined. I'll translate between you."
+            )
             prospect_intro = _interpreter_intro_text(member_name, role_label, prospect_lang)
             voice_gender = normalize_voice_gender(self.state.voice_gender)
             speech = await self._synthesize_first(
@@ -1397,7 +1407,9 @@ class ConversationSession:
             ),
             audience="team",
         )
-        await self.bus.emit("transcript.turn", {**briefing_turn, "audio_b64": None, "audio_mime": ""})
+        await self.bus.emit(
+            "transcript.turn", {**briefing_turn, "audio_b64": None, "audio_mime": ""}
+        )
         return {"intro": intro, "turn": turn, "interpreter_mode": False}
 
     async def _interpret_turn(
@@ -1518,7 +1530,9 @@ class ConversationSession:
         )
 
         if role_norm == "team" and audio_b64:
-            await self.bus.emit("orb.state", {"state": "speaking", "agent": self.state.active_agent})
+            await self.bus.emit(
+                "orb.state", {"state": "speaking", "agent": self.state.active_agent}
+            )
         else:
             await self.bus.emit("orb.state", {"state": "idle", "agent": self.state.active_agent})
 
@@ -1909,7 +1923,9 @@ class ConversationSession:
             return True
         deferred = self._is_deferred_text(lower)
         ran_lookup = any(
-            o["tool"] in {"answer_from_knowledge", "explore_website"} for o in tool_outputs
+            o["tool"]
+            in {"answer_from_knowledge", "explore_website", "check_availability", "schedule_call"}
+            for o in tool_outputs
         )
         ran_dynamic_ui = any(o["tool"] == "freeform_action" for o in tool_outputs)
         failed_action = any(

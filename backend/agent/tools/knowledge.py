@@ -310,7 +310,10 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
     content = {
         w
         for w in _tokens(question)
-        if len(w) > 2 and w not in _STOPWORDS and w not in _GENERIC_WORDS and w not in product_tokens
+        if len(w) > 2
+        and w not in _STOPWORDS
+        and w not in _GENERIC_WORDS
+        and w not in product_tokens
     }
     if not content or _NEGOTIATION_RE.search(question):
         return _not_found()
@@ -322,7 +325,9 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
     faq_need = 1 if n <= 1 else max(2, -(-3 * n // 5))
     min_score = 2 if n >= 3 else 1
     plans: list[dict[str, Any]] = list(product_map.get("plans") or [])
-    plan_source = "from public pricing" if product_map.get("mode") == "external" else "approved_plans"
+    plan_source = (
+        "from public pricing" if product_map.get("mode") == "external" else "approved_plans"
+    )
 
     def _names_ok(hay: set[str]) -> bool:
         return named <= hay
@@ -334,7 +339,9 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
                 if str(obj.get("type", "")).lower() == "price" and obj.get("approved_answer"):
                     return _found(str(obj["approved_answer"]), "approved_objections")
         plan_hays = [
-            _tokens(f"{p.get('name', '')} {p.get('public_price', '')} {' '.join(p.get('includes') or [])}")
+            _tokens(
+                f"{p.get('name', '')} {p.get('public_price', '')} {' '.join(p.get('includes') or [])}"
+            )
             for p in plans
         ]
         if named and not any(_names_ok(h) for h in plan_hays):
