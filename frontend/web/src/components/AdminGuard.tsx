@@ -40,9 +40,9 @@ export function AdminGuard({ children }: { children: React.ReactNode }) {
   if (token && verifiedToken === token) return <>{children}</>;
 
   return (
-    <div className="min-h-[60vh] flex items-center justify-center text-sm text-[#A5A2B5]">
-      <span className="flex items-center gap-2">
-        <Lock className="h-4 w-4" />
+    <div className="min-h-[60vh] flex items-center justify-center text-sm text-[#525072] bg-[#FFFEFA]">
+      <span className="flex items-center gap-2 rounded-xl bg-white border border-[#E9D5FF] px-4 py-2.5 shadow-xs">
+        <Lock className="h-4 w-4 text-[#702CF5]" />
         {error && token ? `Could not verify admin session (${error}).` : "Checking admin access…"}
       </span>
     </div>

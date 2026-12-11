@@ -27,8 +27,8 @@ function OrbMeshes({ state, persona, audioLevel = 0.2 }: OrbProps) {
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
-  const primaryColor = persona === "ava" ? "#14B8A6" : "#A66BFF";
-  const emissiveColor = persona === "ava" ? "#0D9488" : "#7C3AED";
+  const primaryColor = persona === "ava" ? "#14B8A6" : "#702CF5";
+  const emissiveColor = persona === "ava" ? "#0D9488" : "#5B21B6";
 
   useFrame(({ clock }) => {
     if (hidden) return;

@@ -78,9 +78,9 @@ export default function DealsPage() {
       subtitle="Move deals from Discovery to Closed Won and update live forecasts in PostgreSQL"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="min-h-6 text-xs font-medium text-emerald-700">
+        <div className="min-h-6 text-xs font-semibold text-[#171638]">
           {notice && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-[#FFFBEB] border border-[#FFD21F] px-3 py-1">
               <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
               {notice}
             </span>
@@ -91,7 +91,7 @@ export default function DealsPage() {
           aria-label="Create New Deal"
           type="button"
           onClick={() => setShowModal(true)}
-          className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium flex items-center gap-2"
+          className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white px-4 py-2 text-sm font-semibold flex items-center gap-2 shadow-sm transition"
         >
           <Plus className="h-4 w-4" />
           New Deal
@@ -103,29 +103,31 @@ export default function DealsPage() {
           const stageDeals = deals.filter((d) => d.stage === stage);
           const stageTotal = stageDeals.reduce((sum, d) => sum + d.valueNgn, 0);
           return (
-            <div key={stage} className="rounded-xl bg-slate-100/80 border border-slate-200 p-4 min-h-[400px]">
+            <div key={stage} className="rounded-2xl bg-[#F8F5FF] border border-[#E9D5FF] p-4 min-h-[400px]">
               <div className="flex items-center justify-between mb-1">
-                <h2 className="font-semibold text-sm text-slate-800">{stage}</h2>
-                <span className="text-xs rounded-full bg-white px-2 py-0.5 border border-slate-200 text-slate-600">
+                <h2 className="font-bold text-sm text-[#171638]">{stage}</h2>
+                <span className="text-xs font-semibold rounded-full bg-white px-2.5 py-0.5 border border-[#E9D5FF] text-[#702CF5]">
                   {stageDeals.length}
                 </span>
               </div>
-              <div className="text-xs font-medium text-slate-500 mb-3">
+              <div className="text-xs font-semibold text-[#525072] mb-3">
                 ₦{(stageTotal / 1_000_000).toFixed(1)}M total
               </div>
               <div className="space-y-3">
                 {stageDeals.map((deal, idx) => (
-                  <div key={deal.id} className="rounded-lg bg-white border border-slate-200 p-4 shadow-xs">
-                    <div className="font-medium text-sm text-slate-900">{deal.title}</div>
-                    <div className="text-xs text-slate-500 mt-0.5">
+                  <div key={deal.id} className="rounded-xl bg-white border border-[#171638]/[0.08] hover:border-[#702CF5]/40 p-4 shadow-xs transition">
+                    <div className="font-semibold text-sm text-[#171638]">{deal.title}</div>
+                    <div className="text-xs text-[#525072] mt-0.5">
                       {deal.company} · {deal.region || "Lagos"}
                     </div>
-                    <div className="text-[11px] text-slate-400 mt-0.5">Owner: {deal.owner}</div>
+                    <div className="text-[11px] text-[#525072]/80 mt-0.5">Owner: {deal.owner}</div>
                     <div className="mt-3 flex items-center justify-between">
-                      <span className="text-sm font-semibold text-slate-900">
+                      <span className="text-sm font-bold text-[#171638]">
                         ₦{deal.valueNgn.toLocaleString()}
                       </span>
-                      <span className="text-xs text-slate-500">{deal.probability}%</span>
+                      <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-[#FFD21F]/35 text-[#171638]">
+                        {deal.probability}%
+                      </span>
                     </div>
                     {stage !== "Closed Won" && (
                       <button
@@ -133,7 +135,7 @@ export default function DealsPage() {
                         aria-label={`Advance ${deal.title} from ${stage} stage`}
                         type="button"
                         onClick={() => void advanceDeal(deal)}
-                        className="mt-3 w-full rounded-md bg-violet-50 hover:bg-violet-100 text-violet-700 text-xs font-medium py-1.5 flex items-center justify-center gap-1"
+                        className="mt-3 w-full rounded-lg bg-[#E9D5FF]/55 hover:bg-[#702CF5] text-[#702CF5] hover:text-white text-xs font-semibold py-1.5 flex items-center justify-center gap-1 transition"
                       >
                         Advance Stage
                         <ArrowRight className="h-3.5 w-3.5" />
@@ -152,52 +154,52 @@ export default function DealsPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Add New Deal"
-          className="fixed inset-0 bg-slate-950/50 flex items-center justify-center p-4 z-50"
+          className="fixed inset-0 bg-[#171638]/45 backdrop-blur-xs flex items-center justify-center p-4 z-50"
         >
-          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-md p-6 shadow-xl">
-            <h2 className="text-lg font-semibold text-slate-900 mb-4">Add New Deal</h2>
+          <div className="bg-white rounded-3xl border border-[#E9D5FF] w-full max-w-md p-6 shadow-2xl">
+            <h2 className="text-lg font-bold text-[#171638] mb-4">Add New Deal</h2>
             <form onSubmit={createDeal} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Deal Title</label>
+                <label className="block text-xs font-semibold text-[#525072] mb-1">Deal Title</label>
                 <input
                   data-testid="deal-title-input"
                   aria-label="Deal Title"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g. Ikoyi Tech Fleet Expansion"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Company</label>
+                <label className="block text-xs font-semibold text-[#525072] mb-1">Company</label>
                 <input
                   data-testid="deal-company-input"
                   aria-label="Deal Company"
                   value={company}
                   onChange={(e) => setCompany(e.target.value)}
                   placeholder="e.g. Ikoyi Logistics Ltd"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Deal Value (₦)</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Deal Value (₦)</label>
                   <input
                     data-testid="deal-value-input"
                     aria-label="Deal Value"
                     type="number"
                     value={valueNgn}
                     onChange={(e) => setValueNgn(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Region</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Region</label>
                   <select
                     aria-label="Deal Region"
                     value={region}
                     onChange={(e) => setRegion(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   >
                     <option value="Lagos">Lagos</option>
                     <option value="Abuja">Abuja</option>
@@ -206,12 +208,12 @@ export default function DealsPage() {
                 </div>
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Owner</label>
+                <label className="block text-xs font-semibold text-[#525072] mb-1">Owner</label>
                 <select
                   aria-label="Deal Owner"
                   value={owner}
                   onChange={(e) => setOwner(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                 >
                   <option value="Joy">Joy (Sales)</option>
                   <option value="Veera">Veera (BA)</option>
@@ -223,7 +225,7 @@ export default function DealsPage() {
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-sm"
+                  className="rounded-xl border border-[#171638]/15 px-4 py-2 text-sm font-medium text-[#171638] hover:bg-[#F8F5FF]"
                 >
                   Cancel
                 </button>
@@ -231,7 +233,7 @@ export default function DealsPage() {
                   data-testid="deal-save-btn"
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium disabled:opacity-60"
+                  className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white px-4 py-2 text-sm font-semibold disabled:opacity-60 transition"
                 >
                   {saving ? "Saving..." : "Save Deal"}
                 </button>

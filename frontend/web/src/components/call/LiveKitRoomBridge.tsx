@@ -57,7 +57,7 @@ function RoomWatcher({
 
   if (!primaryScreen) return null;
   return (
-    <div className="absolute inset-0 z-10 bg-slate-950">
+    <div className="absolute inset-0 z-10 bg-[#F8F5FF]">
       <VideoTrack trackRef={primaryScreen} className="w-full h-full object-contain" />
     </div>
   );

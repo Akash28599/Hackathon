@@ -351,14 +351,14 @@ export default function TeamConsolePage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#171717] text-zinc-100">
+    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
       <AppNav />
 
       <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-white">Team Console — Human-in-Loop</h1>
-            <p className="text-sm text-zinc-400 mt-1">
+            <h1 className="text-2xl font-bold text-[#171638]">Team Console — Human-in-Loop</h1>
+            <p className="text-sm text-[#525072] mt-1">
               Live handoff briefings, AI Coach whisper hints, agent screen commands, and FAQ approvals
             </p>
           </div>
@@ -367,19 +367,19 @@ export default function TeamConsolePage() {
               <button
                 type="button"
                 onClick={() => setRingEnabled((v) => !v)}
-                className={`px-3 py-1 rounded-full border flex items-center gap-1.5 ${
+                className={`px-3 py-1 rounded-full border font-semibold flex items-center gap-1.5 transition ${
                   ringEnabled
-                    ? "bg-teal-500/15 border-teal-500/40 text-teal-300"
-                    : "bg-zinc-900 border-zinc-800 text-zinc-400"
+                    ? "bg-[#FFD21F]/35 border-[#FFD21F] text-[#171638]"
+                    : "bg-white border-[#171638]/12 text-[#525072]"
                 }`}
               >
-                <Volume2 className="h-3.5 w-3.5" />
+                <Volume2 className="h-3.5 w-3.5 text-[#702CF5]" />
                 Ring Sound: {ringEnabled ? "On" : "Muted"}
               </button>
-              <span className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
+              <span className="px-3 py-1 rounded-full bg-white border border-[#E9D5FF] text-[#171638] font-medium">
                 Slack: {data.integrations_mocked.slack ? "Mock Console Mode" : "Live Webhook"}
               </span>
-              <span className="px-3 py-1 rounded-full bg-zinc-900 border border-zinc-800 text-zinc-300">
+              <span className="px-3 py-1 rounded-full bg-[#E9D5FF]/60 border border-[#E9D5FF] text-[#702CF5] font-semibold">
                 Active Calls: {data.active_calls.length}
               </span>
             </div>
@@ -394,25 +394,25 @@ export default function TeamConsolePage() {
             .map((incoming) => (
               <div
                 key={`ring-${incoming.id}`}
-                className="rounded-2xl bg-gradient-to-r from-teal-950/90 via-zinc-900 to-violet-950/90 border border-teal-500/50 p-5 flex flex-wrap items-center justify-between gap-4 shadow-[0_0_32px_rgba(20,184,166,0.22)]"
+                className="rounded-2xl bg-gradient-to-r from-[#F5F0FF] via-white to-[#FFFBEB] border-2 border-[#702CF5] p-5 flex flex-wrap items-center justify-between gap-4 shadow-[0_14px_40px_rgba(112,44,245,0.16)]"
               >
                 <div className="flex items-start gap-3.5">
-                  <div className="h-11 w-11 rounded-full bg-teal-500/20 border border-teal-400/50 flex items-center justify-center shrink-0 animate-pulse">
-                    <PhoneIncoming className="h-5 w-5 text-teal-300" />
+                  <div className="h-11 w-11 rounded-full bg-[#FFD21F] border-2 border-white flex items-center justify-center shrink-0 animate-pulse shadow-sm">
+                    <PhoneIncoming className="h-5 w-5 text-[#171638]" />
                   </div>
                   <div>
-                    <div className="text-xs font-semibold uppercase tracking-wider text-teal-300">
+                    <div className="text-xs font-bold uppercase tracking-wider text-[#702CF5]">
                       Incoming Live Call Handoff · Ringing {incoming.person_name}
                     </div>
-                    <div className="text-base font-bold text-white mt-0.5">
+                    <div className="text-base font-bold text-[#171638] mt-0.5">
                       {incoming.call?.prospect_company || "Live Prospect"} ({incoming.role})
                     </div>
-                    <p className="text-xs text-zinc-300 mt-0.5">{incoming.reason}</p>
+                    <p className="text-xs text-[#525072] mt-0.5">{incoming.reason}</p>
                   </div>
                 </div>
                 <Link
                   href={`/call/${incoming.call_id}?role=team&member=${encodeURIComponent(incoming.person_name || "Joy")}&code=${encodeURIComponent(incoming.team_invite_code || "")}`}
-                  className="rounded-xl bg-teal-500 hover:bg-teal-400 px-5 py-2.5 text-sm font-bold text-zinc-950 flex items-center gap-2 shadow-lg"
+                  className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] px-5 py-2.5 text-sm font-bold text-white flex items-center gap-2 shadow-lg shadow-[#702CF5]/25 transition"
                 >
                   <PhoneIncoming className="h-4 w-4" />
                   Answer & Join Live Call
@@ -426,16 +426,16 @@ export default function TeamConsolePage() {
             {data.team_members.map((m) => (
               <div
                 key={m.id}
-                className="px-3 py-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs flex items-center gap-2"
+                className="px-3 py-1.5 rounded-xl bg-white border border-[#E9D5FF] text-xs flex items-center gap-2 shadow-2xs"
               >
-                <CalendarCheck className="h-3.5 w-3.5 text-zinc-400" />
-                <span className="font-medium text-white">{m.name}</span>
-                <span className="text-zinc-400">({m.role})</span>
+                <CalendarCheck className="h-3.5 w-3.5 text-[#702CF5]" />
+                <span className="font-semibold text-[#171638]">{m.name}</span>
+                <span className="text-[#525072]">({m.role})</span>
                 <span
-                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                     m.is_available !== false
-                      ? "bg-emerald-500/15 text-emerald-300"
-                      : "bg-amber-500/15 text-amber-300"
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-[#FFD21F]/35 text-[#171638] border border-[#FFD21F]"
                   }`}
                 >
                   {m.is_available !== false ? "Free" : "Busy"}
@@ -448,13 +448,13 @@ export default function TeamConsolePage() {
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Incoming Handoffs */}
           <section className="lg:col-span-7 space-y-4">
-            <h2 className="text-base font-semibold text-white flex items-center gap-2">
-              <BellRing className="h-4 w-4 text-teal-400" />
+            <h2 className="text-base font-bold text-[#171638] flex items-center gap-2">
+              <BellRing className="h-4 w-4 text-[#702CF5]" />
               Handoff Queue & Slack Cards
             </h2>
 
             {!data || data.handoffs.length === 0 ? (
-              <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 text-sm text-zinc-400">
+              <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 text-sm text-[#525072] shadow-xs">
                 No handoffs triggered yet. Ask MetaMate about discounts, contracts, or click
                 &ldquo;Talk to a human&rdquo; in a call to see live routing + Slack briefing cards here.
               </div>
@@ -462,43 +462,43 @@ export default function TeamConsolePage() {
               data.handoffs.map((h) => (
                 <div
                   key={h.id}
-                  className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4"
+                  className="rounded-2xl bg-white border border-[#E9D5FF] p-5 space-y-4 shadow-xs"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-2">
-                        <span className="text-sm font-semibold text-white">
+                        <span className="text-sm font-bold text-[#171638]">
                           {h.call?.prospect_company || "Live Prospect"}
                         </span>
-                        <span className="text-xs px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-300 border border-teal-500/30">
+                        <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-[#E9D5FF]/60 text-[#702CF5] border border-[#E9D5FF]">
                           {h.role} · {h.status}
                         </span>
                       </div>
-                      <p className="text-xs text-zinc-400 mt-1">
+                      <p className="text-xs text-[#525072] mt-1">
                         Prospect: {h.call?.prospect_name || "Visitor"} · Intent:{" "}
-                        <strong className="text-zinc-200">{h.call?.intent_score ?? 0}/100</strong>
+                        <strong className="text-[#171638]">{h.call?.intent_score ?? 0}/100</strong>
                       </p>
                     </div>
 
                     <Link
                       href={`/call/${h.call_id}?role=team&member=${encodeURIComponent(h.person_name || "Amaka Okafor")}&code=${encodeURIComponent(h.team_invite_code || "")}`}
-                      className="rounded-xl bg-teal-600 hover:bg-teal-500 px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5"
+                      className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] px-3.5 py-2 text-xs font-semibold text-white flex items-center gap-1.5 shadow-sm transition"
                     >
                       <ExternalLink className="h-3.5 w-3.5" />
                       Join call
                     </Link>
                   </div>
 
-                  <div className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 text-xs space-y-1.5">
-                    <div className="text-zinc-300">
-                      <strong className="text-zinc-100">Question / Reason:</strong> {h.reason}
+                  <div className="rounded-xl bg-[#FFFEFA] border border-[#171638]/10 p-3.5 text-xs space-y-1.5">
+                    <div className="text-[#171638]">
+                      <strong className="text-[#171638]">Question / Reason:</strong> {h.reason}
                     </div>
-                    <div className="text-zinc-400">
-                      <strong className="text-zinc-300">Features seen:</strong>{" "}
+                    <div className="text-[#525072]">
+                      <strong className="text-[#171638]">Features seen:</strong>{" "}
                       {(h.call?.features_shown ?? []).join(", ") || "Discovery"}
                     </div>
                     {h.calendar_slot && (
-                      <div className="text-amber-300">
+                      <div className="rounded-lg bg-[#FFD21F]/25 border border-[#FFD21F] px-2.5 py-1 text-[#171638] font-medium">
                         {/* Only "scheduled" means a real calendar event exists */}
                         {h.status === "scheduled"
                           ? `Calendar busy — booked next free slot: ${h.calendar_slot}`
@@ -509,13 +509,13 @@ export default function TeamConsolePage() {
 
                   <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                     <div className="flex items-center gap-2">
-                      <UserCheck className="h-4 w-4 text-zinc-400" />
-                      <span className="text-xs text-zinc-400">Owner:</span>
+                      <UserCheck className="h-4 w-4 text-[#702CF5]" />
+                      <span className="text-xs text-[#525072]">Owner:</span>
                       <select
                         value={h.team_member_id || ""}
                         disabled={h.id.startsWith("pending-")}
                         onChange={(e) => void assignOwner(h.id, e.target.value)}
-                        className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200"
+                        className="rounded-lg bg-[#FFFEFA] border border-[#171638]/15 px-2.5 py-1.5 text-xs text-[#171638]"
                       >
                         <option value="">Assign owner...</option>
                         {data.team_members.map((m) => (
@@ -525,7 +525,7 @@ export default function TeamConsolePage() {
                         ))}
                       </select>
                     </div>
-                    <span className="text-[11px] text-zinc-500">
+                    <span className="text-[11px] font-medium text-[#525072]">
                       Assigned: {h.person_name || "Unassigned"}
                     </span>
                   </div>
@@ -536,13 +536,13 @@ export default function TeamConsolePage() {
 
           {/* Whisper Panel + Human -> AI Commands */}
           <section className="lg:col-span-5 space-y-5">
-            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-4">
+            <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-4">
               <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                  <Bot className="h-4 w-4 text-violet-400" />
+                <h2 className="text-base font-bold text-[#171638] flex items-center gap-2">
+                  <Bot className="h-4 w-4 text-[#702CF5]" />
                   Live Whisper & Agent Remote
                 </h2>
-                {commandToast && <span className="text-xs text-emerald-400">{commandToast}</span>}
+                {commandToast && <span className="text-xs font-semibold text-emerald-700">{commandToast}</span>}
               </div>
 
               {data && data.active_calls.length > 0 ? (
@@ -550,7 +550,7 @@ export default function TeamConsolePage() {
                   <select
                     value={selectedCallId}
                     onChange={(e) => setSelectedCallId(e.target.value)}
-                    className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-zinc-200"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-xs font-medium text-[#171638]"
                   >
                     {data.active_calls.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -560,7 +560,7 @@ export default function TeamConsolePage() {
                   </select>
 
                   <div>
-                    <div className="text-xs font-medium text-zinc-400 mb-2">
+                    <div className="text-xs font-semibold text-[#525072] mb-2">
                       Command AI to drive screen while you speak:
                     </div>
                     <div className="flex flex-wrap gap-2">
@@ -569,23 +569,23 @@ export default function TeamConsolePage() {
                           key={f.id}
                           type="button"
                           onClick={() => void sendCommand("show_feature", { feature_id: f.id })}
-                          className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-violet-600/20 border border-zinc-800 text-xs text-zinc-200 flex items-center gap-1"
+                          className="px-3 py-1.5 rounded-lg bg-[#FFFEFA] hover:bg-[#F5F0FF] border border-[#E9D5FF] text-xs font-medium text-[#171638] flex items-center gap-1 transition"
                         >
-                          <Play className="h-3 w-3 text-violet-400" />
+                          <Play className="h-3 w-3 text-[#702CF5]" />
                           {f.name}
                         </button>
                       ))}
                       <button
                         type="button"
                         onClick={() => void sendCommand("show_roi")}
-                        className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-teal-600/20 border border-zinc-800 text-xs text-teal-200"
+                        className="px-3 py-1.5 rounded-lg bg-[#FFD21F]/30 hover:bg-[#FFD21F]/50 border border-[#FFD21F] text-xs font-semibold text-[#171638] transition"
                       >
                         Show ROI Overlay
                       </button>
                       <button
                         type="button"
                         onClick={() => void sendCommand("transfer_to_metamate")}
-                        className="px-3 py-1.5 rounded-lg bg-zinc-950 hover:bg-violet-600/20 border border-zinc-800 text-xs text-violet-200"
+                        className="px-3 py-1.5 rounded-lg bg-[#E9D5FF]/60 hover:bg-[#E9D5FF] border border-[#702CF5]/30 text-xs font-semibold text-[#702CF5] transition"
                       >
                         Back to MetaMate
                       </button>
@@ -593,18 +593,18 @@ export default function TeamConsolePage() {
                   </div>
                 </>
               ) : (
-                <p className="text-xs text-zinc-500">
+                <p className="text-xs text-[#525072]">
                   No active call right now — start a demo to control the agent screen remotely.
                 </p>
               )}
 
-              <div className="border-t border-zinc-800 pt-3">
+              <div className="border-t border-[#171638]/[0.08] pt-3">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
-                    <Languages className="h-3.5 w-3.5 text-indigo-400" />
+                  <div className="text-xs font-bold text-[#702CF5] flex items-center gap-1.5">
+                    <Languages className="h-3.5 w-3.5 text-[#702CF5]" />
                     Interpreter (Team-only Captions)
                     {selectedCallId && interpreterCaptionsByCall[selectedCallId] && (
-                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[10px] font-semibold text-indigo-100">
+                      <span className="px-2 py-0.5 rounded-full bg-[#E9D5FF]/70 border border-[#E9D5FF] text-[10px] font-bold text-[#171638]">
                         {formatInterpreterPairBadge(
                           interpreterCaptionsByCall[selectedCallId].srcLang,
                           interpreterCaptionsByCall[selectedCallId].tgtLang
@@ -612,7 +612,7 @@ export default function TeamConsolePage() {
                       </span>
                     )}
                     {selectedCallId && interpreterTtsUnavailableByCall[selectedCallId] && (
-                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] text-amber-200">
+                      <span className="px-2 py-0.5 rounded-full bg-[#FFD21F]/30 border border-[#FFD21F] text-[10px] font-semibold text-[#171638]">
                         beta / captions only
                       </span>
                     )}
@@ -628,10 +628,10 @@ export default function TeamConsolePage() {
                         }));
                         void sendCommand("interpreter_toggle", { enabled: next });
                       }}
-                      className={`px-2.5 py-0.5 rounded-full border text-[10px] font-medium ${
+                      className={`px-2.5 py-0.5 rounded-full border text-[10px] font-semibold transition ${
                         interpreterEnabledByCall[selectedCallId]
-                          ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
-                          : "bg-zinc-950 border-zinc-800 text-zinc-400"
+                          ? "bg-[#702CF5] border-[#702CF5] text-white"
+                          : "bg-[#FFFEFA] border-[#171638]/15 text-[#525072]"
                       }`}
                     >
                       {interpreterEnabledByCall[selectedCallId] ? "Interpreter On" : "Interpreter Off"}
@@ -641,46 +641,46 @@ export default function TeamConsolePage() {
                 {selectedCallId && interpreterCaptionsByCall[selectedCallId] ? (
                   <div
                     data-testid="team-console-interpreter-card"
-                    className="rounded-xl bg-zinc-950 border border-indigo-500/35 p-3 space-y-1 mb-3"
+                    className="rounded-xl bg-[#F8F5FF] border border-[#702CF5]/30 p-3 space-y-1 mb-3"
                   >
-                    <p className="text-base font-semibold text-white leading-snug">
+                    <p className="text-base font-bold text-[#171638] leading-snug">
                       {interpreterCaptionsByCall[selectedCallId].translated}
                     </p>
                     {interpreterCaptionsByCall[selectedCallId].original && (
-                      <p className="text-xs text-zinc-400">
+                      <p className="text-xs text-[#525072]">
                         {interpreterCaptionsByCall[selectedCallId].original}
                       </p>
                     )}
                   </div>
                 ) : (
-                  <p className="text-xs text-zinc-500 mb-3">
+                  <p className="text-xs text-[#525072] mb-3">
                     When a non-English prospect speaks while a teammate is on the call, live English
                     translations appear here.
                   </p>
                 )}
               </div>
 
-              <div className="border-t border-zinc-800 pt-3">
-                <div className="text-xs font-medium text-zinc-400 mb-2 flex items-center gap-1.5">
-                  <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+              <div className="border-t border-[#171638]/[0.08] pt-3">
+                <div className="text-xs font-semibold text-[#171638] mb-2 flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-[#FFD21F] fill-[#FFD21F]" />
                   Coach Whisper Hints (Team-only)
                 </div>
                 <div className="space-y-2 max-h-48 overflow-y-auto">
                   {whispers.length === 0 ? (
-                    <p className="text-xs text-zinc-500">
+                    <p className="text-xs text-[#525072]">
                       Coach analyzes every prospect turn asynchronously and posts hints here.
                     </p>
                   ) : (
                     whispers.map((w) => (
                       <div
                         key={w.id}
-                        className="rounded-lg bg-zinc-950 border border-zinc-800 p-2.5 text-xs"
+                        className="rounded-lg bg-[#FFFEFA] border border-[#E9D5FF] p-2.5 text-xs"
                       >
-                        <div className="flex justify-between text-[10px] text-zinc-500 mb-0.5">
+                        <div className="flex justify-between text-[10px] font-medium text-[#702CF5] mb-0.5">
                           <span>Intent {w.intent_score ?? 0}/100</span>
-                          <span>{w.ts}</span>
+                          <span className="text-[#525072]">{w.ts}</span>
                         </div>
-                        <p className="text-zinc-200">{w.hint_for_human}</p>
+                        <p className="text-[#171638]">{w.hint_for_human}</p>
                       </div>
                     ))
                   )}
@@ -689,38 +689,38 @@ export default function TeamConsolePage() {
             </div>
 
             {/* Learn-from-human Knowledge Suggestions */}
-            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
-              <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                <Lightbulb className="h-4 w-4 text-amber-400" />
+            <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-3">
+              <h2 className="text-base font-bold text-[#171638] flex items-center gap-2">
+                <Lightbulb className="h-4 w-4 text-[#FFD21F]" />
                 Knowledge Suggestions (Human Approval)
               </h2>
-              {suggestionError && <p className="text-xs text-rose-300">{suggestionError}</p>}
+              {suggestionError && <p className="text-xs text-rose-600 font-medium">{suggestionError}</p>}
               {data?.knowledge_suggestions.map((s) => (
                 <div
                   key={s.id}
-                  className="rounded-xl bg-zinc-950 border border-zinc-800 p-3.5 space-y-2 text-xs"
+                  className="rounded-xl bg-[#FFFEFA] border border-[#171638]/10 p-3.5 space-y-2 text-xs"
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div className="font-medium text-zinc-100">{s.question}</div>
+                    <div className="font-semibold text-[#171638]">{s.question}</div>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] ${
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
                         s.status === "approved"
-                          ? "bg-emerald-500/20 text-emerald-300"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
                           : s.status === "rejected"
-                            ? "bg-rose-500/20 text-rose-300"
-                            : "bg-amber-500/20 text-amber-300"
+                            ? "bg-rose-50 text-rose-700 border border-rose-200"
+                            : "bg-[#FFD21F]/30 text-[#171638] border border-[#FFD21F]"
                       }`}
                     >
                       {s.status}
                     </span>
                   </div>
-                  <p className="text-zinc-400">{s.answer}</p>
+                  <p className="text-[#525072]">{s.answer}</p>
                   {s.status === "pending" && (
                     <div className="flex gap-2 pt-1">
                       <button
                         type="button"
                         onClick={() => void reviewSuggestion(s.id, "approved")}
-                        className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-medium flex items-center gap-1"
+                        className="px-3 py-1 rounded-lg bg-[#702CF5] hover:bg-[#5E22D4] text-white font-semibold flex items-center gap-1 transition"
                       >
                         <Check className="h-3.5 w-3.5" />
                         Approve into FAQ
@@ -728,7 +728,7 @@ export default function TeamConsolePage() {
                       <button
                         type="button"
                         onClick={() => void reviewSuggestion(s.id, "rejected")}
-                        className="px-3 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 flex items-center gap-1"
+                        className="px-3 py-1 rounded-lg bg-[#F4F3F8] hover:bg-[#E9D5FF]/50 text-[#171638] font-medium flex items-center gap-1 transition"
                       >
                         <X className="h-3.5 w-3.5" />
                         Reject

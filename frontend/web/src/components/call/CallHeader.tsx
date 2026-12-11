@@ -46,18 +46,18 @@ export function CallHeader({
   onToggleBrain,
 }: CallHeaderProps) {
   return (
-    <header className="h-12 shrink-0 px-5 flex items-center justify-between bg-transparent">
+    <header className="h-12 shrink-0 px-5 flex items-center justify-between bg-white/80 backdrop-blur-md border-b border-[#171638]/[0.07]">
       <div className="flex items-center gap-2.5">
         <span
-          className={`h-2 w-2 rounded-full ${
+          className={`h-2.5 w-2.5 rounded-full ${
             persona === "ava"
-              ? "bg-teal-400"
+              ? "bg-teal-500"
               : persona === "human"
-                ? "bg-emerald-400"
-                : "bg-[#9147FF]"
+                ? "bg-emerald-500"
+                : "bg-[#702CF5]"
           } animate-pulse`}
         />
-        <span className="font-medium text-xs sm:text-sm text-white/90 tracking-tight">
+        <span className="font-bold text-xs sm:text-sm text-[#171638] tracking-tight">
           {persona === "ava"
             ? "Ava · AI Account Executive"
             : persona === "human"
@@ -71,28 +71,28 @@ export function CallHeader({
           <button
             type="button"
             onClick={onEnableAudio}
-            className="px-3 py-1 rounded-full bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white text-xs font-semibold flex items-center gap-1.5 shadow-lg shadow-[#9147FF]/30 animate-pulse"
+            className="px-3 py-1 rounded-full bg-[#702CF5] hover:bg-[#5E22D4] text-white text-xs font-semibold flex items-center gap-1.5 shadow-md shadow-[#702CF5]/25 animate-pulse"
           >
             <Volume2 className="h-3.5 w-3.5" />
             Enable Audio
           </button>
         )}
 
-        <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] font-mono text-white/75">
+        <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#FFFEFA] border border-[#171638]/12 text-[11px] font-mono font-semibold text-[#171638]">
           <span className="h-1.5 w-1.5 rounded-full bg-rose-500 animate-pulse" />
           <span>REC {formatTimer(elapsedSeconds)}</span>
         </div>
 
-        <div className="flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-full px-2.5 py-1">
-          <Globe className="h-3 w-3 text-[#C69AFF]" />
+        <div className="flex items-center gap-1.5 bg-[#FFFEFA] border border-[#E9D5FF] rounded-full px-2.5 py-1">
+          <Globe className="h-3 w-3 text-[#702CF5]" />
           <select
             value={language}
             onChange={(e) => onSwitchLanguage(e.target.value)}
             aria-label="Select demo language"
-            className="bg-transparent text-[11px] text-white/90 focus:outline-none"
+            className="bg-transparent text-[11px] font-medium text-[#171638] focus:outline-none"
           >
             {LANGUAGES.map((l) => (
-              <option key={l.code} value={l.code} className="bg-[#11111B]">
+              <option key={l.code} value={l.code} className="bg-white text-[#171638]">
                 {l.label}
               </option>
             ))}
@@ -100,19 +100,19 @@ export function CallHeader({
         </div>
 
         {onSwitchVoice && (
-          <div className="hidden md:flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-full px-2.5 py-1">
-            <Volume2 className="h-3 w-3 text-[#C69AFF]" />
+          <div className="hidden md:flex items-center gap-1.5 bg-[#FFFEFA] border border-[#E9D5FF] rounded-full px-2.5 py-1">
+            <Volume2 className="h-3 w-3 text-[#702CF5]" />
             <select
               value={voiceGender}
               onChange={(e) => onSwitchVoice(e.target.value === "male" ? "male" : "female")}
               aria-label="Select AI voice gender"
               data-testid="call-voice-select"
-              className="bg-transparent text-[11px] text-white/90 focus:outline-none"
+              className="bg-transparent text-[11px] font-medium text-[#171638] focus:outline-none"
             >
-              <option value="female" className="bg-[#11111B]">
+              <option value="female" className="bg-white text-[#171638]">
                 Female Voice
               </option>
-              <option value="male" className="bg-[#11111B]">
+              <option value="male" className="bg-white text-[#171638]">
                 Male Voice
               </option>
             </select>
@@ -125,10 +125,10 @@ export function CallHeader({
             data-testid="interpreter-toggle"
             onClick={onToggleInterpreter}
             title="Toggle live two-way interpreter"
-            className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition ${
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-semibold flex items-center gap-1.5 transition ${
               interpreterMode
-                ? "bg-indigo-500/25 border-indigo-400/55 text-indigo-100"
-                : "bg-white/[0.04] border-white/[0.08] text-white/65 hover:text-white"
+                ? "bg-[#702CF5] border-[#702CF5] text-white"
+                : "bg-white border-[#171638]/12 text-[#525072] hover:text-[#171638]"
             }`}
           >
             <Languages className="h-3 w-3" />
@@ -142,8 +142,8 @@ export function CallHeader({
           title="Toggle AI Brain Telemetry"
           className={`p-1.5 rounded-full border transition ${
             showBrain
-              ? "bg-[#9147FF]/25 border-[#9147FF]/60 text-[#E9C8FF]"
-              : "bg-white/[0.04] border-white/[0.08] text-white/55 hover:text-white"
+              ? "bg-[#702CF5] border-[#702CF5] text-white shadow-xs"
+              : "bg-white border-[#171638]/12 text-[#525072] hover:text-[#171638] hover:border-[#702CF5]/40"
           }`}
         >
           <Brain className="h-3.5 w-3.5" />

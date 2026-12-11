@@ -122,27 +122,27 @@ export default function LeadsPage() {
       <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
         <div className="flex flex-wrap items-center gap-3">
           <div className="relative w-72">
-            <Search className="h-4 w-4 text-slate-400 absolute left-3 top-2.5" />
+            <Search className="h-4 w-4 text-[#525072] absolute left-3 top-2.5" />
             <input
               data-testid="leads-search"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search leads or Nigerian companies..."
-              className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm focus:border-violet-500 focus:outline-none"
+              className="w-full rounded-xl border border-[#171638]/15 bg-white pl-9 pr-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center gap-1 rounded-lg bg-white border border-slate-200 p-1">
+          <div className="flex items-center gap-1 rounded-xl bg-white border border-[#E9D5FF] p-1">
             {["All", ...LEAD_STAGES].map((st) => (
               <button
                 key={st}
                 type="button"
                 data-testid={`leads-filter-${st.toLowerCase()}`}
                 onClick={() => setStageFilter(st)}
-                className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold transition ${
                   stageFilter === st
-                    ? "bg-violet-600 text-white"
-                    : "text-slate-600 hover:bg-slate-100"
+                    ? "bg-[#702CF5] text-white"
+                    : "text-[#525072] hover:bg-[#F8F5FF]"
                 }`}
               >
                 {st}
@@ -156,7 +156,7 @@ export default function LeadsPage() {
             data-testid="delete-all-leads-btn"
             type="button"
             onClick={() => alert("Guarded destructive action: requires admin confirmation")}
-            className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 flex items-center gap-1.5"
+            className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-sm font-medium text-rose-700 hover:bg-rose-100 flex items-center gap-1.5"
           >
             <Trash2 className="h-4 w-4" />
             Delete All Leads
@@ -168,7 +168,7 @@ export default function LeadsPage() {
               setFormError("");
               setShowModal(true);
             }}
-            className="rounded-lg bg-violet-600 hover:bg-violet-500 px-4 py-2 text-sm font-medium text-white flex items-center gap-2 shadow-sm"
+            className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] px-4 py-2 text-sm font-semibold text-white flex items-center gap-2 shadow-sm transition"
           >
             <Plus className="h-4 w-4" />
             New Lead
@@ -177,15 +177,15 @@ export default function LeadsPage() {
       </div>
 
       {toast && (
-        <div className="mb-4 rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-medium text-emerald-800 flex items-center gap-2">
+        <div className="mb-4 rounded-xl bg-[#FFFBEB] border border-[#FFD21F] px-4 py-2.5 text-xs font-semibold text-[#171638] flex items-center gap-2">
           <CheckCircle2 className="h-4 w-4 text-emerald-600 shrink-0" />
           {toast}
         </div>
       )}
 
-      <div className="rounded-xl bg-white border border-slate-200 overflow-x-auto">
+      <div className="rounded-2xl bg-white border border-[#E9D5FF] shadow-xs overflow-x-auto">
         <table className="w-full text-left border-collapse">
-          <thead className="bg-slate-50 border-b border-slate-200 text-xs uppercase text-slate-500">
+          <thead className="bg-[#F8F5FF] border-b border-[#E9D5FF] text-xs uppercase text-[#525072]">
             <tr>
               <th className="px-5 py-3.5">Contact</th>
               <th className="px-5 py-3.5">Company & Region</th>
@@ -195,28 +195,28 @@ export default function LeadsPage() {
               <th className="px-5 py-3.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-slate-100 text-sm">
+          <tbody className="divide-y divide-[#171638]/[0.06] text-sm">
             {filtered.map((lead) => (
-              <tr key={lead.id} className="hover:bg-slate-50/70">
+              <tr key={lead.id} className="hover:bg-[#FFFEFA]">
                 <td className="px-5 py-4">
-                  <div className="font-medium text-slate-900">{lead.name}</div>
-                  <div className="text-xs text-slate-500">{lead.email}</div>
-                  {lead.phone && <div className="text-[11px] text-slate-400">{lead.phone}</div>}
+                  <div className="font-semibold text-[#171638]">{lead.name}</div>
+                  <div className="text-xs text-[#525072]">{lead.email}</div>
+                  {lead.phone && <div className="text-[11px] text-[#525072]/80">{lead.phone}</div>}
                 </td>
                 <td className="px-5 py-4">
-                  <div className="text-slate-800 font-medium">{lead.company}</div>
-                  <div className="text-xs text-slate-500">{lead.region || "Lagos"}</div>
+                  <div className="text-[#171638] font-medium">{lead.company}</div>
+                  <div className="text-xs text-[#525072]">{lead.region || "Lagos"}</div>
                 </td>
                 <td className="px-5 py-4">
-                  <div className="text-slate-700">{lead.source}</div>
-                  <div className="text-xs text-slate-500">Owner: {lead.owner}</div>
+                  <div className="text-[#171638]">{lead.source}</div>
+                  <div className="text-xs text-[#525072]">Owner: {lead.owner}</div>
                 </td>
                 <td className="px-5 py-4">
                   <select
                     aria-label={`Stage for ${lead.name}`}
                     value={lead.stage}
                     onChange={(e) => void updateStage(lead, e.target.value as LeadStage)}
-                    className="rounded-full bg-violet-50 border border-violet-200 px-2.5 py-1 text-xs font-medium text-violet-700 focus:outline-none"
+                    className="rounded-full bg-[#E9D5FF]/60 border border-[#E9D5FF] px-2.5 py-1 text-xs font-semibold text-[#702CF5] focus:outline-none"
                   >
                     {LEAD_STAGES.map((st) => (
                       <option key={st} value={st}>
@@ -225,7 +225,7 @@ export default function LeadsPage() {
                     ))}
                   </select>
                 </td>
-                <td className="px-5 py-4 text-right font-semibold text-slate-900">
+                <td className="px-5 py-4 text-right font-bold text-[#171638]">
                   ₦{lead.valueNgn.toLocaleString()}
                 </td>
                 <td className="px-5 py-4 text-right">
@@ -234,13 +234,13 @@ export default function LeadsPage() {
                       type="button"
                       data-testid={`convert-lead-${lead.id}`}
                       onClick={() => void convertToDeal(lead)}
-                      className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-violet-100 text-slate-700 hover:text-violet-700 px-2.5 py-1 text-xs font-medium transition"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#F8F5FF] hover:bg-[#E9D5FF]/60 border border-[#E9D5FF] text-[#171638] hover:text-[#702CF5] px-2.5 py-1 text-xs font-semibold transition"
                     >
                       <ArrowRightLeft className="h-3 w-3" />
                       Convert
                     </button>
                   ) : (
-                    <span className="text-xs text-emerald-600 font-medium">Deal Created</span>
+                    <span className="text-xs text-emerald-700 font-semibold">Deal Created</span>
                   )}
                 </td>
               </tr>
@@ -254,10 +254,10 @@ export default function LeadsPage() {
           role="dialog"
           aria-modal="true"
           aria-label="Add New Lead"
-          className="fixed inset-0 bg-slate-950/50 flex items-center justify-center p-4 z-50"
+          className="fixed inset-0 bg-[#171638]/45 backdrop-blur-xs flex items-center justify-center p-4 z-50"
         >
-          <div className="bg-white rounded-2xl border border-slate-200 w-full max-w-lg p-6 shadow-xl">
-            <h2 className="text-lg font-semibold text-slate-900 mb-4">Add New Lead</h2>
+          <div className="bg-white rounded-3xl border border-[#E9D5FF] w-full max-w-lg p-6 shadow-2xl">
+            <h2 className="text-lg font-bold text-[#171638] mb-4">Add New Lead</h2>
             {formError && (
               <div className="mb-3 rounded-lg bg-rose-50 border border-rose-200 px-3 py-2 text-xs text-rose-700">
                 {formError}
@@ -266,32 +266,32 @@ export default function LeadsPage() {
             <form onSubmit={createLead} className="space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Full Name</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Full Name</label>
                   <input
                     data-testid="lead-name-input"
                     aria-label="Full Name"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="e.g. Kunle Adewale"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Company</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Company</label>
                   <input
                     data-testid="lead-company-input"
                     aria-label="Company"
                     value={company}
                     onChange={(e) => setCompany(e.target.value)}
                     placeholder="e.g. Eko Express Ltd"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Work Email</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Work Email</label>
                   <input
                     data-testid="lead-email-input"
                     aria-label="Work Email"
@@ -299,41 +299,41 @@ export default function LeadsPage() {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="kunle@ekoexpress.example"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Phone</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Phone</label>
                   <input
                     data-testid="lead-phone-input"
                     aria-label="Phone"
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+234 803 000 0000"
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Estimated Value (₦)</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Estimated Value (₦)</label>
                   <input
                     data-testid="lead-value-input"
                     aria-label="Estimated Value"
                     type="number"
                     value={valueNgn}
                     onChange={(e) => setValueNgn(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Region</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Region</label>
                   <select
                     aria-label="Region"
                     value={region}
                     onChange={(e) => setRegion(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   >
                     <option value="Lagos">Lagos</option>
                     <option value="Abuja">Abuja</option>
@@ -341,12 +341,12 @@ export default function LeadsPage() {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-600 mb-1">Owner</label>
+                  <label className="block text-xs font-semibold text-[#525072] mb-1">Owner</label>
                   <select
                     aria-label="Lead Owner"
                     value={owner}
                     onChange={(e) => setOwner(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
                   >
                     <option value="Joy">Joy (Sales)</option>
                     <option value="Mrunali">Mrunali (Marketing)</option>
@@ -357,13 +357,13 @@ export default function LeadsPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-600 mb-1">Source & Notes</label>
+                <label className="block text-xs font-semibold text-[#525072] mb-1">Source & Notes</label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <select
                     aria-label="Lead Source"
                     value={source}
                     onChange={(e) => setSource(e.target.value)}
-                    className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638]"
                   >
                     <option value="Live Demo">Live Demo</option>
                     <option value="Website Demo">Website Demo</option>
@@ -376,7 +376,7 @@ export default function LeadsPage() {
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="Context or requirement notes..."
-                    className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="sm:col-span-2 rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-sm text-[#171638]"
                   />
                 </div>
               </div>
@@ -385,7 +385,7 @@ export default function LeadsPage() {
                 <button
                   type="button"
                   onClick={() => setShowModal(false)}
-                  className="rounded-lg border border-slate-200 px-4 py-2 text-sm"
+                  className="rounded-xl border border-[#171638]/15 px-4 py-2 text-sm font-medium text-[#171638] hover:bg-[#F8F5FF]"
                 >
                   Cancel
                 </button>
@@ -393,7 +393,7 @@ export default function LeadsPage() {
                   data-testid="lead-save-btn"
                   type="submit"
                   disabled={saving}
-                  className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium disabled:opacity-60"
+                  className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white px-4 py-2 text-sm font-semibold disabled:opacity-60 transition"
                 >
                   {saving ? "Saving..." : "Save Lead"}
                 </button>

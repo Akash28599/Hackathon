@@ -58,15 +58,15 @@ export function CallControlsBar({
 
   return (
     <footer className="h-14 shrink-0 px-4 flex items-center justify-center bg-transparent">
-      <div className="rounded-full bg-[#151520]/95 border border-white/[0.14] px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl">
+      <div className="rounded-full bg-white/95 border border-[#E9D5FF] px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 shadow-[0_12px_36px_rgba(23,22,56,0.12)] backdrop-blur-xl">
         <button
           type="button"
           onClick={onToggleMic}
           title={micOn ? "Mute Mic" : "Start Mic"}
-          className={`px-3 py-2 rounded-full text-xs font-medium flex items-center gap-1.5 transition ${
+          className={`px-3 py-2 rounded-full text-xs font-semibold flex items-center gap-1.5 transition ${
             micOn
-              ? "bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white shadow-md shadow-[#9147FF]/30"
-              : "bg-white/[0.06] text-white/75 hover:bg-white/[0.12] hover:text-white"
+              ? "bg-[#702CF5] hover:bg-[#5E22D4] text-white shadow-md shadow-[#702CF5]/25"
+              : "bg-[#F8F5FF] text-[#171638] hover:bg-[#E9D5FF]/60"
           }`}
         >
           {micOn ? <Mic className="h-4 w-4" /> : <MicOff className="h-4 w-4" />}
@@ -79,8 +79,8 @@ export function CallControlsBar({
           title={camOn ? "Turn Camera Off" : "Turn Camera On"}
           className={`p-2 rounded-full transition ${
             camOn
-              ? "bg-white/[0.18] text-white"
-              : "bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
+              ? "bg-[#702CF5] text-white"
+              : "bg-[#F8F5FF] text-[#171638] hover:bg-[#E9D5FF]/60"
           }`}
         >
           {camOn ? <Video className="h-4 w-4" /> : <VideoOff className="h-4 w-4" />}
@@ -92,8 +92,8 @@ export function CallControlsBar({
           title={voiceOn ? "Mute AI Voice" : "Unmute AI Voice"}
           className={`p-2 rounded-full transition ${
             voiceOn
-              ? "bg-white/[0.08] text-[#C69AFF] hover:bg-white/[0.14]"
-              : "bg-white/[0.04] text-white/45 hover:text-white"
+              ? "bg-[#E9D5FF]/60 text-[#702CF5] hover:bg-[#E9D5FF]"
+              : "bg-[#F8F5FF] text-[#525072] hover:text-[#171638]"
           }`}
         >
           {voiceOn ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
@@ -104,10 +104,10 @@ export function CallControlsBar({
             type="button"
             onClick={onToggleViewMode}
             title={viewMode === "demo" ? "Switch to 2-Tile Video" : "Show Product Screen"}
-            className={`px-2.5 py-2 rounded-full text-xs font-medium flex items-center gap-1 transition ${
+            className={`px-2.5 py-2 rounded-full text-xs font-semibold flex items-center gap-1 transition ${
               viewMode === "demo"
-                ? "bg-[#9147FF]/25 border border-[#9147FF]/50 text-[#E9C8FF]"
-                : "bg-white/[0.06] text-white/75 hover:bg-white/[0.12] hover:text-white"
+                ? "bg-[#E9D5FF]/70 border border-[#702CF5]/35 text-[#702CF5]"
+                : "bg-[#F8F5FF] text-[#171638] hover:bg-[#E9D5FF]/60"
             }`}
           >
             {viewMode === "demo" ? (
@@ -131,8 +131,8 @@ export function CallControlsBar({
           aria-pressed={showCaptions}
           className={`p-2 rounded-full transition ${
             showCaptions
-              ? "bg-white/[0.16] text-white"
-              : "bg-white/[0.06] text-white/60 hover:text-white"
+              ? "bg-[#E9D5FF]/75 text-[#702CF5]"
+              : "bg-[#F8F5FF] text-[#525072] hover:text-[#171638]"
           }`}
         >
           <Captions className="h-4 w-4" />
@@ -144,8 +144,8 @@ export function CallControlsBar({
           title="Type a Message"
           className={`p-2 rounded-full transition ${
             showTextInput
-              ? "bg-[#9147FF]/30 text-white"
-              : "bg-white/[0.06] text-white/70 hover:bg-white/[0.12] hover:text-white"
+              ? "bg-[#702CF5] text-white"
+              : "bg-[#F8F5FF] text-[#171638] hover:bg-[#E9D5FF]/60"
           }`}
         >
           <MessageSquare className="h-4 w-4" />
@@ -153,7 +153,7 @@ export function CallControlsBar({
 
         <div className="relative">
           {humanMenuOpen && (
-            <div className="absolute bottom-12 right-0 w-44 rounded-xl bg-[#151522] border border-white/[0.16] p-1.5 shadow-2xl z-30">
+            <div className="absolute bottom-12 right-0 w-44 rounded-xl bg-white border border-[#E9D5FF] p-1.5 shadow-2xl z-30">
               {[
                 { role: "sales", label: "Sales Team" },
                 { role: "marketing", label: "Marketing Team" },
@@ -166,7 +166,7 @@ export function CallControlsBar({
                     setHumanMenuOpen(false);
                     onRequestHuman(opt.role);
                   }}
-                  className="w-full text-left px-3 py-1.5 rounded-lg text-xs text-zinc-200 hover:bg-teal-500/20 hover:text-teal-200 transition"
+                  className="w-full text-left px-3 py-1.5 rounded-lg text-xs font-medium text-[#171638] hover:bg-[#E9D5FF]/55 hover:text-[#702CF5] transition"
                 >
                   Check {opt.label}
                 </button>
@@ -178,11 +178,11 @@ export function CallControlsBar({
             onClick={() => setHumanMenuOpen((v) => !v)}
             data-testid="talk-to-human-btn"
             title="Check Team Calendar & Call Human Specialist"
-            className="px-3 py-2 rounded-full bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/40 text-teal-200 text-xs font-medium flex items-center gap-1.5 transition"
+            className="px-3 py-2 rounded-full bg-[#FFD21F]/40 hover:bg-[#FFD21F]/65 border border-[#FFD21F] text-[#171638] text-xs font-bold flex items-center gap-1.5 transition"
           >
             <UserPlus className="h-3.5 w-3.5" />
             <span className="hidden md:inline">Human</span>
-            <ChevronUp className="h-3 w-3 opacity-70" />
+            <ChevronUp className="h-3 w-3 opacity-80" />
           </button>
         </div>
 
@@ -191,7 +191,7 @@ export function CallControlsBar({
           disabled={ending}
           onClick={onEndCall}
           data-testid="end-call-btn"
-          className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 transition shadow-lg shadow-rose-600/25"
+          className="px-4 py-2 rounded-full bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50 transition shadow-md shadow-rose-600/20"
         >
           <PhoneOff className="h-3.5 w-3.5" />
           <span>{ending ? "Ending..." : "End Call"}</span>

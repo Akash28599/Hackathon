@@ -795,7 +795,7 @@ export default function CallRoomPage() {
   const prospectLabel = participantRole === "team" ? memberName : prospectName || "You";
 
   return (
-    <div className="h-screen overflow-hidden bg-[#090910] bg-[radial-gradient(ellipse_at_top_left,_rgba(145,71,255,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(198,154,255,0.12),_transparent_55%)] text-white flex flex-col">
+    <div className="h-screen overflow-hidden bg-[#FFFEFA] bg-[radial-gradient(ellipse_at_top_left,_rgba(255,210,31,0.16),_transparent_52%),radial-gradient(ellipse_at_bottom_right,_rgba(233,213,255,0.55),_transparent_55%)] text-[#171638] flex flex-col">
       <CallHeader
         persona={persona}
         participantRole={participantRole}
@@ -815,9 +815,9 @@ export default function CallRoomPage() {
       />
 
       {handoffToast && (
-        <div className="mx-5 mt-1 rounded-xl bg-teal-500/15 border border-teal-500/40 px-4 py-2 text-xs text-teal-200 flex items-center justify-between">
-          <span className="flex items-center gap-2 font-medium">
-            <UserPlus className="h-4 w-4 text-teal-300" />
+        <div className="mx-5 mt-1 rounded-xl bg-[#FFFBEB] border border-[#FFD21F] px-4 py-2 text-xs text-[#171638] flex items-center justify-between shadow-xs">
+          <span className="flex items-center gap-2 font-semibold">
+            <UserPlus className="h-4 w-4 text-[#702CF5]" />
             {handoffToast}
           </span>
           <span className="flex items-center gap-3 shrink-0">
@@ -826,7 +826,7 @@ export default function CallRoomPage() {
                 href={handoffMeetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-2.5 py-1 rounded-md bg-teal-500/25 border border-teal-400/40 text-teal-100 hover:bg-teal-500/40 font-semibold"
+                className="px-2.5 py-1 rounded-md bg-[#702CF5] text-white hover:bg-[#5E22D4] font-semibold transition"
               >
                 Open Google Meet
               </a>
@@ -837,7 +837,7 @@ export default function CallRoomPage() {
                 setHandoffToast(null);
                 setHandoffMeetUrl(null);
               }}
-              className="text-teal-300 hover:text-white"
+              className="text-[#525072] hover:text-[#171638] font-medium"
             >
               Dismiss
             </button>

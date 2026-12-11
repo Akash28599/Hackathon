@@ -21,28 +21,28 @@ export default function SettingsPage() {
     >
       <div className="max-w-2xl space-y-6">
         {notice && (
-          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-medium text-emerald-800 flex items-center gap-2">
+          <div className="rounded-xl bg-[#FFFBEB] border border-[#FFD21F] px-4 py-3 text-xs font-semibold text-[#171638] flex items-center gap-2">
             <CheckCircle2 className="h-4 w-4 text-emerald-600" />
             {notice}
           </div>
         )}
 
-        <div className="rounded-xl bg-white border border-slate-200 p-6 space-y-3">
-          <h2 className="font-semibold text-base text-slate-900">Workspace Defaults</h2>
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs space-y-3">
+          <h2 className="font-bold text-base text-[#171638]">Workspace Defaults</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
-            <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
-              <div className="text-xs text-slate-500">Default Currency</div>
-              <div className="font-semibold text-slate-900 mt-0.5">Nigerian Naira (₦ NGN)</div>
+            <div className="rounded-xl bg-[#FFFEFA] border border-[#E9D5FF] p-3">
+              <div className="text-xs text-[#525072]">Default Currency</div>
+              <div className="font-bold text-[#171638] mt-0.5">Nigerian Naira (₦ NGN)</div>
             </div>
-            <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
-              <div className="text-xs text-slate-500">Primary Timezone</div>
-              <div className="font-semibold text-slate-900 mt-0.5">Africa/Lagos (WAT · UTC+1)</div>
+            <div className="rounded-xl bg-[#FFFEFA] border border-[#E9D5FF] p-3">
+              <div className="text-xs text-[#525072]">Primary Timezone</div>
+              <div className="font-bold text-[#171638] mt-0.5">Africa/Lagos (WAT · UTC+1)</div>
             </div>
           </div>
         </div>
 
-        <div className="rounded-xl bg-white border border-slate-200 p-6 space-y-3">
-          <h2 className="font-semibold text-base text-slate-900">Pipeline Stage Weights</h2>
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs space-y-3">
+          <h2 className="font-bold text-base text-[#171638]">Pipeline Stage Weights</h2>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
             {[
               { stage: "Discovery", pct: "35%" },
@@ -50,16 +50,16 @@ export default function SettingsPage() {
               { stage: "Negotiation", pct: "80%" },
               { stage: "Closed Won", pct: "100%" },
             ].map((s) => (
-              <div key={s.stage} className="rounded-lg bg-slate-50 border border-slate-100 p-3">
-                <div className="text-slate-500">{s.stage}</div>
-                <div className="font-bold text-violet-700 text-sm mt-0.5">{s.pct}</div>
+              <div key={s.stage} className="rounded-xl bg-[#FFFEFA] border border-[#E9D5FF] p-3">
+                <div className="text-[#525072] font-medium">{s.stage}</div>
+                <div className="font-bold text-[#702CF5] text-sm mt-0.5">{s.pct}</div>
               </div>
             ))}
           </div>
         </div>
 
-        <div className="rounded-xl bg-rose-50 border border-rose-200 p-6">
-          <div className="flex items-center gap-2 text-rose-800 font-semibold mb-2">
+        <div className="rounded-2xl bg-rose-50 border border-rose-200 p-6">
+          <div className="flex items-center gap-2 text-rose-800 font-bold mb-2">
             <ShieldAlert className="h-5 w-5" />
             Billing & Destructive Controls
           </div>
@@ -71,7 +71,7 @@ export default function SettingsPage() {
               data-testid="billing-settings-btn"
               type="button"
               onClick={() => setNotice("Billing management is restricted to Workspace Admins.")}
-              className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-medium text-rose-700"
+              className="rounded-xl border border-rose-300 bg-white px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100/50 transition"
             >
               Manage Billing & Payment
             </button>
@@ -79,7 +79,7 @@ export default function SettingsPage() {
               data-testid="reset-workspace-btn"
               type="button"
               onClick={() => void resetWorkspace()}
-              className="rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 text-sm font-medium"
+              className="rounded-xl bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 text-sm font-semibold transition"
             >
               Reset Workspace Data
             </button>

@@ -77,24 +77,24 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
       role="dialog"
       aria-modal="true"
       aria-label="Start a live MetaMate product demo"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#171638]/45 backdrop-blur-md p-4"
     >
-      <div className="relative w-full max-w-lg rounded-3xl bg-[#11111B] border border-white/15 p-6 sm:p-7 shadow-[0_24px_80px_rgba(145,71,255,0.28)]">
+      <div className="relative w-full max-w-lg rounded-3xl bg-white border border-[#E9D5FF] p-6 sm:p-7 shadow-[0_24px_80px_rgba(112,44,245,0.22)]">
         <button
           type="button"
           onClick={onClose}
           aria-label="Close modal"
-          className="absolute top-4 right-4 rounded-full p-1.5 text-[#A5A2B5] hover:text-white hover:bg-white/10 transition"
+          className="absolute top-4 right-4 rounded-full p-1.5 text-[#525072] hover:text-[#171638] hover:bg-[#F8F5FF] transition"
         >
           <X className="h-4 w-4" />
         </button>
 
-        <div className="flex items-center gap-2 text-xs font-medium text-[#C69AFF] mb-2">
-          <Sparkles className="h-3.5 w-3.5" />
+        <div className="inline-flex items-center gap-1.5 rounded-full bg-[#FFD21F]/25 border border-[#FFD21F] px-2.5 py-1 text-[11px] font-bold text-[#171638] mb-2">
+          <Sparkles className="h-3.5 w-3.5 text-[#702CF5]" />
           Live AI Demo Room · Ready in Seconds
         </div>
-        <h2 className="text-xl font-bold text-white">Start Your Interactive Walkthrough</h2>
-        <p className="text-xs text-[#A5A2B5] mt-1">
+        <h2 className="text-xl font-bold text-[#171638]">Start Your Interactive Walkthrough</h2>
+        <p className="text-xs text-[#525072] mt-1">
           {defaultPlanNote ||
             "MetaMate launches a live Orbit CRM browser, talks in your language, and invites a human specialist whenever needed."}
         </p>
@@ -102,7 +102,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
         <form onSubmit={startDemo} className="space-y-4 mt-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label htmlFor="demo-name" className="block text-xs font-medium text-[#A5A2B5] mb-1">
+              <label htmlFor="demo-name" className="block text-xs font-semibold text-[#171638] mb-1">
                 Your Name
               </label>
               <input
@@ -113,11 +113,11 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Tunde Bakare"
-                className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-[#A5A2B5]/50 focus:border-[#9147FF] focus:outline-none"
+                className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:border-[#702CF5] focus:outline-none"
               />
             </div>
             <div>
-              <label htmlFor="demo-company" className="block text-xs font-medium text-[#A5A2B5] mb-1">
+              <label htmlFor="demo-company" className="block text-xs font-semibold text-[#171638] mb-1">
                 Company
               </label>
               <input
@@ -128,14 +128,14 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
                 placeholder="e.g. Eko Logistics"
-                className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-[#A5A2B5]/50 focus:border-[#9147FF] focus:outline-none"
+                className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:border-[#702CF5] focus:outline-none"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#A5A2B5] mb-1">
+              <label className="block text-xs font-semibold text-[#171638] mb-1">
                 Work Email (optional)
               </label>
               <input
@@ -144,11 +144,11 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="tunde@ekologistics.example"
-                className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-[#A5A2B5]/50 focus:border-[#9147FF] focus:outline-none"
+                className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:border-[#702CF5] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#A5A2B5] mb-1">Team Size</label>
+              <label className="block text-xs font-semibold text-[#171638] mb-1">Team Size</label>
               <input
                 type="number"
                 min={1}
@@ -156,13 +156,13 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 value={teamSize}
                 placeholder="e.g. 12"
                 onChange={(e) => setTeamSize(e.target.value)}
-                className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:border-[#9147FF] focus:outline-none"
+                className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:border-[#702CF5] focus:outline-none"
               />
             </div>
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#A5A2B5] mb-1">
+            <label className="block text-xs font-semibold text-[#171638] mb-1">
               Website or Product URL to Demo (optional — defaults to Orbit CRM)
             </label>
             <input
@@ -171,13 +171,13 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
               value={targetUrl}
               onChange={(e) => setTargetUrl(e.target.value)}
               placeholder="e.g. https://linear.app or leave blank for Orbit CRM"
-              className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-[#A5A2B5]/50 focus:border-[#9147FF] focus:outline-none"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:border-[#702CF5] focus:outline-none"
             />
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#A5A2B5] mb-1.5 flex items-center gap-1.5">
-              <Globe className="h-3.5 w-3.5 text-[#C69AFF]" />
+            <label className="block text-xs font-semibold text-[#171638] mb-1.5 flex items-center gap-1.5">
+              <Globe className="h-3.5 w-3.5 text-[#702CF5]" />
               Preferred Language
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -188,13 +188,13 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                   onClick={() => setLanguage(lang.code)}
                   className={`px-3 py-2 rounded-xl border text-xs font-medium text-left flex items-center justify-between transition ${
                     language === lang.code
-                      ? "bg-[#9147FF]/25 border-[#9147FF] text-white"
-                      : "bg-[#171722] border-white/10 text-[#A5A2B5] hover:border-white/25"
+                      ? "bg-[#E9D5FF]/60 border-[#702CF5] text-[#171638] font-semibold"
+                      : "bg-[#FFFEFA] border-[#171638]/12 text-[#525072] hover:border-[#702CF5]/40"
                   }`}
                 >
                   <span>{lang.label}</span>
                   {lang.beta && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/5 text-[#A5A2B5]">
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#FFD21F]/35 text-[#171638] font-semibold">
                       beta
                     </span>
                   )}
@@ -204,7 +204,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
           </div>
 
           <div>
-            <label className="block text-xs font-medium text-[#A5A2B5] mb-1.5">AI Agent Voice</label>
+            <label className="block text-xs font-semibold text-[#171638] mb-1.5">AI Agent Voice</label>
             <div className="grid grid-cols-3 gap-2">
               {(["default", "female", "male"] as const).map((g) => (
                 <button
@@ -214,8 +214,8 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                   onClick={() => setVoiceGender(g)}
                   className={`px-3 py-2 rounded-xl border text-xs font-medium text-left transition ${
                     voiceGender === g
-                      ? "bg-[#9147FF]/25 border-[#9147FF] text-white"
-                      : "bg-[#171722] border-white/10 text-[#A5A2B5] hover:border-white/25"
+                      ? "bg-[#E9D5FF]/60 border-[#702CF5] text-[#171638] font-semibold"
+                      : "bg-[#FFFEFA] border-[#171638]/12 text-[#525072] hover:border-[#702CF5]/40"
                   }`}
                 >
                   {g === "default" ? "Team Default" : g === "female" ? "Female Voice" : "Male Voice"}
@@ -225,7 +225,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
           </div>
 
           {error && (
-            <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 px-3.5 py-2 text-xs text-rose-300">
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700 font-medium">
               {error}
             </div>
           )}
@@ -234,7 +234,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
             type="submit"
             disabled={starting}
             data-testid="launch-live-demo-submit"
-            className="w-full rounded-xl bg-gradient-to-r from-[#9147FF] to-[#C69AFF] hover:opacity-95 text-white font-semibold py-3 px-5 text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#9147FF]/30 transition disabled:opacity-60"
+            className="w-full rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white font-semibold py-3 px-5 text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#702CF5]/25 transition disabled:opacity-60"
           >
             <Play className="h-4 w-4 fill-current" />
             {starting ? "Launching live browser & AI voice..." : "Launch Live Demo Room"}
