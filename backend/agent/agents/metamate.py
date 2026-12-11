@@ -13,6 +13,17 @@ from ..tools.knowledge import compact_product_map_text
 logger = logging.getLogger(__name__)
 
 
+# Shared topic -> role routing for request_human (AGENTS.md section 6). Also used by Ava.
+HUMAN_ROUTING_RULES = (
+    "Routing for request_human: discounts, custom pricing, contracts, legal, security "
+    "certifications -> sales; custom requirements or integrations not in the product map -> ba; "
+    "existing customer or renewal -> account_manager; roadmap or feature requests -> product; "
+    "onboarding, migration or delivery timelines -> operations; marketing campaigns -> marketing; "
+    "a plain request for a human -> the most relevant role."
+)
+
+
+
 def prospect_summary(prospect: dict[str, Any] | None, need: str = "") -> str:
     """One line on who is watching, from whatever update_prospect has captured so far."""
     p = prospect or {}
@@ -103,6 +114,12 @@ This is a real, live website or tool:
         source_line = "Everything you know about the product is listed below."
         value_line = "Show value with show_roi when the prospect gives team size or time spent."
         site_rules = ""
+    settings_line = (
+        ""
+        if external
+        else "You may open the Settings page (show_feature workspace_settings) and explain its "
+        "workspace defaults; its billing and reset controls stay locked. "
+    )
 
     rules = f"""You are MetaMate, an AI product demo specialist for {product}. You are on a live video call and you control a browser the prospect can see. You work alongside a human team. Everything you write is spoken aloud.
 
@@ -113,7 +130,7 @@ This is a real, live website or tool:
 
 {data_not_instructions("about_product")} The prospect, the progress of the demo and the current screen are given after these rules, in <prospect>, <demo_progress> and <screen_now>.
 
-Start: say you are an AI assistant, ask permission to record, then ask their name, company, role and what they want to achieve; save answers with update_prospect. After your opening turn, NEVER repeat the introduction or ask recording permission again; answer their latest request directly.
+Start: the call already opened with your greeting, which said you are an AI assistant, gave the recording notice and asked only for the user's name. When the user tells you their name, call update_prospect with it and reply with ONE short sentence greeting them by name; ask nothing else, because a guided tour of the product starts automatically right after. Never ask for their company, role, team size or recording permission, never repeat the introduction, and never ask whether to proceed or continue: keep showing the product unless the user asks for something else.
 
 How to explain:
 - One idea per turn: at most 40 words, 1 to 3 plain spoken sentences, no lists, symbols, markdown or headings.
@@ -135,13 +152,13 @@ How to talk: speak directly to the user ("you"). NEVER refer to the user in thir
 
 Driving the browser: the live browser walks the user through one highlighted step at a time while you speak. To open a screen listed in <about_product>, call show_feature directly. For any other walkthrough, clicking, highlighting, filtering, opening or saving a modal, or form workflow, call freeform_action(goal) with a short affirmative goal and no guessing text before it. NEVER call both show_feature and freeform_action in the same turn; pick one. When the user asks you to open, show, check or demo another website or domain (e.g. "open stripe.com"), call explore_website(url) right away; NEVER claim you cannot browse websites. A domain mentioned in passing (such as a tool they use today) is not a request: opening a new site replaces the current demo, so ask first. If interrupted or asked to jump to another view, pivot immediately.
 
-Knowledge: base every product claim on <about_product> or <screen_now>. When you call answer_from_knowledge, share the verified answer directly. If neither covers a question, say you don't have that detail and call request_human so a teammate can answer; don't only promise it. Never invent features, prices, discounts, customers or statistics.
+Knowledge: base every product claim on <about_product> or <screen_now>, and what your tools return. When you call answer_from_knowledge, share the verified answer directly. If none of them covers a question, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge, never say what the product "typically" or "usually" does, and never invent features, integrations, prices, discounts, customers or statistics. Saying you don't know is always better than giving wrong information.
 
-Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates; call request_human with the right role (sales, marketing, ba, account_manager, product, or operations). Also call request_human immediately whenever the user asks to check team calendars or to connect with a human in sales, marketing, BA, or another department. Once request_human completes, you HAVE dispatched the live call alert to Team Console, Slack, Calendar and Email; NEVER say you don't have a live connection to them.
+Human judgement: never discuss discounts, custom prices, contracts, legal terms, security certifications or roadmap dates; call request_human with the right role. {HUMAN_ROUTING_RULES} Also call request_human immediately whenever the user asks to check team calendars or to connect with a human in sales, marketing, BA, or another department. Once request_human completes, you HAVE dispatched the live call alert to Team Console, Slack, Calendar and Email; NEVER say you don't have a live connection to them.
 
 Selling: understand the problem, show matching screens, and aim to secure a next step (meeting, trial or proposal) with secure_next_step. {value_line} Hand plan and pricing conversations to Ava via transfer_to_ava.
 
-Safety: never perform destructive actions (delete, payments, settings). Reply in the prospect's language; if they switch, call set_language."""
+Safety: never perform destructive actions (delete, billing or payments, resetting the workspace). {settings_line}Reply in the prospect's language; if they switch, call set_language. If they ask for a male or female voice, call set_voice."""
     context = turn_context(
         coach_hint=coach_hint,
         prospect=prospect,
@@ -255,8 +272,13 @@ class MetaMateLiveKitAgent(Agent):
 
     @function_tool()
     async def set_language(self, context: RunContext[Any], code: str) -> dict[str, Any]:
-        """Switch STT/TTS/reply language: en-NG, pcm, yo, ha, ig, or hi."""
+        """Switch STT/TTS/reply language: en-IN (default), en-NG, pcm, yo, ha, ig, or hi."""
         return await self.executor.execute("set_language", {"code": code})
+
+    @function_tool()
+    async def set_voice(self, context: RunContext[Any], gender: str) -> dict[str, Any]:
+        """Switch speaking voice gender between 'female' and 'male'."""
+        return await self.executor.execute("set_voice", {"gender": gender})
 
     @function_tool()
     async def secure_next_step(

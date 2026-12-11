@@ -3,9 +3,10 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Copy, FileText, Mail, MessageSquare, UserCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, FileText, Languages, Mail, MessageCircle, MessageSquare, UserCheck } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { apiFetch } from "@/lib/api";
+import { buildWhatsAppRecapUrl } from "@/lib/whatsapp";
 
 interface CallReportResponse {
   call: {
@@ -33,6 +34,13 @@ interface CallReportResponse {
     confusion_points: Array<{ ts?: string; reason: string; quote: string }>;
     objections: Array<{ type: string; text: string; resolved: boolean }>;
     handoffs: Array<{ ts?: string; role: string; person: string; reason: string }>;
+    interpreter?: {
+      enabled: boolean;
+      translated_turns: number;
+      languages: string[];
+      avg_translation_latency_ms: number;
+      human_commitments: Array<{ ts?: string; text: string; person: string }>;
+    };
     features_shown: string[];
     bant: Record<string, string>;
     intent_score: number;
@@ -63,12 +71,28 @@ export default function CallReportPage() {
   const [copied, setCopied] = useState(false);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [speakerFilter, setSpeakerFilter] = useState<"all" | "user" | "agent">("all");
+  const [proposalShareUrl, setProposalShareUrl] = useState("");
 
   useEffect(() => {
+    setProposalShareUrl(`${window.location.origin}/proposal/${params.callId}`);
     void apiFetch<CallReportResponse>(`/api/analytics/${params.callId}`).then(setData);
   }, [params.callId]);
 
   const rep = data?.report;
+  const whatsappUrl = data
+    ? buildWhatsAppRecapUrl({
+        company: data.call.prospect_company || "your team",
+        prospectName: data.call.prospect_name,
+        summary: rep?.summary,
+        owner: rep?.owner,
+        nextStep: rep?.next_step
+          ? `${String(rep.next_step.type || "Meeting").toUpperCase()} (${String(
+              rep.next_step.when || "Confirmed"
+            )})`
+          : undefined,
+        proposalUrl: proposalShareUrl,
+      })
+    : "";
 
   function copyEmail() {
     if (!rep?.follow_up_email) return;
@@ -109,13 +133,27 @@ export default function CallReportPage() {
               Cost: ${(data?.quality.total_cost_usd ?? 0).toFixed(4)}
             </p>
           </div>
-          <Link
-            href={`/proposal/${params.callId}`}
-            className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2"
-          >
-            <FileText className="h-4 w-4" />
-            Open Tailored Proposal
-          </Link>
+          <div className="flex flex-wrap items-center gap-3">
+            {whatsappUrl && (
+              <a
+                href={whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="share-whatsapp-analytics"
+                className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2 transition"
+              >
+                <MessageCircle className="h-4 w-4" />
+                Share on WhatsApp
+              </a>
+            )}
+            <Link
+              href={`/proposal/${params.callId}`}
+              className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-2"
+            >
+              <FileText className="h-4 w-4" />
+              Open Tailored Proposal
+            </Link>
+          </div>
         </div>
 
         {rep && (
@@ -249,6 +287,42 @@ export default function CallReportPage() {
                     })}
                   </div>
                 )}
+
+                {rep.interpreter &&
+                  (rep.interpreter.translated_turns > 0 ||
+                    rep.interpreter.human_commitments.length > 0) && (
+                    <div className="space-y-2 pt-2 border-t border-zinc-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
+                          <Languages className="h-3.5 w-3.5" />
+                          Live Interpreter & Human Commitments
+                        </div>
+                        <span className="text-[11px] text-zinc-400">
+                          {rep.interpreter.translated_turns} translated turns ·{" "}
+                          {rep.interpreter.languages.join(", ") || "—"} · avg{" "}
+                          {rep.interpreter.avg_translation_latency_ms} ms
+                        </span>
+                      </div>
+                      {rep.interpreter.human_commitments.map((hc, i) => {
+                        const offset = formatOffset(data?.call.started_at, hc.ts);
+                        return (
+                          <div
+                            key={i}
+                            className="rounded-xl bg-indigo-500/10 border border-indigo-500/30 p-3 text-xs text-indigo-100 flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <strong>{hc.person} (Human commitment):</strong> {hc.text}
+                            </div>
+                            {offset && (
+                              <span className="font-mono text-[11px] text-indigo-300 shrink-0">
+                                {offset}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
               </div>
 
               {/* Transcript */}

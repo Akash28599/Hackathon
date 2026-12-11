@@ -2,21 +2,22 @@
 
 import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
-import { Check, Download, Printer } from "lucide-react";
+import { Check, Download, MessageCircle, Printer } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { API_URL, apiFetch } from "@/lib/api";
+import { buildWhatsAppRecapUrl } from "@/lib/whatsapp";
 
 interface ProposalData {
   product: string;
   company: string;
   prospect_name: string;
-  prospect_role: string;
-  team_size: number;
-  use_case: string;
+  prospect_role?: string | null;
+  team_size?: number | null;
+  use_case?: string | null;
   features_seen: string[];
   recommended_plan: { name: string; public_price: string; includes: string[] };
   estimated_monthly_ngn: number;
-  roi_estimate: {
+  roi_estimate?: {
     hours_saved_per_week: number;
     estimated_monthly_value_ngn: number;
     note: string;
@@ -28,19 +29,49 @@ interface ProposalData {
 export default function ProposalPage() {
   const params = useParams<{ callId: string }>();
   const [proposal, setProposal] = useState<ProposalData | null>(null);
+  const [proposalShareUrl, setProposalShareUrl] = useState("");
 
   useEffect(() => {
+    setProposalShareUrl(`${window.location.origin}/proposal/${params.callId}`);
     void apiFetch<{ proposal: ProposalData }>(`/api/proposals/${params.callId}`).then((res) =>
       setProposal(res.proposal)
     );
   }, [params.callId]);
+
+  const whatsappUrl = proposal
+    ? buildWhatsAppRecapUrl({
+        product: proposal.product,
+        company: proposal.company,
+        prospectName: proposal.prospect_name,
+        planName: proposal.recommended_plan?.name,
+        planPrice: proposal.recommended_plan?.public_price,
+        monthlyRoiNgn: proposal.roi_estimate?.estimated_monthly_value_ngn,
+        nextStep: proposal.next_step?.when
+          ? `${String(proposal.next_step.type || "Meeting").toUpperCase()} (${proposal.next_step.when})`
+          : String(proposal.next_step?.type || "Follow-up meeting"),
+        owner: proposal.owner,
+        proposalUrl: proposalShareUrl,
+      })
+    : "";
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
       <AppNav />
 
       <main className="max-w-4xl mx-auto px-6 py-8">
-        <div className="flex justify-end gap-3 mb-5 no-print">
+        <div className="flex flex-wrap justify-end gap-3 mb-5 no-print">
+          {whatsappUrl && (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              data-testid="share-whatsapp-proposal"
+              className="rounded-xl bg-emerald-600 hover:bg-emerald-500 px-4 py-2 text-xs font-semibold text-white flex items-center gap-1.5 transition"
+            >
+              <MessageCircle className="h-4 w-4" />
+              Share on WhatsApp
+            </a>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -67,8 +98,9 @@ export default function ProposalPage() {
                 </div>
                 <h1 className="text-3xl font-bold text-slate-900 mt-1">{proposal.company}</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Prepared for {proposal.prospect_name} ({proposal.prospect_role}) ·{" "}
-                  {proposal.team_size} seats
+                  Prepared for {proposal.prospect_name}
+                  {proposal.prospect_role ? ` (${proposal.prospect_role})` : ""}
+                  {proposal.team_size ? ` · ${proposal.team_size} seats` : ""}
                 </p>
               </div>
               <div className="text-right">
@@ -77,12 +109,14 @@ export default function ProposalPage() {
               </div>
             </header>
 
-            <section>
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                Primary Business Goal
-              </h2>
-              <p className="text-base text-slate-800">{proposal.use_case}</p>
-            </section>
+            {proposal.use_case && (
+              <section>
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Primary Business Goal
+                </h2>
+                <p className="text-base text-slate-800">{proposal.use_case}</p>
+              </section>
+            )}
 
             <section>
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
@@ -119,6 +153,7 @@ export default function ProposalPage() {
                 </ul>
               </div>
 
+              {proposal.roi_estimate?.estimated_monthly_value_ngn != null && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
                 <div className="text-xs font-semibold text-emerald-700 uppercase">
                   Estimated Monthly Impact (NGN)
@@ -131,6 +166,7 @@ export default function ProposalPage() {
                 </div>
                 <p className="text-[11px] text-slate-500 mt-3">{proposal.roi_estimate?.note}</p>
               </div>
+              )}
             </section>
 
             <footer className="rounded-2xl bg-slate-900 text-white p-5 flex flex-wrap items-center justify-between gap-4">

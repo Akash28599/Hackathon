@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
@@ -16,7 +16,9 @@ from agent.crawler.build_map import (
     enrich_product_map_descriptions,
 )
 from agent.crawler.crawl import crawl_product
+from agent.speech.language_router import normalize_voice_gender
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
+from app.auth import require_admin
 from app.models import (
     Call,
     CallEvent,
@@ -38,7 +40,8 @@ class CreateCallRequest(BaseModel):
     prospect_role: str = ""
     prospect_email: str = ""
     team_size: int | None = None
-    language: str = "en-NG"
+    language: str = "en-IN"
+    voice_gender: str = ""
     start_browser: bool = True
     target_url: str = ""
     product_name: str = ""
@@ -56,6 +59,11 @@ class ProspectMessageRequest(BaseModel):
     text: str
     speaker_name: str | None = None
     speaker_role: str = "prospect"
+
+
+class RemoteClickRequest(BaseModel):
+    x: int
+    y: int
 
 
 def _rt(request: Request) -> CallRuntimeManager:
@@ -102,7 +110,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         room_name=room_name,
         status="active",
         mode=mode,
-        language=body.language or "en-NG",
+        language=body.language or "en-IN",
         product_id=product_id,
         prospect_name=body.prospect_name,
         prospect_company=body.prospect_company,
@@ -132,11 +140,13 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         role="prospect",
         config=rt.agent_config,
     )
+    resolved_voice = normalize_voice_gender(body.voice_gender or rt.agent_config.agent_voice)
     greeting = await rt.start_call_session(
         call_row=call_row,
         start_browser=body.start_browser,
         setup_context=setup_ctx,
         target_url=target_url,
+        voice_gender=resolved_voice,
         participants=[
             {
                 "identity": prospect_identity,
@@ -155,11 +165,12 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         "livekit_url": rt.settings.livekit_url,
         "prospect_identity": prospect_identity,
         "language": call_row.language,
+        "voice_gender": resolved_voice,
         "greeting": greeting,
     }
 
 
-@router.get("/api/calls")
+@router.get("/api/calls", dependencies=[Depends(require_admin)])
 async def list_calls(request: Request) -> dict[str, Any]:
     rt = _rt(request)
     async with rt.db.session() as db_sess:
@@ -204,6 +215,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
                 "status": "active",
                 "mode": meta["mode"],
                 "language": st.language,
+                "voice_gender": st.voice_gender,
+                "team_language": st.team_language,
+                "interpreter_mode": st.interpreter_mode,
                 "prospect_name": str(st.prospect.get("name", "")),
                 "prospect_company": str(st.prospect.get("company", "")),
                 "prospect_role": str(st.prospect.get("role", "")),
@@ -224,6 +238,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "latest_frame_b64": latest_frame,
             "latest_audio_b64": session.latest_audio_b64,
             "latest_audio_mime": session.latest_audio_mime,
+            "latest_audio_audience": session.latest_audio_audience,
             "has_report": False,
             "has_proposal": False,
         }
@@ -289,6 +304,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "status": call_row.status,
             "mode": call_row.mode,
             "language": session.state.language if session else call_row.language,
+            "voice_gender": session.state.voice_gender if session else "female",
+            "team_language": session.state.team_language if session else "en-NG",
+            "interpreter_mode": session.state.interpreter_mode if session else False,
             "prospect_name": call_row.prospect_name,
             "prospect_company": call_row.prospect_company,
             "prospect_role": call_row.prospect_role,
@@ -341,6 +359,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
         "latest_frame_b64": latest_frame,
         "latest_audio_b64": session.latest_audio_b64 if session else None,
         "latest_audio_mime": session.latest_audio_mime if session else "",
+        "latest_audio_audience": session.latest_audio_audience if session else "all",
         "has_report": report is not None,
         "has_proposal": proposal is not None,
     }
@@ -485,6 +504,17 @@ async def post_message(
     )
 
 
+@router.post("/api/calls/{call_id}/click")
+async def post_remote_click(
+    call_id: str, body: RemoteClickRequest, request: Request
+) -> dict[str, Any]:
+    rt = _rt(request)
+    session = rt.sessions.get(call_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Active call session not found")
+    return await session.handle_remote_click(body.x, body.y)
+
+
 @router.post("/api/calls/{call_id}/end")
 async def end_call(call_id: str, request: Request) -> dict[str, Any]:
     rt = _rt(request)
@@ -513,6 +543,7 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                     else None,
                     "latest_audio_b64": session.latest_audio_b64,
                     "latest_audio_mime": session.latest_audio_mime,
+                    "latest_audio_audience": session.latest_audio_audience,
                 },
             }
         )
@@ -533,19 +564,46 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                         speaker_role=str(msg.get("speaker_role", "prospect")),
                     )
             elif msg_type == "language.set":
-                code = str(msg.get("code", "en-NG"))
+                code = str(msg.get("code", "en-IN"))
                 await session.executor.execute("set_language", {"code": code})
+            elif msg_type == "voice.set":
+                gender = str(msg.get("gender", "female"))
+                await session.executor.execute("set_voice", {"gender": gender})
+            elif msg_type == "interpreter.toggle":
+                enabled = bool(msg.get("enabled", not session.state.interpreter_mode))
+                session.state.interpreter_mode = enabled
+                await session.bus.emit(
+                    "interpreter.toggled",
+                    {
+                        "enabled": enabled,
+                        "prospect_lang": session.state.language,
+                        "team_lang": session.state.team_language,
+                    },
+                )
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
             elif msg_type == "voice.played":
                 session.mark_turn_heard(str(msg.get("turn_id", "")))
+            elif msg_type == "prospect.speaking":
+                session.note_prospect_speaking()
+            elif msg_type == "remote.click":
+                rt._spawn(
+                    session.handle_remote_click(
+                        int(msg.get("x", 0)),
+                        int(msg.get("y", 0)),
+                    )
+                )
             elif msg_type == "human.request":
-                await session.executor.execute(
-                    "request_human",
-                    {
-                        "role": str(msg.get("role", "sales")),
-                        "reason": str(msg.get("reason", "Prospect clicked Talk to a Human")),
-                    },
+                # Notifying a teammate can take seconds (webhooks, calendar): run it apart so
+                # this socket keeps handling barge-in cancels and clicks meanwhile.
+                rt._spawn(
+                    session.executor.execute(
+                        "request_human",
+                        {
+                            "role": str(msg.get("role", "sales")),
+                            "reason": str(msg.get("reason", "Prospect clicked Talk to a Human")),
+                        },
+                    )
                 )
     except WebSocketDisconnect:
         rt.call_sockets.get(call_id, set()).discard(websocket)

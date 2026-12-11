@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-import httpx
+import httpx as httpx
 
 from ..config import AgentConfig, get_agent_config
 
@@ -178,12 +178,15 @@ def check_free_busy_and_maybe_book(
             .astimezone(lagos)
             .replace(minute=30, second=0, microsecond=0)
         )
+        # No calendar API: nothing is booked and no invite is sent. Offer a PROPOSED time
+        # that a teammate must confirm, never a "booked" slot (honest-selling rule).
         return {
             "mode": "mock",
             "is_free_now": False,
             "calendar_id": cal_id,
-            "booked_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
-            "invite_sent_to": prospect_email or "prospect",
+            "booked_slot": None,
+            "calendar_booked": False,
+            "proposed_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
         }
 
     try:
@@ -240,6 +243,7 @@ def check_free_busy_and_maybe_book(
             "is_free_now": False,
             "calendar_id": cal_id,
             "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+            "calendar_booked": True,  # a real Google Calendar event was created
             "event_link": created.get("htmlLink"),
         }
     except Exception as exc:
@@ -427,6 +431,7 @@ def check_team_calendars_and_route(
                         "is_free_now": False,
                         "calendar_id": chosen_cal,
                         "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+                        "calendar_booked": True,  # a real Google Calendar event was created
                         "event_link": created.get("htmlLink"),
                         "checked_candidates": checked,
                     }
@@ -466,14 +471,17 @@ def check_team_calendars_and_route(
     next_slot = (
         (now + timedelta(minutes=45)).astimezone(lagos).replace(minute=30, second=0, microsecond=0)
     )
+    # Roster only: no calendar event exists and no invite is sent, so this is a PROPOSED
+    # time for the teammate to confirm, not a booking.
     return {
         "member": fallback_member,
         "mode": "mock",
         "calendar_mode": "team_roster",
         "is_free_now": False,
         "calendar_id": _member_calendar_id(fallback_member, cfg),
-        "booked_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
-        "invite_sent_to": prospect_email or "prospect",
+        "booked_slot": None,
+        "calendar_booked": False,
+        "proposed_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
         "checked_candidates": checked,
     }
 
@@ -648,6 +656,124 @@ async def send_slack_notification(
     except Exception as exc:
         logger.warning("Slack webhook failed (%s) – recorded in team console", type(exc).__name__)
         return {"delivered": False, "mode": "mock-fallback", "payload": card_payload}
+
+
+def build_teams_card(
+    *,
+    member: dict[str, Any],
+    prospect: dict[str, Any],
+    features_shown: list[str],
+    reason: str,
+    intent_score: int,
+    join_url: str,
+    checked_candidates: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Build a Teams Workflows webhook payload: Adaptive Card with a Join Live Call button.
+
+    The specialist is @mentioned (Teams pushes a notification to them) when their roster
+    email is a real address; placeholder demo emails get a plain-text name instead.
+    """
+    member_name = str(member.get("name") or "Specialist")
+    member_role = str(member.get("role") or "specialist")
+    member_email = str(member.get("email") or "").strip()
+    can_mention = "@" in member_email and not member_email.lower().endswith((".test", ".example"))
+    who = f"<at>{member_name}</at>" if can_mention else f"**{member_name}**"
+    company = prospect.get("company") or "Unknown Company"
+    facts = [
+        {"title": "Prospect", "value": f"{prospect.get('name') or 'Prospect'} ({company})"},
+        {"title": "Team size", "value": str(prospect.get("team_size") or "Unknown")},
+        {"title": "Intent score", "value": f"{intent_score}/100"},
+        {
+            "title": "Features seen",
+            "value": ", ".join(features_shown) if features_shown else "Discovery in progress",
+        },
+        {"title": "Reason", "value": reason or "Prospect asked for a human"},
+    ]
+    if checked_candidates:
+        facts.append(
+            {
+                "title": "Availability checked",
+                "value": " · ".join(
+                    f"{c.get('name')}: {'Free' if c.get('available_now') else 'Busy'}"
+                    for c in checked_candidates
+                ),
+            }
+        )
+
+    card: dict[str, Any] = {
+        "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+        "type": "AdaptiveCard",
+        "version": "1.4",
+        "msteams": {"width": "Full"},
+        "body": [
+            {
+                "type": "TextBlock",
+                "text": "Live demo needs you now",
+                "weight": "Bolder",
+                "size": "Large",
+                "color": "Attention",
+            },
+            {
+                "type": "TextBlock",
+                "text": f"{who} ({member_role}): a prospect in a live MetaMate demo asked for help.",
+                "wrap": True,
+            },
+            {"type": "FactSet", "facts": facts},
+        ],
+        "actions": [
+            {
+                "type": "Action.OpenUrl",
+                "title": "Answer & Join Live Call",
+                "url": join_url,
+                "style": "positive",
+            }
+        ],
+    }
+    if can_mention:
+        card["msteams"]["entities"] = [
+            {
+                "type": "mention",
+                "text": f"<at>{member_name}</at>",
+                "mentioned": {"id": member_email, "name": member_name},
+            }
+        ]
+
+    return {
+        "type": "message",
+        # Used by a "Chat with Flow bot" workflow to DM the chosen specialist directly
+        # (Recipient = @{triggerBody()?['recipient']}); ignored by channel-post workflows.
+        "recipient": member_email if can_mention else "",
+        "recipient_name": member_name,
+        "attachments": [
+            {
+                "contentType": "application/vnd.microsoft.card.adaptive",
+                "contentUrl": None,
+                "content": card,
+            }
+        ],
+    }
+
+
+async def send_teams_notification(
+    payload: dict[str, Any],
+    *,
+    config: AgentConfig | None = None,
+) -> dict[str, Any]:
+    """Post the Adaptive Card to TEAMS_WEBHOOK_URL, or log a mock Teams alert."""
+    cfg = config or get_agent_config()
+    webhook = cfg.teams_webhook_url.get_secret_value().strip()
+    if cfg.mock_mode == "on" or not webhook:
+        logger.info("[Mock Teams] handoff alert card prepared")
+        return {"delivered": False, "mode": "mock", "payload": payload}
+
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(webhook, json=payload)
+            resp.raise_for_status()  # Workflows answers 202 Accepted
+        return {"delivered": True, "mode": "teams", "payload": payload}
+    except Exception as exc:
+        logger.warning("Teams webhook failed (%s) – recorded in team console", type(exc).__name__)
+        return {"delivered": False, "mode": "mock-fallback", "payload": payload}
 
 
 def generate_livekit_token(

@@ -166,7 +166,7 @@ async def transcribe_regional_audio(request: Request, lang: str = "yo") -> dict[
 @router.websocket("/ws/stt")
 async def stt_websocket(
     websocket: WebSocket,
-    lang: str = "en-NG",
+    lang: str = "en-IN",
     encoding: str = "linear16",
     sample_rate: int = 16000,
 ) -> None:

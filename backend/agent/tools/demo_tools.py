@@ -7,23 +7,26 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..browser.controller import BrowserController
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
 from ..demo_progress import normalize_line
+from ..speech.language_router import LANGUAGE_LABELS, normalize_voice_gender
 from ..state import CallState, EventBus
 from .handoff import (
     build_slack_card,
+    build_teams_card,
     check_team_calendars_and_route_async,
     make_team_invite_code,
     select_team_member,
     send_email_notification,
     send_slack_notification,
+    send_teams_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
 
@@ -69,8 +72,68 @@ class RequestHumanArgs(BaseModel):
     reason: str = Field(min_length=3)
 
 
+# Languages the call can actually run in (STT/TTS/reply). Anything else is rejected.
+SUPPORTED_LANGUAGE_CODES: tuple[str, ...] = ("en-IN", "en-NG", "pcm", "yo", "ha", "ig", "hi")
+_ENGLISH_CODES = ("en-IN", "en-NG")
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "en-in": "en-IN",
+    "indian english": "en-IN",
+    "en-ng": "en-NG",
+    "nigerian english": "en-NG",
+    "pcm": "pcm",
+    "pidgin": "pcm",
+    "nigerian pidgin": "pcm",
+    "naija": "pcm",
+    "yo": "yo",
+    "yoruba": "yo",
+    "yorùbá": "yo",
+    "ha": "ha",
+    "hausa": "ha",
+    "ig": "ig",
+    "igbo": "ig",
+    "hi": "hi",
+    "hindi": "hi",
+}
+
+
+def normalize_language_code(code: str, current: str | None = None) -> str | None:
+    """Map "hi-IN", "Hindi", "Yoruba", "en-NG"... to a supported code; None if unsupported.
+
+    A bare "en"/"English" (or another English region) keeps the current English variant.
+    """
+    raw = " ".join(str(code or "").strip().lower().replace("_", "-").split())
+    if not raw:
+        return None
+    if raw in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[raw]
+    base = raw.split("-", 1)[0]
+    if base in {"en", "eng", "english"}:
+        return current if current in _ENGLISH_CODES else "en-IN"
+    if base in {"pcm", "yo", "ha", "ig", "hi"}:  # e.g. "hi-IN", "yo-NG"
+        return base
+    return None
+
+
 class SetLanguageArgs(BaseModel):
-    code: str = Field(description="Language code: en-NG, pcm, yo, ha, ig, or hi")
+    code: str = Field(
+        description="Language code: en-IN (Indian English, default), en-NG, pcm, yo, ha, ig, or hi"
+    )
+
+    @field_validator("code")
+    @classmethod
+    def _supported_code(cls, value: str) -> str:
+        norm = normalize_language_code(value)
+        if norm is None:
+            raise ValueError(
+                f"unsupported language {value!r}; use one of {', '.join(SUPPORTED_LANGUAGE_CODES)}"
+            )
+        return norm
+
+
+class SetVoiceArgs(BaseModel):
+    gender: Literal["female", "male"] = Field(
+        description="Requested speaking voice gender: 'female' or 'male'"
+    )
 
 
 class ExploreWebsiteArgs(BaseModel):
@@ -93,6 +156,7 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_roi": ShowRoiArgs,
     "request_human": RequestHumanArgs,
     "set_language": SetLanguageArgs,
+    "set_voice": SetVoiceArgs,
     "secure_next_step": SecureNextStepArgs,
 }
 
@@ -127,8 +191,13 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
         _schema("request_human", "Bring a human specialist onto this call", RequestHumanArgs),
         _schema(
             "set_language",
-            "Switch STT/TTS/reply language (en-NG, pcm, yo, ha, ig, hi)",
+            "Switch STT/TTS/reply language (en-IN default, en-NG, pcm, yo, ha, ig, hi)",
             SetLanguageArgs,
+        ),
+        _schema(
+            "set_voice",
+            "Switch agent speaking voice gender between 'female' and 'male'",
+            SetVoiceArgs,
         ),
         _schema(
             "secure_next_step",
@@ -216,10 +285,12 @@ class DemoToolExecutor:
                 avg_deal_value_ngn=int(args.get("avg_deal_value_ngn", 250000)),
             )
         if name == "transfer_to_ava":
+            await self._leave_human_mode()
             self.state.active_agent = "ava"
             await self.bus.emit("agent.switched", {"agent": "ava", "color": "teal"})
             return {"ok": True, "active_agent": "ava"}
         if name == "transfer_to_metamate":
+            await self._leave_human_mode()
             self.state.active_agent = "metamate"
             await self.bus.emit("agent.switched", {"agent": "metamate", "color": "violet"})
             return {"ok": True, "active_agent": "metamate"}
@@ -229,7 +300,9 @@ class DemoToolExecutor:
                 str(args.get("reason", "Human assistance requested")),
             )
         if name == "set_language":
-            return await self._set_language(str(args.get("code", "en-NG")))
+            return await self._set_language(str(args.get("code", "en-IN")))
+        if name == "set_voice":
+            return await self._set_voice(str(args.get("gender", "female")))
         if name == "secure_next_step":
             return await self._secure_next_step(
                 str(args.get("type", "meeting")),
@@ -240,6 +313,19 @@ class DemoToolExecutor:
             return {"ok": True, "ended": True}
 
         return {"ok": False, "error": f"Unknown tool: {name}"}
+
+    async def _leave_human_mode(self) -> None:
+        """An AI agent taking the turn back ends Interpreter Mode (it only runs while a human leads)."""
+        if self.state.active_agent == "human" or self.state.interpreter_mode:
+            self.state.interpreter_mode = False
+            await self.bus.emit(
+                "interpreter.toggled",
+                {
+                    "enabled": False,
+                    "prospect_lang": self.state.language,
+                    "team_lang": self.state.team_language,
+                },
+            )
 
     async def _show_feature(self, feature_id: str) -> dict[str, Any]:
         feat = find_feature(self.product_map, feature_id)
@@ -277,12 +363,20 @@ class DemoToolExecutor:
 
             step_speak = _speak_unheard
 
+        async def _on_repaired(repair_info: dict[str, Any]) -> None:
+            await self.bus.emit(
+                "skill.repaired",
+                {"feature_id": feat["id"], "name": feat.get("name"), **repair_info},
+            )
+
         if self.browser is not None:
             result = await self.browser.show_feature(
                 run_feat,
                 accent_hex=accent,
+                llm_router=self.llm_router,
                 on_step=_on_step,
                 on_step_speak=step_speak,
+                on_repaired=_on_repaired,
                 is_cancelled=self._cancel_check,
             )
             stopped = result.cancelled
@@ -638,7 +732,7 @@ class DemoToolExecutor:
         self.state.team_invite_code = invite_code
         join_url = (
             f"{self.config.web_url.rstrip('/')}/call/{self.state.call_id}"
-            f"?role=team&member={member.get('name', 'Team')}&code={invite_code}"
+            f"?role=team&member={quote(str(member.get('name', 'Team')))}&code={invite_code}"
         )
         card = build_slack_card(
             call_id=self.state.call_id,
@@ -650,8 +744,18 @@ class DemoToolExecutor:
             join_url=join_url,
             checked_candidates=checked_candidates,
         )
-        slack_res, email_res = await _asyncio.gather(
+        teams_card = build_teams_card(
+            member=member,
+            prospect=self.state.prospect,
+            features_shown=self.state.features_shown,
+            reason=reason,
+            intent_score=self.state.intent_score,
+            join_url=join_url,
+            checked_candidates=checked_candidates,
+        )
+        slack_res, teams_res, email_res = await _asyncio.gather(
             send_slack_notification(card, config=self.config),
+            send_teams_notification(teams_card, config=self.config),
             send_email_notification(
                 to_email=str(member.get("email", "")),
                 member_name=str(member.get("name", "Specialist")),
@@ -663,30 +767,57 @@ class DemoToolExecutor:
             ),
         )
 
-        status = (
-            "notified"
-            if cal_result["is_free_now"]
-            else ("scheduled" if cal_result.get("booked_slot") else "calendar_unavailable")
-        )
+        # Only a real calendar event counts as booked; a roster/mock slot is just proposed.
+        booked_slot = cal_result.get("booked_slot") if cal_result.get("calendar_booked") else None
+        proposed_slot = None if booked_slot else cal_result.get("proposed_slot")
+        if cal_result["is_free_now"]:
+            status = "notified"
+        elif booked_slot:
+            status = "scheduled"
+        elif proposed_slot:
+            status = "proposed"
+        else:
+            status = "calendar_unavailable"
         checked_summary = ", ".join(
             f"{c.get('name')} ({'free' if c.get('available_now') else 'busy'})"
             for c in checked_candidates
         )
         person_name = str(member.get("name", "Amaka Okafor"))
+        teams_sent = bool(teams_res.get("delivered"))
+        via = " on Microsoft Teams" if teams_sent else ""
         if cal_result["is_free_now"]:
             msg = (
                 f"Checked {checked_summary} — {person_name} is free right now, "
-                f"so I am ringing them and sending their live call invite now."
+                f"so I am alerting them{via} with a link to join our live call now."
                 if checked_summary
-                else f"Calling {person_name} ({role}) to join our live call now."
+                else f"Alerting {person_name} ({role}){via} to join our live call now."
             )
-        elif cal_result.get("booked_slot"):
+        elif booked_slot:
             msg = (
                 f"Checked {checked_summary} — everyone on {role} is in meetings right now, "
-                f"so I booked {person_name}'s next open slot at {cal_result['booked_slot']} and alerted the team."
+                f"so I booked {person_name}'s next open slot at {booked_slot} and alerted the team."
+            )
+        elif proposed_slot:
+            # Nothing was booked and no invite was sent: say so honestly.
+            busy_note = (
+                f"Checked {checked_summary} — everyone on {role} is busy right now. "
+                if checked_summary
+                else f"{person_name} is busy right now. "
+            )
+            msg = (
+                f"{busy_note}I've alerted {person_name}{via}; {proposed_slot} is a proposed time "
+                "that a teammate will confirm with you."
             )
         else:
-            msg = f"Alerted {person_name} ({role}) via Team Console and Slack to join."
+            # Name only the channels that actually delivered (mock Slack is not "sent").
+            channels = ["Team Console"]
+            if teams_sent:
+                channels.append("Microsoft Teams")
+            if slack_res.get("delivered"):
+                channels.append("Slack")
+            if email_res.get("delivered"):
+                channels.append("email")
+            msg = f"Alerted {person_name} ({role}) via {', '.join(channels)} to join."
 
         handoff_entry = {
             "role": member.get("role", role),
@@ -694,11 +825,14 @@ class DemoToolExecutor:
             "person": person_name,
             "reason": reason,
             "status": status,
-            "calendar_slot": cal_result.get("booked_slot"),
+            "calendar_slot": booked_slot or proposed_slot,
+            "calendar_booked": bool(booked_slot),
             "calendar_mode": cal_result.get("calendar_mode", cal_result.get("mode", "mock")),
             "checked_candidates": checked_candidates,
             "email_delivered": bool(email_res.get("delivered")),
             "slack_card": slack_res.get("payload"),
+            "teams_delivered": teams_sent,
+            "teams_mode": teams_res.get("mode"),
             "message": msg,
             "ts": datetime.now(UTC).isoformat(),
         }
@@ -713,20 +847,53 @@ class DemoToolExecutor:
         return handoff_entry
 
     async def _set_language(self, code: str) -> dict[str, Any]:
-        norm = code.strip()
-        labels = {
-            "en-NG": "Nigerian English",
-            "en-IN": "Indian English",
-            "pcm": "Nigerian Pidgin",
-            "yo": "Yorùbá",
-            "ha": "Hausa",
-            "ig": "Igbo",
-            "hi": "Hindi",
-        }
+        norm = normalize_language_code(code, current=self.state.language)
+        if norm is None:
+            # Unsupported language: keep the current one instead of breaking STT/TTS
+            return {
+                "ok": False,
+                "error": f"Unsupported language: {code.strip()[:40]}",
+                "supported": list(SUPPORTED_LANGUAGE_CODES),
+                "code": self.state.language,
+            }
         self.state.language = norm
         self.state.prospect["language"] = norm
-        payload = {"code": norm, "label": labels.get(norm, norm)}
+        payload = {"code": norm, "label": LANGUAGE_LABELS.get(norm, norm)}
         await self.bus.emit("language.switched", payload)
+        if self.state.active_agent == "human":
+            is_english = norm in {"en-IN", "en-NG", "en"}
+            if not is_english and not self.state.interpreter_mode:
+                self.state.interpreter_mode = True
+                await self.bus.emit(
+                    "interpreter.started",
+                    {
+                        "prospect_lang": norm,
+                        "team_lang": self.state.team_language,
+                        "member_name": str((self.state.owner or {}).get("name") or "Teammate"),
+                        "member_role": str((self.state.owner or {}).get("role") or "Sales"),
+                    },
+                )
+            elif is_english and self.state.interpreter_mode:
+                self.state.interpreter_mode = False
+                await self.bus.emit(
+                    "interpreter.toggled",
+                    {
+                        "enabled": False,
+                        "prospect_lang": norm,
+                        "team_lang": self.state.team_language,
+                    },
+                )
+        return payload
+
+    async def _set_voice(self, gender: str) -> dict[str, Any]:
+        norm = normalize_voice_gender(gender)
+        self.state.voice_gender = norm
+        self.state.prospect["voice_gender"] = norm
+        payload = {
+            "gender": norm,
+            "label": "Male Voice" if norm == "male" else "Female Voice",
+        }
+        await self.bus.emit("voice.switched", payload)
         return payload
 
     async def _secure_next_step(self, step_type: str, details: str) -> dict[str, Any]:
@@ -735,18 +902,30 @@ class DemoToolExecutor:
         )
         owner_name = owner.get("name", "Amaka Okafor")
         clean_details = details.strip()
+        # Only a slot with a real calendar event is "booked"; a proposed slot stays unconfirmed.
         booked_slot = next(
             (
                 h.get("calendar_slot")
                 for h in reversed(self.state.handoffs)
-                if h.get("calendar_slot")
+                if h.get("calendar_slot") and h.get("calendar_booked")
             ),
             None,
         )
+        proposed_slot = next(
+            (
+                h.get("calendar_slot")
+                for h in reversed(self.state.handoffs)
+                if h.get("calendar_slot") and not h.get("calendar_booked")
+            ),
+            None,
+        )
+        unbooked_label = (
+            clean_details
+            or (f"Proposed {proposed_slot} (to be confirmed by {owner_name})" if proposed_slot else "")
+            or "Pending owner confirmation"
+        )
         when_label = (
-            booked_slot or (clean_details if clean_details else "Pending owner confirmation")
-            if step_type == "meeting"
-            else "Immediate follow-up"
+            booked_slot or unbooked_label if step_type == "meeting" else "Immediate follow-up"
         )
         next_step = {
             "type": step_type,

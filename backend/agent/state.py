@@ -14,13 +14,23 @@ from pydantic import BaseModel, Field
 from .demo_progress import DemoProgress
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
+_PHONE_RE = re.compile(r"(?<![\w₦$₹])(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _mask_phone(match: re.Match[str]) -> str:
+    """Phone numbers have 10-15 digits; dates, booked times and Naira amounts stay readable."""
+    candidate = match.group(0)
+    digits = sum(ch.isdigit() for ch in candidate)
+    if digits < 10 or digits > 15 or _DATE_RE.search(candidate):
+        return candidate
+    return "[phone-redacted]"
 
 
 def mask_pii(text: str, extra_secrets: list[str] | None = None) -> str:
     """Mask email addresses, phone numbers, and any known credential strings."""
     masked = _EMAIL_RE.sub("[email-redacted]", text)
-    masked = _PHONE_RE.sub("[phone-redacted]", masked)
+    masked = _PHONE_RE.sub(_mask_phone, masked)
     if extra_secrets:
         for secret in extra_secrets:
             if secret and len(secret) >= 4:
@@ -41,7 +51,7 @@ class CallState(BaseModel):
             "role": "",
             "industry": "",
             "team_size": None,
-            "language": "en-NG",
+            "language": "en-IN",
             "email": "",
         }
     )
@@ -65,13 +75,17 @@ class CallState(BaseModel):
     next_step: dict[str, Any] | None = None
     owner: dict[str, Any] | None = None
     current_page: str = "/dashboard"
-    language: str = "en-NG"
+    language: str = "en-IN"
+    voice_gender: str = "female"
+    team_language: str = "en-NG"
+    interpreter_mode: bool = False
     active_agent: str = "metamate"
     recording_consent: bool = False
     unsure_count: int = 0
     coach_hint: str = ""
     team_invite_code: str = ""
     demo: DemoProgress = Field(default_factory=DemoProgress)
+    human_commitments: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, Any] = Field(
         default_factory=lambda: {
             "prompt_tokens": 0,
@@ -92,10 +106,18 @@ class CallState(BaseModel):
         text: str,
         lang: str | None = None,
         latency_ms: float | None = None,
+        audience: str = "all",
+        original_text: str | None = None,
+        source_lang: str | None = None,
+        source_speaker: str | None = None,
+        source_role: str | None = None,
+        tts_unavailable: bool = False,
+        record_usage_latency: bool = True,
         extra_secrets: list[str] | None = None,
     ) -> dict[str, Any]:
         """Append a PII-masked transcript turn."""
         clean_text = mask_pii(text, extra_secrets=extra_secrets)
+        clean_audience = audience if audience in {"all", "prospect", "team"} else "all"
         entry: dict[str, Any] = {
             "id": uuid.uuid4().hex[:12],
             "speaker": speaker,
@@ -103,10 +125,22 @@ class CallState(BaseModel):
             "text": clean_text,
             "ts": datetime.now(UTC).isoformat(),
             "lang": lang or self.language,
+            "audience": clean_audience,
         }
+        if original_text is not None:
+            entry["original_text"] = mask_pii(original_text, extra_secrets=extra_secrets)
+        if source_lang is not None:
+            entry["source_lang"] = source_lang
+        if source_speaker is not None:
+            entry["source_speaker"] = source_speaker
+        if source_role is not None:
+            entry["source_role"] = source_role
+        if tts_unavailable:
+            entry["tts_unavailable"] = True
         if latency_ms is not None:
             entry["latency_ms"] = round(latency_ms, 1)
-            self.usage.setdefault("latencies_ms", []).append(round(latency_ms, 1))
+            if record_usage_latency:
+                self.usage.setdefault("latencies_ms", []).append(round(latency_ms, 1))
         self.transcript.append(entry)
         return entry
 

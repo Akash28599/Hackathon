@@ -21,14 +21,21 @@ async def generate_proposal(
     state: CallState,
     product_map: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build personalized proposal JSON grounded strictly in public plans and shown features."""
-    plans: list[dict[str, Any]] = list(product_map.get("plans") or [])
-    team_size = int(state.prospect.get("team_size") or 10)
+    """Build personalized proposal JSON grounded strictly in public plans and shown features.
 
-    # Recommend Growth for teams >= 8 or multi-workflow needs, else Starter
+    Never invents prospect facts: team size, role and use case are omitted when the prospect
+    did not tell us, and so are the seat-based price and ROI estimate that depend on team size.
+    """
+    plans: list[dict[str, Any]] = list(product_map.get("plans") or [])
+    try:
+        team_size: int | None = int(state.prospect.get("team_size") or 0) or None
+    except (TypeError, ValueError):
+        team_size = None
+
+    # Recommend Growth for teams >= 8, else Starter (entry plan when team size is unknown)
     recommended = (
         plans[1]
-        if len(plans) > 1 and team_size >= 8
+        if len(plans) > 1 and team_size is not None and team_size >= 8
         else (
             plans[0]
             if plans
@@ -41,37 +48,42 @@ async def generate_proposal(
     feature_lookup = {str(f.get("id")): str(f.get("name")) for f in product_map.get("features", [])}
     features_seen = [feature_lookup.get(fid, fid) for fid in state.features_shown]
 
-    weekly_hours = round(team_size * 4.0, 1)
-    time_savings_ngn = int(weekly_hours * 4 * 5000)
-    leads_per_month = max(40, team_size * 10)
-    leaking_recovery_ngn = int(leads_per_month * 0.20 * 0.25 * 250000)
-    monthly_roi_ngn = time_savings_ngn + leaking_recovery_ngn
     owner_name = (state.owner or {}).get("name") or "Amaka Okafor"
     owner_role = (state.owner or {}).get("role") or "sales"
 
-    return {
+    proposal: dict[str, Any] = {
         "product": product_map.get("product", "Orbit CRM"),
         "company": state.prospect.get("company") or "Valued Prospect",
         "prospect_name": state.prospect.get("name") or "Decision Maker",
-        "prospect_role": state.prospect.get("role") or "Sales Leader",
-        "team_size": team_size,
-        "use_case": state.bant.get("need")
-        or "Centralize inbound leads, track Naira pipelines, and automate revenue reporting",
         "features_seen": features_seen,
         "recommended_plan": recommended,
-        "estimated_monthly_ngn": team_size * unit_price,
-        "roi_estimate": {
-            "hours_saved_per_week": weekly_hours,
-            "revenue_leaking_recovered_ngn": leaking_recovery_ngn,
-            "estimated_monthly_value_ngn": monthly_roi_ngn,
-            "note": (
-                "Estimate only — combines 4 hrs/rep/week at ₦5,000/hr plus conservative 25% recovery "
-                "on unfollowed monthly leads. No custom discount implied."
-            ),
-        },
         "next_step": state.next_step,
         "owner": f"{owner_name} ({owner_role})"
         if state.owner or state.handoffs or state.next_step
         else "Unassigned",
         "currency": "NGN",
     }
+    # Only facts the prospect actually gave us; unknown fields are left out.
+    role = str(state.prospect.get("role") or "").strip()
+    if role:
+        proposal["prospect_role"] = role
+    use_case = str(state.bant.get("need") or "").strip()
+    if use_case:
+        proposal["use_case"] = use_case
+    if team_size is not None:
+        weekly_hours = round(team_size * 4.0, 1)
+        time_savings_ngn = int(weekly_hours * 4 * 5000)
+        leads_per_month = max(40, team_size * 10)
+        leaking_recovery_ngn = int(leads_per_month * 0.20 * 0.25 * 250000)
+        proposal["team_size"] = team_size
+        proposal["estimated_monthly_ngn"] = team_size * unit_price
+        proposal["roi_estimate"] = {
+            "hours_saved_per_week": weekly_hours,
+            "revenue_leaking_recovered_ngn": leaking_recovery_ngn,
+            "estimated_monthly_value_ngn": time_savings_ngn + leaking_recovery_ngn,
+            "note": (
+                "Estimate only — combines 4 hrs/rep/week at ₦5,000/hr plus conservative 25% recovery "
+                "on unfollowed monthly leads. No custom discount implied."
+            ),
+        }
+    return proposal

@@ -44,47 +44,57 @@ async def generate_call_report(
                         ).strip()
         return None
 
+    def _usable_answer(text: str) -> bool:
+        # A real teammate answer, not a greeting/one-word ack or a review placeholder
+        clean = text.strip()
+        return len(clean.split()) >= 3 and "needs human review" not in clean.lower()
+
     questions = list(state.questions)
+    # Learn-from-human only covers questions the AI did NOT answer: its approved-knowledge
+    # lookup failed ("human_needed"), or a teammate was the one who replied on the call.
+    unanswered: list[dict[str, Any]] = [
+        q for q in questions if q.get("answered_by") == "human_needed"
+    ]
     for idx, turn in enumerate(state.transcript):
         if turn.get("role") == "prospect" and "?" in str(turn.get("text", "")):
             txt = str(turn["text"])
             if not any(q.get("text") == txt for q in questions):
-                nxt_role = (
-                    state.transcript[idx + 1].get("role")
-                    if idx + 1 < len(state.transcript)
-                    else state.active_agent
+                # Next speaker, skipping interpreter captions
+                nxt_role = next(
+                    (
+                        t.get("role")
+                        for t in state.transcript[idx + 1 :]
+                        if t.get("role") != "interpreter"
+                    ),
+                    state.active_agent,
                 )
-                ans_by = "human" if (nxt_role == "team" or state.handoffs) else str(nxt_role)
-                questions.append({"ts": turn.get("ts"), "text": txt, "answered_by": ans_by})
+                ans_by = "human" if nxt_role == "team" else str(nxt_role)
+                entry = {"ts": turn.get("ts"), "text": txt, "answered_by": ans_by}
+                questions.append(entry)
+                if ans_by == "human":
+                    unanswered.append(entry)
 
     knowledge_suggestions: list[dict[str, str]] = []
-    for q in questions:
-        if q.get("answered_by") in {"human", "human_needed"}:
-            team_ans = _find_teammate_answer(str(q.get("ts") or ""))
-            if team_ans is not None:
-                teammate, real_answer = team_ans
-                knowledge_suggestions.append(
-                    {
-                        "q": str(q.get("text", "")),
-                        "a": real_answer,
-                        "source_quote": f"{teammate}: {real_answer}",
-                    }
-                )
-            else:
-                knowledge_suggestions.append(
-                    {
-                        "q": str(q.get("text", "")),
-                        "a": (
-                            f"[Needs human review] Escalated to {owner_name} — add approved answer before publishing to FAQ."
-                        ),
-                        "source_quote": str(q.get("text", "")),
-                    }
-                )
+    seen_questions: set[str] = set()
+    for q in unanswered:
+        q_text = str(q.get("text", "")).strip()
+        if not q_text or q_text.lower() in seen_questions:
+            continue
+        team_ans = _find_teammate_answer(str(q.get("ts") or ""))
+        # No teammate answer on the call -> nothing to learn. Never store a placeholder.
+        if team_ans is None or not _usable_answer(team_ans[1]):
+            continue
+        teammate, real_answer = team_ans
+        seen_questions.add(q_text.lower())
+        knowledge_suggestions.append(
+            {"q": q_text, "a": real_answer, "source_quote": f"{teammate}: {real_answer}"}
+        )
 
     if state.handoffs and not knowledge_suggestions:
+        # Escalated question (request_human): learn from the teammate's reply after the handoff
         first_h = state.handoffs[0]
         team_ans = _find_teammate_answer(str(first_h.get("ts") or ""))
-        if team_ans is not None:
+        if team_ans is not None and _usable_answer(team_ans[1]):
             teammate, real_answer = team_ans
             knowledge_suggestions.append(
                 {
@@ -98,6 +108,28 @@ async def generate_call_report(
     user_turns = sum(1 for t in state.transcript if t.get("role") == "prospect")
     agent_turns = sum(1 for t in state.transcript if t.get("role") in {"metamate", "ava"})
     team_turns = sum(1 for t in state.transcript if t.get("role") == "team")
+    interpreter_turns = [t for t in state.transcript if t.get("role") == "interpreter"]
+    translated_turns_count = len(interpreter_turns)
+    interpreter_langs: list[str] = []
+    for t in interpreter_turns:
+        for code in (t.get("source_lang"), t.get("lang")):
+            if isinstance(code, str) and code and code not in interpreter_langs:
+                interpreter_langs.append(code)
+    interp_latencies = [
+        float(t["latency_ms"])
+        for t in interpreter_turns
+        if isinstance(t.get("latency_ms"), (int, float)) and float(t["latency_ms"]) >= 0
+    ]
+    avg_interp_latency_ms = (
+        round(sum(interp_latencies) / len(interp_latencies), 1) if interp_latencies else 0.0
+    )
+    interpreter_summary = {
+        "enabled": bool(state.interpreter_mode or translated_turns_count > 0),
+        "translated_turns": translated_turns_count,
+        "languages": interpreter_langs,
+        "avg_translation_latency_ms": avg_interp_latency_ms,
+        "human_commitments": list(state.human_commitments),
+    }
     key_topics: list[str] = []
     for f in features:
         key_topics.append(f"Demonstrated {f.replace('_', ' ')}")
@@ -116,6 +148,10 @@ async def generate_call_report(
     for h in state.handoffs:
         action_items.append(
             f"Specialist {h.get('person', owner_name)} ({h.get('role', 'sales')}) follow-up: {h.get('reason', '')}"
+        )
+    for c in state.human_commitments:
+        action_items.append(
+            f"Human commitment by {c.get('person', owner_name)}: {c.get('text', '')}"
         )
     if not action_items:
         action_items.append(f"Send tailored summary & proposal for {company}")
@@ -136,8 +172,10 @@ async def generate_call_report(
             "user_turns": user_turns,
             "agent_turns": agent_turns,
             "team_turns": team_turns,
+            "interpreter_turns": translated_turns_count,
             "total_turns": len(state.transcript),
         },
+        "interpreter": interpreter_summary,
         "questions": questions,
         "confusion_points": state.confusion_flags,
         "objections": state.objections,

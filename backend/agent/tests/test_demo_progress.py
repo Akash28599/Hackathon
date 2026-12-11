@@ -69,6 +69,7 @@ class FakeBrowser:
         on_step: Any = None,
         on_step_speak: Any = None,
         is_cancelled: Any = None,
+        **_: Any,
     ) -> SkillResult:
         for idx, step in enumerate(feat["steps"], start=1):
             if is_cancelled and is_cancelled():
@@ -213,7 +214,7 @@ def test_orbit_prompt_keeps_core_rules() -> None:
         "explore_website",
         "third person",
         "show_roi",
-        "Never invent features, prices",
+        "never invent features, integrations, prices",
     ):
         assert rule in prompt, rule
 

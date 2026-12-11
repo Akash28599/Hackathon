@@ -8,6 +8,7 @@ import {
   CalendarCheck,
   Check,
   ExternalLink,
+  Languages,
   Lightbulb,
   PhoneIncoming,
   Play,
@@ -17,7 +18,11 @@ import {
   X,
 } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
-import { apiFetch, wsUrl } from "@/lib/api";
+import {
+  formatInterpreterPairBadge,
+  type InterpreterCaptionState,
+} from "@/components/call/types";
+import { adminWsUrl, apiFetch } from "@/lib/api";
 
 interface TeamOverview {
   handoffs: Array<{
@@ -50,6 +55,17 @@ interface TeamOverview {
     active_agent: string;
     language: string;
     features_shown: string[];
+    interpreter_mode?: boolean;
+    team_language?: string;
+    latest_interpreter?: {
+      text?: string;
+      original_text?: string;
+      source_lang?: string;
+      lang?: string;
+      source_speaker?: string;
+      ts?: string;
+      tts_unavailable?: boolean;
+    } | null;
   }>;
   team_members: Array<{
     id: string;
@@ -72,6 +88,40 @@ interface TeamOverview {
   integrations_mocked: Record<string, boolean>;
 }
 
+type HandoffItem = TeamOverview["handoffs"][number];
+
+/** Build a Handoff Queue card straight from a live handoff.requested payload (before refetch). */
+function handoffFromEvent(
+  callId: string,
+  d: Record<string, unknown>,
+  activeCalls: TeamOverview["active_calls"]
+): HandoffItem {
+  const call = activeCalls.find((c) => c.id === callId);
+  return {
+    id: typeof d.handoff_id === "string" ? d.handoff_id : `pending-${callId}-${String(d.ts || Date.now())}`,
+    call_id: callId,
+    role: String(d.role || "sales"),
+    team_member_id: typeof d.team_member_id === "string" ? d.team_member_id : null,
+    person_name: String(d.person || ""),
+    reason: String(d.reason || ""),
+    status: String(d.status || "notified"),
+    calendar_slot: typeof d.calendar_slot === "string" ? d.calendar_slot : null,
+    slack_card: (d.slack_card as Record<string, unknown>) || {},
+    requested_at: String(d.ts || new Date().toISOString()),
+    joined_at: null,
+    team_invite_code: typeof d.team_invite_code === "string" ? d.team_invite_code : undefined,
+    // A handoff event only fires on a live call, so the call is active
+    call: {
+      prospect_name: call?.prospect_name || "",
+      prospect_company: call?.prospect_company || "",
+      features_shown: call?.features_shown || [],
+      bant: {},
+      intent_score: call?.intent_score ?? 0,
+      status: "active",
+    },
+  };
+}
+
 interface WhisperMessage {
   id: string;
   call_id: string;
@@ -85,9 +135,17 @@ interface WhisperMessage {
 export default function TeamConsolePage() {
   const [data, setData] = useState<TeamOverview | null>(null);
   const [whispers, setWhispers] = useState<WhisperMessage[]>([]);
+  const [interpreterEnabledByCall, setInterpreterEnabledByCall] = useState<Record<string, boolean>>({});
+  const [interpreterCaptionsByCall, setInterpreterCaptionsByCall] = useState<
+    Record<string, InterpreterCaptionState>
+  >({});
+  const [interpreterTtsUnavailableByCall, setInterpreterTtsUnavailableByCall] = useState<
+    Record<string, boolean>
+  >({});
   const [selectedCallId, setSelectedCallId] = useState<string>("");
   const [commandToast, setCommandToast] = useState<string>("");
   const [ringEnabled, setRingEnabled] = useState(true);
+  const [suggestionError, setSuggestionError] = useState<string>("");
 
   function playIncomingRing() {
     if (!ringEnabled || typeof window === "undefined") return;
@@ -114,15 +172,49 @@ export default function TeamConsolePage() {
   async function refresh() {
     const res = await apiFetch<TeamOverview>("/api/team/overview");
     setData(res);
-    if (!selectedCallId && res.active_calls.length > 0) {
-      setSelectedCallId(res.active_calls[0].id);
-    }
+    setInterpreterEnabledByCall((prev) => {
+      const next = { ...prev };
+      for (const c of res.active_calls) {
+        if (typeof c.interpreter_mode === "boolean") {
+          next[c.id] = c.interpreter_mode;
+        }
+      }
+      return next;
+    });
+    setInterpreterCaptionsByCall((prev) => {
+      const next = { ...prev };
+      for (const c of res.active_calls) {
+        const li = c.latest_interpreter;
+        if (li && li.text) {
+          next[c.id] = {
+            translated: li.text,
+            original: li.original_text || "",
+            srcLang: li.source_lang || c.language,
+            tgtLang: li.lang || c.team_language || "en-NG",
+            speaker: li.source_speaker || c.prospect_name || "Prospect",
+            ts: li.ts || new Date().toISOString(),
+            ttsUnavailable: Boolean(li.tts_unavailable),
+          };
+        }
+      }
+      return next;
+    });
+    // Functional update: refresh() also runs from the WebSocket closure, where
+    // selectedCallId is stale; keep the current pick while that call is still live.
+    setSelectedCallId((cur) =>
+      cur && res.active_calls.some((c) => c.id === cur) ? cur : res.active_calls[0]?.id || ""
+    );
   }
 
   useEffect(() => {
-    void refresh();
-    const ws = new WebSocket(wsUrl("/ws/team"));
-    ws.onmessage = (evt) => {
+    void refresh().catch(() => undefined);
+    let disposed = false;
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let ws: WebSocket | null = null;
+    const refetchTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    const handleMessage = (evt: MessageEvent) => {
       try {
         const msg = JSON.parse(evt.data as string) as {
           type: string;
@@ -142,18 +234,82 @@ export default function TeamConsolePage() {
             },
             ...prev.slice(0, 15),
           ]);
+        } else if (msg.type === "interpreter.started") {
+          setInterpreterEnabledByCall((prev) => ({ ...prev, [msg.call_id]: true }));
+        } else if (msg.type === "interpreter.toggled") {
+          setInterpreterEnabledByCall((prev) => ({
+            ...prev,
+            [msg.call_id]: Boolean(msg.data.enabled),
+          }));
+        } else if (msg.type === "interpreter.tts_unavailable") {
+          setInterpreterTtsUnavailableByCall((prev) => ({ ...prev, [msg.call_id]: true }));
+        } else if (msg.type === "interpreter.turn" && msg.data.to === "team") {
+          setInterpreterEnabledByCall((prev) => ({ ...prev, [msg.call_id]: true }));
+          setInterpreterCaptionsByCall((prev) => ({
+            ...prev,
+            [msg.call_id]: {
+              translated: String(msg.data.translated || ""),
+              original: String(msg.data.original || ""),
+              srcLang: String(msg.data.src || "hi"),
+              tgtLang: String(msg.data.tgt || "en-NG"),
+              speaker: String(msg.data.speaker || "Prospect"),
+              ts: new Date().toLocaleTimeString(),
+              ttsUnavailable: Boolean(msg.data.tts_unavailable),
+            },
+          }));
         }
         if (msg.type === "handoff.requested") {
           playIncomingRing();
+          // Show the card from the event right away (the server persists the row before
+          // broadcasting and sends its id + join code), then reconcile with the server.
+          setData((prev) => {
+            if (!prev) return prev;
+            const card = handoffFromEvent(msg.call_id, msg.data || {}, prev.active_calls);
+            if (prev.handoffs.some((h) => h.id === card.id)) return prev;
+            return { ...prev, handoffs: [card, ...prev.handoffs] };
+          });
+          const t = setTimeout(() => {
+            refetchTimers.delete(t);
+            if (!disposed) void refresh().catch(() => undefined);
+          }, 1500);
+          refetchTimers.add(t);
         }
         if (msg.type === "handoff.requested" || msg.type === "call.started" || msg.type === "call.ended") {
-          void refresh();
+          void refresh().catch(() => undefined);
         }
       } catch {
         // ignore
       }
     };
-    return () => ws.close();
+
+    // Reconnect with backoff (same pattern as the call room) unless the page unmounted.
+    const connect = () => {
+      const sock = new WebSocket(adminWsUrl("/ws/team"));
+      ws = sock;
+      sock.onopen = () => {
+        // Catch up on anything missed while disconnected
+        if (retries > 0) void refresh().catch(() => undefined);
+        retries = 0;
+      };
+      sock.onmessage = handleMessage;
+      sock.onclose = () => {
+        if (ws === sock) ws = null;
+        if (disposed) return;
+        retryTimer = setTimeout(connect, Math.min(4000, 400 * 2 ** retries));
+        retries += 1;
+      };
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      refetchTimers.forEach((t) => clearTimeout(t));
+      refetchTimers.clear();
+      const sock = ws;
+      ws = null;
+      sock?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -176,10 +332,21 @@ export default function TeamConsolePage() {
   }
 
   async function reviewSuggestion(id: string, decision: "approved" | "rejected") {
-    await apiFetch(`/api/team/knowledge-suggestions/${id}/review`, {
-      method: "POST",
-      body: JSON.stringify({ decision }),
-    });
+    setSuggestionError("");
+    try {
+      await apiFetch(`/api/team/knowledge-suggestions/${id}/review`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+    } catch {
+      // The API refuses to publish an empty / "needs review" answer into the FAQ
+      setSuggestionError(
+        decision === "approved"
+          ? "This suggestion has no real answer yet, so it can't be approved. Reject it instead."
+          : "Could not update this suggestion. Try again."
+      );
+      return;
+    }
     await refresh();
   }
 
@@ -332,7 +499,10 @@ export default function TeamConsolePage() {
                     </div>
                     {h.calendar_slot && (
                       <div className="text-amber-300">
-                        Calendar busy — booked next free slot: {h.calendar_slot}
+                        {/* Only "scheduled" means a real calendar event exists */}
+                        {h.status === "scheduled"
+                          ? `Calendar busy — booked next free slot: ${h.calendar_slot}`
+                          : `Busy — proposed time ${h.calendar_slot} (not booked; confirm with the prospect)`}
                       </div>
                     )}
                   </div>
@@ -343,6 +513,7 @@ export default function TeamConsolePage() {
                       <span className="text-xs text-zinc-400">Owner:</span>
                       <select
                         value={h.team_member_id || ""}
+                        disabled={h.id.startsWith("pending-")}
                         onChange={(e) => void assignOwner(h.id, e.target.value)}
                         className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200"
                       >
@@ -428,6 +599,68 @@ export default function TeamConsolePage() {
               )}
 
               <div className="border-t border-zinc-800 pt-3">
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <div className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
+                    <Languages className="h-3.5 w-3.5 text-indigo-400" />
+                    Interpreter (Team-only Captions)
+                    {selectedCallId && interpreterCaptionsByCall[selectedCallId] && (
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/35 text-[10px] font-semibold text-indigo-100">
+                        {formatInterpreterPairBadge(
+                          interpreterCaptionsByCall[selectedCallId].srcLang,
+                          interpreterCaptionsByCall[selectedCallId].tgtLang
+                        )}
+                      </span>
+                    )}
+                    {selectedCallId && interpreterTtsUnavailableByCall[selectedCallId] && (
+                      <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] text-amber-200">
+                        beta / captions only
+                      </span>
+                    )}
+                  </div>
+                  {selectedCallId && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !interpreterEnabledByCall[selectedCallId];
+                        setInterpreterEnabledByCall((prev) => ({
+                          ...prev,
+                          [selectedCallId]: next,
+                        }));
+                        void sendCommand("interpreter_toggle", { enabled: next });
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full border text-[10px] font-medium ${
+                        interpreterEnabledByCall[selectedCallId]
+                          ? "bg-indigo-500/20 border-indigo-400/40 text-indigo-200"
+                          : "bg-zinc-950 border-zinc-800 text-zinc-400"
+                      }`}
+                    >
+                      {interpreterEnabledByCall[selectedCallId] ? "Interpreter On" : "Interpreter Off"}
+                    </button>
+                  )}
+                </div>
+                {selectedCallId && interpreterCaptionsByCall[selectedCallId] ? (
+                  <div
+                    data-testid="team-console-interpreter-card"
+                    className="rounded-xl bg-zinc-950 border border-indigo-500/35 p-3 space-y-1 mb-3"
+                  >
+                    <p className="text-base font-semibold text-white leading-snug">
+                      {interpreterCaptionsByCall[selectedCallId].translated}
+                    </p>
+                    {interpreterCaptionsByCall[selectedCallId].original && (
+                      <p className="text-xs text-zinc-400">
+                        {interpreterCaptionsByCall[selectedCallId].original}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-zinc-500 mb-3">
+                    When a non-English prospect speaks while a teammate is on the call, live English
+                    translations appear here.
+                  </p>
+                )}
+              </div>
+
+              <div className="border-t border-zinc-800 pt-3">
                 <div className="text-xs font-medium text-zinc-400 mb-2 flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-amber-400" />
                   Coach Whisper Hints (Team-only)
@@ -461,6 +694,7 @@ export default function TeamConsolePage() {
                 <Lightbulb className="h-4 w-4 text-amber-400" />
                 Knowledge Suggestions (Human Approval)
               </h2>
+              {suggestionError && <p className="text-xs text-rose-300">{suggestionError}</p>}
               {data?.knowledge_suggestions.map((s) => (
                 <div
                   key={s.id}

@@ -68,6 +68,18 @@ class Settings(BaseSettings):
     resend_api_key: SecretStr = SecretStr("")
     email_from: str = ""
 
+    # Admin console login (Setup / Team Console / Analytics) + post-call report emails
+    admin_email: str = ""
+    admin_password: SecretStr = SecretStr("")
+    admin_session_secret: SecretStr = SecretStr("")  # optional; derived from password if empty
+    admin_session_hours: int = 12
+    admin_report_emails: str = ""  # comma-separated; defaults to ADMIN_EMAIL
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: SecretStr = SecretStr("")
+    smtp_use_ssl: bool = False  # True for port 465; otherwise STARTTLS
+
     # Demo product (never expose demo_pass to LLM/UI/logs)
     demo_app_url: str = "http://localhost:3001"
     demo_user: str = "demo@orbitcrm.test"

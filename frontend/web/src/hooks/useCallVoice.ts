@@ -4,16 +4,28 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import type { OrbState } from "@/components/orb/MetaMateOrb";
 import type { TranscriptTurn } from "@/components/call/types";
 
+export function isAudienceAllowed(
+  localRole: "prospect" | "team",
+  audience?: string
+): boolean {
+  const target = audience || "all";
+  if (target === "all") return true;
+  return localRole === "team" ? target === "team" : target === "prospect";
+}
+
 interface PendingVoice {
   b64?: string | null;
   mime?: string;
   text: string;
   key?: string;
   captionTurn?: TranscriptTurn;
+  captionsOnly?: boolean;
 }
 
 interface UseCallVoiceOptions {
   language: string;
+  localRole?: "prospect" | "team";
+  voiceGender?: "female" | "male";
   micActiveRef: MutableRefObject<boolean>;
   abortControllerRef: MutableRefObject<AbortController | null>;
   setOrbState: (state: OrbState) => void;
@@ -24,6 +36,8 @@ interface UseCallVoiceOptions {
 
 export function useCallVoice({
   language,
+  localRole = "prospect",
+  voiceGender = "female",
   micActiveRef,
   abortControllerRef,
   setOrbState,
@@ -38,13 +52,29 @@ export function useCallVoice({
   const voiceOnRef = useRef(true);
   const lastSpokenKeyRef = useRef("");
   const latestVoiceRef = useRef<PendingVoice | null>(null);
+  // The turn whose remaining sentence clips (voice.chunk events) may still be queued, and the
+  // clips received for it, so an autoplay-blocked reply can be replayed in full.
+  const activeTurnKeyRef = useRef("");
+  const latestChunksRef = useRef<PendingVoice[]>([]);
+  // When the agent's audio last stopped: room echo of its last words can still reach the mic.
+  const lastAudioEndRef = useRef(0);
   const languageRef = useRef(language);
+  const localRoleRef = useRef(localRole);
+  const voiceGenderRef = useRef(voiceGender);
   const revealCaptionRef = useRef(onRevealCaption);
   const turnDeliveredRef = useRef(onTurnDelivered);
 
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
+
+  useEffect(() => {
+    localRoleRef.current = localRole;
+  }, [localRole]);
+
+  useEffect(() => {
+    voiceGenderRef.current = voiceGender;
+  }, [voiceGender]);
 
   useEffect(() => {
     revealCaptionRef.current = onRevealCaption;
@@ -64,6 +94,7 @@ export function useCallVoice({
   const stopPlaybackOnly = useCallback(() => {
     audioQueueRef.current = [];
     if (audioRef.current) {
+      if (!audioRef.current.paused) lastAudioEndRef.current = Date.now();
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current = null;
@@ -76,6 +107,7 @@ export function useCallVoice({
   const startClipRef = useRef<(item: PendingVoice) => void>(() => {});
 
   const finishOrAdvance = useCallback(() => {
+    lastAudioEndRef.current = Date.now();
     const next = audioQueueRef.current.shift();
     if (next && voiceOnRef.current) {
       startClipRef.current(next);
@@ -91,7 +123,24 @@ export function useCallVoice({
       }
       try {
         const utt = new SpeechSynthesisUtterance(text);
-        utt.lang = languageRef.current === "hi" ? "hi-IN" : "en-NG";
+        const code = languageRef.current;
+        utt.lang =
+          code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
+        if (typeof window.speechSynthesis.getVoices === "function") {
+          const voices = window.speechSynthesis.getVoices();
+          const wantMale = voiceGenderRef.current === "male";
+          const femaleHints = ["female", "zira", "hazel", "samantha", "aria", "jenny", "heera", "kalpana", "google uk english female"];
+          const maleHints = ["male", "david", "mark", "daniel", "guy", "rishi", "prabhat", "google uk english male"];
+          const matchLang = voices.filter((v) =>
+            v.lang.toLowerCase().startsWith(utt.lang.slice(0, 2).toLowerCase())
+          );
+          const pool = matchLang.length > 0 ? matchLang : voices;
+          const hints = wantMale ? maleHints : femaleHints;
+          const picked = pool.find((v) =>
+            hints.some((h) => v.name.toLowerCase().includes(h))
+          );
+          if (picked) utt.voice = picked;
+        }
         utt.onend = () => {
           if (item) reportDelivered(item);
           finishOrAdvance();
@@ -112,8 +161,13 @@ export function useCallVoice({
       if (item.captionTurn) {
         revealCaptionRef.current?.(item.captionTurn);
       }
-      if (!voiceOnRef.current) {
+      if (!voiceOnRef.current || item.captionsOnly) {
         reportDelivered(item);
+        if (audioQueueRef.current.length > 0) {
+          finishOrAdvance();
+        } else {
+          setOrbState(micActiveRef.current ? "listening" : "idle");
+        }
         return;
       }
       setOrbState("speaking");
@@ -169,18 +223,34 @@ export function useCallVoice({
       text?: string,
       turnKey?: string,
       queueStep: boolean = false,
-      captionTurn?: TranscriptTurn
+      captionTurn?: TranscriptTurn,
+      audience?: string,
+      captionsOnly: boolean = false
     ) => {
+      const resolvedAudience = audience ?? captionTurn?.audience ?? "all";
+      if (!isAudienceAllowed(localRoleRef.current, resolvedAudience)) {
+        return;
+      }
       const cleanText = (text ?? "").trim();
+      // Browsers have no Yoruba, Hausa or Igbo voice: an English one would read the text out.
+      const noBrowserVoice = ["yo", "ha", "ig"].includes(captionTurn?.lang ?? "");
+      const effectiveCaptionsOnly =
+        captionsOnly ||
+        Boolean(captionTurn?.tts_unavailable) ||
+        (!audioB64 &&
+          (resolvedAudience === "team" || captionTurn?.role === "interpreter" || noBrowserVoice));
       const item: PendingVoice = {
-        b64: audioB64,
+        b64: effectiveCaptionsOnly ? null : audioB64,
         mime: audioMime,
         text: cleanText,
         key: turnKey,
         captionTurn,
+        captionsOnly: effectiveCaptionsOnly,
       };
-      latestVoiceRef.current = item;
-      if (!voiceOnRef.current) {
+      if (!effectiveCaptionsOnly) {
+        latestVoiceRef.current = item;
+      }
+      if (!voiceOnRef.current || effectiveCaptionsOnly) {
         if (captionTurn) revealCaptionRef.current?.(captionTurn);
         reportDelivered(item);
         return;
@@ -200,14 +270,53 @@ export function useCallVoice({
       }
 
       stopPlaybackOnly();
+      if (!queueStep) {
+        activeTurnKeyRef.current = turnKey ?? "";
+        latestChunksRef.current = [];
+      }
       startClip(item);
     },
     [reportDelivered, startClip, stopPlaybackOnly]
   );
 
+  /** Play a later sentence of the current reply after the clips before it. */
+  const playChunk = useCallback(
+    (
+      turnKey: string,
+      audioB64?: string | null,
+      audioMime?: string,
+      text?: string,
+      audience?: string
+    ) => {
+      if (!isAudienceAllowed(localRoleRef.current, audience)) return;
+      if (!turnKey || activeTurnKeyRef.current !== turnKey) return;
+      const item: PendingVoice = { b64: audioB64, mime: audioMime, text: (text ?? "").trim() };
+      latestChunksRef.current.push(item);
+      if (!voiceOnRef.current) return;
+      const isPlaying =
+        Boolean(audioRef.current && !audioRef.current.paused) ||
+        (typeof window !== "undefined" &&
+          "speechSynthesis" in window &&
+          window.speechSynthesis.speaking);
+      if (isPlaying || audioQueueRef.current.length > 0) {
+        audioQueueRef.current.push(item);
+        return;
+      }
+      startClip(item);
+    },
+    [startClip]
+  );
+
+  /** True while agent audio plays and for a short tail after it stops. */
+  const isAgentAudioRecent = useCallback((tailMs: number = 1200): boolean => {
+    const playing = Boolean(audioRef.current && !audioRef.current.paused);
+    return playing || Date.now() - lastAudioEndRef.current < tailMs;
+  }, []);
+
   const stopAgentSpeech = useCallback(
     (abortInFlight: boolean = true) => {
       stopPlaybackOnly();
+      activeTurnKeyRef.current = "";
       if (abortInFlight && abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
@@ -221,7 +330,10 @@ export function useCallVoice({
     const pending = latestVoiceRef.current;
     lastSpokenKeyRef.current = "";
     if (pending) {
+      const chunks = [...latestChunksRef.current];
       playVoice(pending.b64, pending.mime, pending.text, pending.key, false, pending.captionTurn);
+      latestChunksRef.current = chunks;
+      audioQueueRef.current.push(...chunks);
     } else {
       setAudioBlocked(false);
     }
@@ -257,7 +369,9 @@ export function useCallVoice({
     latestVoiceRef,
     stopPlaybackOnly,
     playVoice,
+    playChunk,
     stopAgentSpeech,
     replayPendingVoice,
+    isAgentAudioRecent,
   };
 }

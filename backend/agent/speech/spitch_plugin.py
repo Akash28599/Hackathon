@@ -53,19 +53,23 @@ SpitchVoice = Literal[
     "boma",
 ]
 
-# Verified native per-language voices in spitch.types.speech_generate_params.SpeechGenerateParams
-SPITCH_VOICES: dict[str, tuple[SpitchVoice, SpitchVoice]] = {
-    "yo": ("sade", "funmi"),
-    "ha": ("amina", "zainab"),
-    "ig": ("ngozi", "amara"),
+# Verified native per-language female/male voices in spitch.types.speech_generate_params.SpeechGenerateParams
+SPITCH_VOICES: dict[str, dict[str, tuple[SpitchVoice, SpitchVoice]]] = {
+    "yo": {"female": ("sade", "funmi"), "male": ("segun", "femi")},
+    "ha": {"female": ("amina", "zainab"), "male": ("aliyu", "hasan")},
+    "ig": {"female": ("ngozi", "amara"), "male": ("obinna", "ebuka")},
 }
 
 _ASYNC_SPITCH_CLIENTS: dict[tuple[int, str], Any] = {}
 
 
-def spitch_voice_for(language: str, persona: str = "metamate") -> SpitchVoice:
-    """Return the native Spitch voice for Yoruba (yo), Hausa (ha), or Igbo (ig)."""
-    pair = SPITCH_VOICES.get(language, ("sade", "funmi"))
+def spitch_voice_for(
+    language: str, persona: str = "metamate", voice_gender: str = "female"
+) -> SpitchVoice:
+    """Return the native Spitch voice for Yoruba (yo), Hausa (ha), or Igbo (ig) by gender."""
+    gender = "male" if str(voice_gender).strip().lower() == "male" else "female"
+    lang_map = SPITCH_VOICES.get(language, SPITCH_VOICES["yo"])
+    pair = lang_map.get(gender, lang_map["female"])
     return pair[0] if persona == "metamate" else pair[1]
 
 

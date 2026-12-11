@@ -1,11 +1,12 @@
 "use client";
 
-import { Brain, Globe, Volume2 } from "lucide-react";
+import { Brain, Globe, Languages, Volume2 } from "lucide-react";
 import type { AgentPersona } from "@/components/orb/MetaMateOrb";
 import { LANGUAGES } from "@/lib/api";
 
 interface CallHeaderProps {
   persona: AgentPersona;
+  participantRole?: "prospect" | "team";
   humanJoined: string | null;
   elapsedSeconds: number;
   audioBlocked: boolean;
@@ -13,6 +14,10 @@ interface CallHeaderProps {
   onEnableAudio: () => void;
   language: string;
   onSwitchLanguage: (code: string) => void;
+  voiceGender?: "female" | "male";
+  onSwitchVoice?: (gender: "female" | "male") => void;
+  interpreterMode?: boolean;
+  onToggleInterpreter?: () => void;
   showBrain: boolean;
   onToggleBrain: () => void;
 }
@@ -25,6 +30,7 @@ function formatTimer(sec: number): string {
 
 export function CallHeader({
   persona,
+  participantRole = "prospect",
   humanJoined,
   elapsedSeconds,
   audioBlocked,
@@ -32,6 +38,10 @@ export function CallHeader({
   onEnableAudio,
   language,
   onSwitchLanguage,
+  voiceGender = "female",
+  onSwitchVoice,
+  interpreterMode = false,
+  onToggleInterpreter,
   showBrain,
   onToggleBrain,
 }: CallHeaderProps) {
@@ -88,6 +98,43 @@ export function CallHeader({
             ))}
           </select>
         </div>
+
+        {onSwitchVoice && (
+          <div className="hidden md:flex items-center gap-1.5 bg-white/[0.04] border border-white/[0.08] rounded-full px-2.5 py-1">
+            <Volume2 className="h-3 w-3 text-[#C69AFF]" />
+            <select
+              value={voiceGender}
+              onChange={(e) => onSwitchVoice(e.target.value === "male" ? "male" : "female")}
+              aria-label="Select AI voice gender"
+              data-testid="call-voice-select"
+              className="bg-transparent text-[11px] text-white/90 focus:outline-none"
+            >
+              <option value="female" className="bg-[#11111B]">
+                Female Voice
+              </option>
+              <option value="male" className="bg-[#11111B]">
+                Male Voice
+              </option>
+            </select>
+          </div>
+        )}
+
+        {participantRole === "team" && onToggleInterpreter && (
+          <button
+            type="button"
+            data-testid="interpreter-toggle"
+            onClick={onToggleInterpreter}
+            title="Toggle live two-way interpreter"
+            className={`px-2.5 py-1 rounded-full border text-[11px] font-medium flex items-center gap-1.5 transition ${
+              interpreterMode
+                ? "bg-indigo-500/25 border-indigo-400/55 text-indigo-100"
+                : "bg-white/[0.04] border-white/[0.08] text-white/65 hover:text-white"
+            }`}
+          >
+            <Languages className="h-3 w-3" />
+            <span>{interpreterMode ? "Interpreter On" : "Interpreter Off"}</span>
+          </button>
+        )}
 
         <button
           type="button"

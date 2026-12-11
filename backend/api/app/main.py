@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -13,7 +14,8 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
-from app.routers import analytics, calls, crm, setup, stt, team
+from app.loop import loop_can_start_browser
+from app.routers import admin, analytics, calls, crm, setup, stt, team
 from app.runtime import CallRuntimeManager
 
 logging.basicConfig(
@@ -42,6 +44,13 @@ def create_app(
         application.state.db = db
         application.state.runtime = runtime
         cfg.log_mock_warnings(logger)
+        if not loop_can_start_browser():
+            logger.error(
+                "This event loop (%s) cannot start Chromium, so calls will show no product "
+                "screen. uvicorn uses it on Windows with --reload or --workers; add "
+                "--loop app.loop:proactor_loop to the uvicorn command.",
+                type(asyncio.get_running_loop()).__name__,
+            )
         status = await db.initialize()
         if status.connected:
             await db.ensure_schema(demo_app_url=cfg.demo_app_url, demo_user=cfg.demo_user)
@@ -64,9 +73,12 @@ def create_app(
     application.state.db = db
     application.state.runtime = runtime
 
+    configured_origins = [
+        o.strip().rstrip("/") for o in cfg.web_url.split(",") if o.strip()
+    ]
     cors_origins = list(
         {
-            cfg.web_url,
+            *configured_origins,
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         }
@@ -79,6 +91,7 @@ def create_app(
         allow_headers=["*"],
     )
 
+    application.include_router(admin.router)
     application.include_router(calls.router)
     application.include_router(team.router)
     application.include_router(setup.router)

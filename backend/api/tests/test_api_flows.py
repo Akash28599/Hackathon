@@ -1,27 +1,78 @@
-"""End-to-end API flow tests using an isolated database stub or live Postgres."""
+"""End-to-end API flow test against live Postgres (opt-in only).
+
+This test writes real rows to the configured database, so it is skipped unless
+METAMATE_LIVE_TESTS=1 is set. Even when opted in it never touches other live
+services: webhooks are blanked, the LLM/handoffs run in mock mode, and the demo
+sandbox reset is stubbed out.
+"""
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 import httpx
+import pytest
+from pydantic import SecretStr
 
+from agent.config import AgentConfig, get_agent_config
+from agent.llm import LLMRouter
 from app.config import Settings
 from app.main import create_app
 
+LIVE_TESTS = os.environ.get("METAMATE_LIVE_TESTS") == "1"
 
-async def test_full_call_lifecycle_and_team_approval(sample_settings: Settings) -> None:
-    # Uses live Postgres when configured in .env, otherwise skips gracefully.
-    live_cfg = Settings()
+
+@pytest.mark.skipif(not LIVE_TESTS, reason="live DB test; set METAMATE_LIVE_TESTS=1 to run")
+async def test_full_call_lifecycle_and_team_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    live_cfg = Settings(
+        admin_email="admin@metamate.test",
+        admin_password=SecretStr("test-admin-pass"),
+        # Never send real post-call report emails from tests
+        resend_api_key=SecretStr(""),
+        smtp_host="",
+    )
     if not live_cfg.database_url.get_secret_value():
-        return
+        pytest.skip("DATABASE_URL not configured")
+
+    # Force mock LLM / Slack / Teams / email / calendar for any get_agent_config() caller.
+    for key, value in (
+        ("MOCK_MODE", "on"),
+        ("TEAMS_WEBHOOK_URL", ""),
+        ("SLACK_WEBHOOK_URL", ""),
+        ("RESEND_API_KEY", ""),
+    ):
+        monkeypatch.setenv(key, value)
+    get_agent_config.cache_clear()
 
     app = create_app(settings=live_cfg)
+    rt = app.state.runtime
+    rt.agent_config = AgentConfig(
+        mock_mode="on",
+        teams_webhook_url=SecretStr(""),
+        slack_webhook_url=SecretStr(""),
+        resend_api_key=SecretStr(""),
+    )
+    rt.llm_router = LLMRouter(rt.agent_config)
+
+    async def _no_sandbox_reset() -> None:  # never POST to the running Orbit app
+        return None
+
+    monkeypatch.setattr(rt, "_reset_demo_sandbox", _no_sandbox_reset)
     transport = httpx.ASGITransport(app=app)
     async with (
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=transport, base_url="http://testserver") as client,
     ):
+        # 0. Admin-only routes are rejected without a session, accepted after login
+        assert (await client.get("/api/setup")).status_code == 401
+        login = await client.post(
+            "/api/admin/login",
+            json={"email": "admin@metamate.test", "password": "test-admin-pass"},
+        )
+        assert login.status_code == 200
+        client.headers["Authorization"] = f"Bearer {login.json()['token']}"
+
         # 1. Setup overview
         setup_res = await client.get("/api/setup")
         assert setup_res.status_code == 200
@@ -112,3 +163,4 @@ async def test_full_call_lifecycle_and_team_approval(sample_settings: Settings) 
         reset_res = await client.post("/api/crm/reset")
         assert reset_res.status_code == 200
         assert reset_res.json()["leads_count"] == 4
+    get_agent_config.cache_clear()

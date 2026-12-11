@@ -1,6 +1,6 @@
 "use client";
 
-import { Activity, Cpu, ShieldAlert } from "lucide-react";
+import { Activity, Cpu, Languages, ShieldAlert } from "lucide-react";
 import { MetaMateOrb, type AgentPersona, type OrbState } from "@/components/orb/MetaMateOrb";
 import type { BrainTraceItem } from "@/components/call/types";
 
@@ -69,12 +69,15 @@ export function BrainViewPanel({
                     ? "bg-rose-500/10 border-rose-500/30 text-rose-200"
                     : item.kind === "handoff"
                       ? "bg-teal-500/10 border-teal-500/30 text-teal-200"
-                      : "bg-[#171722] border-white/[0.08] text-[#E9C8FF]"
+                      : item.kind === "interpreter"
+                        ? "bg-indigo-500/10 border-indigo-400/35 text-indigo-200"
+                        : "bg-[#171722] border-white/[0.08] text-[#E9C8FF]"
                 }`}
               >
                 <div className="flex items-center justify-between font-medium">
                   <span className="flex items-center gap-1.5">
                     {item.kind === "guardrail" && <ShieldAlert className="h-3.5 w-3.5" />}
+                    {item.kind === "interpreter" && <Languages className="h-3.5 w-3.5 text-indigo-300" />}
                     {item.label}
                   </span>
                   <span className="text-[10px] opacity-60">{item.ts}</span>

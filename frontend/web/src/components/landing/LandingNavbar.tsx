@@ -94,7 +94,7 @@ export function LandingNavbar({ onBookDemo }: LandingNavbarProps) {
         {/* Right CTAs */}
         <div className="hidden md:flex items-center gap-3">
           <Link
-            href="/team"
+            href="/login"
             className="px-3.5 py-2 rounded-lg text-sm font-medium text-[#A5A2B5] hover:text-white transition"
           >
             Login
@@ -134,7 +134,7 @@ export function LandingNavbar({ onBookDemo }: LandingNavbarProps) {
             Pricing
           </a>
           <div className="pt-2 flex items-center gap-3">
-            <Link href="/team" className="text-sm text-[#A5A2B5] hover:text-white">
+            <Link href="/login" className="text-sm text-[#A5A2B5] hover:text-white">
               Login
             </Link>
             <button

@@ -26,7 +26,9 @@ from agent.agents.session_runner import ConversationSession  # noqa: E402
 from agent.browser.controller import BrowserController  # noqa: E402
 from agent.config import AgentConfig  # noqa: E402
 from agent.llm import LLMRouter  # noqa: E402
+from agent.speech.language_router import normalize_voice_gender  # noqa: E402
 from agent.state import CallState, EventBus, mask_pii  # noqa: E402
+from agent.tools.handoff import make_team_invite_code  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DatabaseManager  # noqa: E402
 from app.models import (  # noqa: E402
@@ -44,9 +46,20 @@ from app.models import (  # noqa: E402
     TranscriptTurn,
     UsageCost,
 )
+from app.report_email import send_admin_call_report  # noqa: E402
 from app.seed import ORBIT_PRODUCT_MAP  # noqa: E402
 
 logger = logging.getLogger("metamate.runtime")
+
+# High-frequency UI-only events: broadcast live but never written to Postgres
+# (the DB is in Seoul; persisting every orb pulse / TTS chunk floods the pool).
+_NO_PERSIST_EVENTS = frozenset({"orb.state", "voice.chunk"})
+
+
+def is_placeholder_answer(answer: str | None) -> bool:
+    """True for an empty or "[Needs human review]"-style answer that must never reach the FAQ."""
+    clean = (answer or "").strip()
+    return not clean or "needs human review" in clean.lower()
 
 
 class CallRuntimeManager:
@@ -62,6 +75,10 @@ class CallRuntimeManager:
         self.team_sockets: set[WebSocket] = set()
         self._last_frame_sent: dict[str, float] = {}
         self._bg_tasks: set[asyncio.Task[Any]] = set()
+        # Per-call background tasks, so ending one call never cancels another call's writes
+        self._call_tasks: dict[str, set[asyncio.Task[Any]]] = {}
+        # Per-call lock so concurrent /end requests run end_call_session one at a time
+        self._end_locks: dict[str, asyncio.Lock] = {}
         self._setup_lock = asyncio.Lock()
         self._setup_cache: (
             tuple[
@@ -77,10 +94,15 @@ class CallRuntimeManager:
     def invalidate_setup_cache(self) -> None:
         self._setup_cache = None
 
-    def _spawn(self, coro: Any) -> None:
+    def _spawn(self, coro: Any, call_id: str | None = None) -> None:
         task = asyncio.create_task(coro)
         self._bg_tasks.add(task)
         task.add_done_callback(self._bg_tasks.discard)
+        if call_id:
+            # Also track it per call so end_call_session can flush only this call's tasks
+            call_set = self._call_tasks.setdefault(call_id, set())
+            call_set.add(task)
+            task.add_done_callback(call_set.discard)
 
     async def broadcast_call(self, call_id: str, message: dict[str, Any]) -> None:
         sockets = list(self.call_sockets.get(call_id, set()))
@@ -175,6 +197,7 @@ class CallRuntimeManager:
             tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None
         ) = None,
         target_url: str = "",
+        voice_gender: str = "female",
         participants: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Initialize ConversationSession + BrowserController and return initial greeting."""
@@ -190,11 +213,13 @@ class CallRuntimeManager:
             "started_at": call_row.started_at.isoformat(),
             "participants": list(participants or []),
         }
+        clean_voice = normalize_voice_gender(voice_gender)
         state = CallState(
             call_id=call_row.id,
             room_name=call_row.room_name,
             started_at=call_row.started_at,
             language=call_row.language,
+            voice_gender=clean_voice,
             prospect={
                 "name": call_row.prospect_name,
                 "company": call_row.prospect_company,
@@ -202,11 +227,19 @@ class CallRuntimeManager:
                 "email": call_row.prospect_email,
                 "team_size": call_row.team_size,
                 "language": call_row.language,
+                "voice_gender": clean_voice,
             },
         )
         bus = EventBus(call_row.id)
 
         async def _on_event(event_type: str, payload: dict[str, Any]) -> None:
+            if event_type == "handoff.requested":
+                # Persist the Handoff row BEFORE telling the Team Console, so the console's
+                # refetch already sees it; the payload carries the new row id.
+                handoff_id = await self._persist_handoff(call_row.id, payload.get("data") or {})
+                if handoff_id:
+                    data_with_id = {**(payload.get("data") or {}), "handoff_id": handoff_id}
+                    payload = {**payload, "data": data_with_id}
             clean_evt_data = {
                 k: v
                 for k, v in (payload.get("data") or {}).items()
@@ -223,18 +256,50 @@ class CallRuntimeManager:
             )
             if len(ev_list) > 40:
                 del ev_list[:-40]
-            await self.broadcast_call(call_row.id, payload)
+            call_payload = payload
+            if event_type == "handoff.requested":
+                # The call socket reaches the prospect: the Slack/Teams card carries the
+                # teammate join link and code, which stay on the admin-only team socket.
+                call_payload = {
+                    **payload,
+                    "data": {
+                        k: v
+                        for k, v in (payload.get("data") or {}).items()
+                        if k not in {"slack_card", "join_url", "team_invite_code"}
+                    },
+                }
+            await self.broadcast_call(call_row.id, call_payload)
             if event_type in {
                 "handoff.requested",
                 "coach.whisper",
                 "coach.confusion",
                 "next_step.secured",
                 "agent.switched",
+                "interpreter.started",
+                "interpreter.turn",
+                "interpreter.tts_unavailable",
+                "interpreter.toggled",
+                "human.commitment",
             }:
-                await self.broadcast_team(payload)
-            self._spawn(
-                self._persist_event(call_row.id, event_type, payload.get("data", {}), state)
-            )
+                team_payload = payload
+                if event_type == "handoff.requested":
+                    # /ws/team is admin-only: carry the join code so the console can render
+                    # a working "Join call" card instantly, before its refetch lands.
+                    team_payload = {
+                        **payload,
+                        "data": {
+                            **(payload.get("data") or {}),
+                            "team_invite_code": make_team_invite_code(
+                                call_row.id, self.agent_config
+                            ),
+                        },
+                    }
+                await self.broadcast_team(team_payload)
+            if event_type not in _NO_PERSIST_EVENTS:
+                self._spawn(
+                    self._persist_event(call_row.id, event_type, payload.get("data", {}), state),
+                    call_id=call_row.id,
+                )
 
         bus.subscribe(_on_event)
 
@@ -286,12 +351,53 @@ class CallRuntimeManager:
         )
         return greeting
 
+    @staticmethod
+    def _handoff_row(call_id: str, data: dict[str, Any]) -> Handoff:
+        return Handoff(
+            call_id=call_id,
+            role=str(data.get("role", "sales")),
+            team_member_id=data.get("team_member_id"),
+            person_name=str(data.get("person", "")),
+            reason=str(data.get("reason", "")),
+            status=str(data.get("status", "notified")),
+            calendar_slot=data.get("calendar_slot"),
+            slack_payload_json=dict(data.get("slack_card") or {}),
+            notified_at=datetime.now(UTC),
+        )
+
+    async def _persist_handoff(self, call_id: str, data: dict[str, Any]) -> str | None:
+        """Insert the Handoff row now (bounded wait); None means the async path will retry."""
+
+        async def _insert() -> str:
+            row = self._handoff_row(call_id, data)
+            handoff_id = row.id  # read before commit (attributes may expire on commit)
+            async with self.db.session() as db_sess:
+                db_sess.add(row)
+                await db_sess.commit()
+            return handoff_id
+
+        try:
+            return await asyncio.wait_for(_insert(), timeout=3.0)
+        except Exception as exc:
+            logger.debug("Immediate handoff persist failed (%s)", type(exc).__name__)
+            return None
+
     async def _persist_event(
         self, call_id: str, event_type: str, data: dict[str, Any], state: CallState
     ) -> None:
         try:
             async with self.db.session() as db_sess:
-                clean_data = {k: v for k, v in data.items() if k not in {"audio_b64", "audio_mime"}}
+                secrets = [self.agent_config.demo_pass.get_secret_value()]
+                clean_data = {
+                    k: (
+                        mask_pii(v, extra_secrets=secrets)
+                        if isinstance(v, str)
+                        and k in {"text", "original", "original_text", "translated"}
+                        else v
+                    )
+                    for k, v in data.items()
+                    if k not in {"audio_b64", "audio_mime"}
+                }
                 db_sess.add(CallEvent(call_id=call_id, event_type=event_type, data_json=clean_data))
 
                 if event_type == "transcript.turn":
@@ -300,25 +406,14 @@ class CallRuntimeManager:
                             call_id=call_id,
                             speaker=str(data.get("speaker", "")),
                             role=str(data.get("role", "prospect")),
-                            text=mask_pii(str(data.get("text", ""))),
+                            text=mask_pii(str(data.get("text", "")), extra_secrets=secrets),
                             lang=str(data.get("lang", state.language)),
                             latency_ms=data.get("latency_ms"),
                         )
                     )
-                elif event_type == "handoff.requested":
-                    db_sess.add(
-                        Handoff(
-                            call_id=call_id,
-                            role=str(data.get("role", "sales")),
-                            team_member_id=data.get("team_member_id"),
-                            person_name=str(data.get("person", "")),
-                            reason=str(data.get("reason", "")),
-                            status=str(data.get("status", "notified")),
-                            calendar_slot=data.get("calendar_slot"),
-                            slack_payload_json=dict(data.get("slack_card") or {}),
-                            notified_at=datetime.now(UTC),
-                        )
-                    )
+                elif event_type == "handoff.requested" and not data.get("handoff_id"):
+                    # Fallback only: normally _persist_handoff already wrote this row
+                    db_sess.add(self._handoff_row(call_id, data))
                 elif event_type == "coach.whisper" and data.get("objection_type"):
                     db_sess.add(
                         Objection(
@@ -357,7 +452,49 @@ class CallRuntimeManager:
             logger.debug("Async event persist skipped (%s)", type(exc).__name__)
 
     async def end_call_session(self, call_id: str) -> dict[str, Any]:
-        """Generate post-call Analyst report + Deal Desk proposal, persist, and reset demo sandbox."""
+        """Generate post-call Analyst report + Deal Desk proposal, persist, and reset demo sandbox.
+
+        Idempotent: one end runs at a time per call, and ending an already-ended call returns
+        the stored report/proposal without rebuilding state, re-inserting knowledge suggestions,
+        resetting the sandbox or emailing admins again.
+        """
+        lock = self._end_locks.setdefault(call_id, asyncio.Lock())
+        async with lock:
+            if call_id not in self.sessions:
+                stored = await self._stored_end_result(call_id)
+                if stored is not None:
+                    return stored
+            return await self._end_call_session_locked(call_id)
+
+    async def _stored_end_result(self, call_id: str) -> dict[str, Any] | None:
+        """Return the saved report/proposal if this call already ended, else None."""
+        try:
+            async with self.db.session() as db_sess:
+                call_row = (
+                    await db_sess.execute(select(Call).where(col(Call.id) == call_id))
+                ).scalar_one_or_none()
+                if call_row is None or call_row.status != "ended":
+                    return None
+                report = (
+                    await db_sess.execute(select(Report).where(col(Report.call_id) == call_id))
+                ).scalar_one_or_none()
+                if report is None:
+                    return None  # ended without a report (crash): regenerate below
+                proposal = (
+                    await db_sess.execute(
+                        select(Proposal).where(col(Proposal.call_id) == call_id)
+                    )
+                ).scalar_one_or_none()
+                return {
+                    "report": dict(report.report_json or {}),
+                    "proposal": dict(proposal.proposal_json or {}) if proposal else {},
+                    "already_ended": True,
+                }
+        except Exception as exc:
+            logger.debug("Stored end-result lookup skipped (%s)", type(exc).__name__)
+            return None
+
+    async def _end_call_session_locked(self, call_id: str) -> dict[str, Any]:
         self.active_call_meta.pop(call_id, None)
         self.active_call_events.pop(call_id, None)
         session = self.sessions.pop(call_id, None)
@@ -383,6 +520,18 @@ class CallRuntimeManager:
                     .scalars()
                     .all()
                 )
+                commit_events = (
+                    (
+                        await db_sess.execute(
+                            select(CallEvent)
+                            .where(col(CallEvent.call_id) == call_id)
+                            .where(col(CallEvent.event_type) == "human.commitment")
+                            .order_by(col(CallEvent.ts))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
             if call_row is None:
                 raise KeyError(f"Call {call_id} not found")
             state = CallState(
@@ -403,6 +552,14 @@ class CallRuntimeManager:
                 features_shown=list(call_row.features_shown_json),
                 buying_signals=list(call_row.buying_signals_json),
                 next_step=call_row.next_step_json,
+                human_commitments=[
+                    {
+                        "ts": ev.ts.isoformat(),
+                        "text": str((ev.data_json or {}).get("text", "")),
+                        "person": str((ev.data_json or {}).get("person", "")),
+                    }
+                    for ev in commit_events
+                ],
                 transcript=[
                     {
                         "speaker": t.speaker,
@@ -410,13 +567,16 @@ class CallRuntimeManager:
                         "text": t.text,
                         "ts": t.ts.isoformat(),
                         "lang": t.lang,
+                        "latency_ms": t.latency_ms,
                     }
                     for t in turns
                 ],
             )
 
-        if self._bg_tasks:
-            _, pending = await asyncio.wait(list(self._bg_tasks), timeout=2.5)
+        # Flush only THIS call's pending event writes; other live calls keep theirs running.
+        own_tasks = list(self._call_tasks.pop(call_id, set()))
+        if own_tasks:
+            _, pending = await asyncio.wait(own_tasks, timeout=2.5)
             for leftover in pending:
                 leftover.cancel()
 
@@ -495,7 +655,8 @@ class CallRuntimeManager:
                 db_sess.add(Proposal(call_id=call_id, proposal_json=proposal_json))
 
             for ks in report_json.get("knowledge_suggestions", []):
-                if ks.get("q"):
+                # Learn-from-human: only real teammate answers become pending suggestions
+                if ks.get("q") and not is_placeholder_answer(str(ks.get("a") or "")):
                     db_sess.add(
                         KnowledgeSuggestion(
                             product_id=call_row.product_id if call_row else None,
@@ -534,6 +695,17 @@ class CallRuntimeManager:
         }
         await self.broadcast_call(call_id, payload)
         await self.broadcast_team(payload)
+        # Email the analytics to admins without delaying the prospect's end-of-call response
+        self._spawn(
+            send_admin_call_report(
+                self.settings,
+                call_id=call_id,
+                prospect=dict(state.prospect),
+                report=report_json,
+                started_at=state.started_at,
+                ended_at=ended_at,
+            )
+        )
         return {"report": report_json, "proposal": proposal_json}
 
     async def _reset_demo_sandbox(self) -> None:
