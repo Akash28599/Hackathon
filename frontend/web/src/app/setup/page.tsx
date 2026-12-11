@@ -215,23 +215,23 @@ export default function SetupPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#171717] text-zinc-100">
+    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
       <AppNav />
 
       <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="text-2xl font-bold text-white flex items-center gap-2">
-              <Compass className="h-6 w-6 text-violet-400" />
+            <h1 className="text-2xl font-bold text-[#171638] flex items-center gap-2">
+              <Compass className="h-6 w-6 text-[#702CF5]" />
               Zero-Setup Product Intelligence
             </h1>
-            <p className="text-sm text-zinc-400 mt-1">
+            <p className="text-sm text-[#525072] mt-1">
               Paste your product URL — Scout crawls pages, builds the 3D knowledge graph, and updates
               MetaMate&apos;s demo map automatically.
             </p>
           </div>
           {saveToast && (
-            <span className="px-3.5 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-1.5">
+            <span className="px-3.5 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
               <CheckCircle2 className="h-3.5 w-3.5" />
               {saveToast}
             </span>
@@ -239,22 +239,22 @@ export default function SetupPage() {
         </div>
 
         {/* Crawler bar */}
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 flex flex-wrap items-end gap-4">
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs flex flex-wrap items-end gap-4">
           <div className="flex-1 min-w-[260px]">
-            <label className="block text-xs text-zinc-400 mb-1">Product URL</label>
+            <label className="block text-xs font-semibold text-[#171638] mb-1">Product URL</label>
             <input
               data-testid="setup-crawl-url"
               value={crawlUrl}
               onChange={(e) => setCrawlUrl(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
           <div className="w-52">
-            <label className="block text-xs text-zinc-400 mb-1">Product Name</label>
+            <label className="block text-xs font-semibold text-[#171638] mb-1">Product Name</label>
             <input
               value={productName}
               onChange={(e) => setProductName(e.target.value)}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3.5 py-2.5 text-sm text-white"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
           <button
@@ -262,7 +262,7 @@ export default function SetupPage() {
             disabled={crawling}
             onClick={startLiveCrawl}
             data-testid="setup-crawl-btn"
-            className="rounded-xl bg-[#FFF21A] hover:bg-[#f2e400] px-5 py-2.5 text-sm font-bold text-[#171717] flex items-center gap-2 disabled:opacity-60"
+            className="rounded-xl bg-[#FFD21F] hover:bg-[#F4C400] px-5 py-2.5 text-sm font-bold text-[#171638] flex items-center gap-2 shadow-xs disabled:opacity-60 transition"
           >
             <Play className="h-4 w-4" />
             {crawling ? "Crawling..." : "Crawl & Build Map"}
@@ -272,7 +272,7 @@ export default function SetupPage() {
             disabled={launchingSite}
             onClick={() => void launchDemoOnUrl()}
             data-testid="setup-launch-demo-btn"
-            className="rounded-xl bg-violet-600 hover:bg-violet-500 px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+            className="rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] px-4 py-2.5 text-sm font-semibold text-white flex items-center gap-1.5 shadow-sm disabled:opacity-60 transition"
           >
             <ExternalLink className="h-4 w-4" />
             {launchingSite ? "Launching..." : "Demo This URL"}
@@ -280,12 +280,12 @@ export default function SetupPage() {
           <button
             type="button"
             onClick={() => void restoreOrbitDefault()}
-            className="rounded-xl bg-zinc-800 hover:bg-zinc-700 px-3.5 py-2.5 text-xs font-medium text-zinc-200 flex items-center gap-1.5"
+            className="rounded-xl bg-[#F8F5FF] hover:bg-[#E9D5FF]/60 border border-[#E9D5FF] px-3.5 py-2.5 text-xs font-semibold text-[#171638] flex items-center gap-1.5 transition"
           >
-            <RotateCcw className="h-3.5 w-3.5" />
+            <RotateCcw className="h-3.5 w-3.5 text-[#702CF5]" />
             Restore Orbit CRM
           </button>
-          {crawlStatus && <div className="w-full text-xs text-teal-300">{crawlStatus}</div>}
+          {crawlStatus && <div className="w-full text-xs font-medium text-[#702CF5]">{crawlStatus}</div>}
         </div>
 
         {/* 3D Knowledge Graph + Node Inspector */}
@@ -300,41 +300,41 @@ export default function SetupPage() {
             )}
           </div>
 
-          <div className="lg:col-span-4 rounded-2xl bg-zinc-900 border border-zinc-800 p-5 flex flex-col justify-between">
+          <div className="lg:col-span-4 rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs flex flex-col justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-white mb-2 flex items-center gap-2">
-                <Waypoints className="h-4 w-4 text-sky-400" />
+              <h2 className="text-sm font-bold text-[#171638] mb-2 flex items-center gap-2">
+                <Waypoints className="h-4 w-4 text-[#702CF5]" />
                 Node Inspector
               </h2>
               {selectedNode ? (
                 <div className="space-y-2 text-xs">
-                  <div className="text-base font-semibold text-violet-300">{selectedNode.name}</div>
-                  <div className="uppercase tracking-wider text-[10px] text-zinc-400">
+                  <div className="text-base font-bold text-[#702CF5]">{selectedNode.name}</div>
+                  <div className="uppercase tracking-wider text-[10px] font-semibold text-[#525072]">
                     Type: {selectedNode.kind}
                   </div>
-                  <pre className="rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-[11px] text-zinc-300 overflow-x-auto max-h-72">
+                  <pre className="rounded-xl bg-[#FFFEFA] border border-[#171638]/12 p-3 text-[11px] text-[#171638] overflow-x-auto max-h-72">
                     {JSON.stringify(selectedNode.meta ?? {}, null, 2)}
                   </pre>
                 </div>
               ) : (
-                <p className="text-xs text-zinc-400">
+                <p className="text-xs text-[#525072]">
                   Click any node in the 3D knowledge graph to inspect discovered pages, benefits, and
                   Playwright steps.
                 </p>
               )}
             </div>
 
-            <div className="border-t border-zinc-800 pt-4 mt-4 space-y-2 text-xs">
-              <div className="font-medium text-zinc-300">Integration Status</div>
+            <div className="border-t border-[#171638]/[0.08] pt-4 mt-4 space-y-2 text-xs">
+              <div className="font-semibold text-[#171638]">Integration Status</div>
               {setup && (
                 <div className="flex flex-wrap gap-2">
                   {Object.entries(setup.integrations.mocked).map(([k, isMock]) => (
                     <span
                       key={k}
-                      className={`px-2.5 py-1 rounded-full border ${
+                      className={`px-2.5 py-1 rounded-full border font-medium ${
                         isMock
-                          ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
-                          : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                          ? "bg-[#FFD21F]/25 border-[#FFD21F] text-[#171638]"
+                          : "bg-emerald-50 border-emerald-200 text-emerald-700"
                       }`}
                     >
                       {k}: {isMock ? "mock" : "live"}
@@ -348,15 +348,15 @@ export default function SetupPage() {
 
         {/* Product Map Editor + Credentials + Routing */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-7 rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
+          <div className="lg:col-span-7 rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">
+              <h2 className="text-sm font-bold text-[#171638]">
                 Active Product Map (v{setup?.version ?? 1})
               </h2>
               <button
                 type="button"
                 onClick={() => void saveMap()}
-                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 text-xs font-medium text-white flex items-center gap-1.5"
+                className="rounded-lg bg-[#702CF5] hover:bg-[#5E22D4] px-3 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5 transition"
               >
                 <Save className="h-3.5 w-3.5" />
                 Save Map
@@ -366,29 +366,29 @@ export default function SetupPage() {
               value={mapDraft}
               onChange={(e) => setMapDraft(e.target.value)}
               rows={14}
-              className="w-full rounded-xl bg-zinc-950 border border-zinc-800 p-3 font-mono text-xs text-zinc-300 focus:border-violet-500 focus:outline-none"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/12 p-3 font-mono text-xs text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
 
           <div className="lg:col-span-5 space-y-6">
             <form
               onSubmit={(e) => void saveCredentials(e)}
-              className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3"
+              className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-3"
             >
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-emerald-400" />
+              <h2 className="text-sm font-bold text-[#171638] flex items-center gap-2">
+                <KeyRound className="h-4 w-4 text-[#702CF5]" />
                 Demo Credentials (Server-side only)
               </h2>
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">Demo User</label>
+                <label className="block text-xs font-semibold text-[#525072] mb-1">Demo User</label>
                 <input
                   value={demoUser}
                   onChange={(e) => setDemoUser(e.target.value)}
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+                  className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-xs text-[#171638]"
                 />
               </div>
               <div>
-                <label className="block text-xs text-zinc-400 mb-1">
+                <label className="block text-xs font-semibold text-[#525072] mb-1">
                   Demo Password ({setup?.product.demo_pass_masked || "not set"})
                 </label>
                 <input
@@ -396,32 +396,34 @@ export default function SetupPage() {
                   value={demoPass}
                   onChange={(e) => setDemoPass(e.target.value)}
                   placeholder="Leave blank to keep existing server password"
-                  className="w-full rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2 text-xs text-white"
+                  className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3 py-2 text-xs text-[#171638]"
                 />
               </div>
               <button
                 type="submit"
-                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3.5 py-2 text-xs font-medium text-white"
+                className="rounded-lg bg-[#171638] hover:bg-[#2A285C] px-3.5 py-2 text-xs font-semibold text-white transition"
               >
                 Update Server Credentials
               </button>
             </form>
 
-            <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5 space-y-3">
-              <h2 className="text-sm font-semibold text-white">Human Handoff Routing Rules</h2>
+            <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-3">
+              <h2 className="text-sm font-bold text-[#171638]">Human Handoff Routing Rules</h2>
               <div className="space-y-2 text-xs">
                 {setup?.routing_rules.map((r) => {
                   const member = setup.team_members.find((m) => m.id === r.team_member_id);
                   return (
                     <div
                       key={r.id}
-                      className="rounded-xl bg-zinc-950 border border-zinc-800 px-3 py-2.5 flex items-center justify-between"
+                      className="rounded-xl bg-[#FFFEFA] border border-[#171638]/10 px-3 py-2.5 flex items-center justify-between"
                     >
                       <div>
-                        <div className="font-medium text-zinc-200">{r.topic}</div>
-                        <div className="text-zinc-500">Role: {r.role}</div>
+                        <div className="font-semibold text-[#171638]">{r.topic}</div>
+                        <div className="text-[#525072]">Role: {r.role}</div>
                       </div>
-                      <span className="text-teal-300 font-medium">{member?.name || r.role}</span>
+                      <span className="px-2.5 py-0.5 rounded-full bg-[#E9D5FF]/60 text-[#702CF5] font-semibold">
+                        {member?.name || r.role}
+                      </span>
                     </div>
                   );
                 })}
@@ -431,14 +433,14 @@ export default function SetupPage() {
         </div>
 
         {/* Team Roster & Multi-Candidate Calendar Configuration */}
-        <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-6 space-y-4">
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-white flex items-center gap-2">
-                <Users className="h-4 w-4 text-teal-400" />
+              <h2 className="text-base font-bold text-[#171638] flex items-center gap-2">
+                <Users className="h-4 w-4 text-[#702CF5]" />
                 Team Roster & Calendar Schedule (Sales · Marketing · BA)
               </h2>
-              <p className="text-xs text-zinc-400 mt-0.5">
+              <p className="text-xs text-[#525072] mt-0.5">
                 MetaMate checks all matching teammates&apos; calendars and rings whoever is free right
                 now. Set real emails/Calendar IDs or toggle Free/Busy live.
               </p>
@@ -447,9 +449,9 @@ export default function SetupPage() {
               <button
                 type="button"
                 onClick={addTeamMemberRow}
-                className="rounded-lg bg-zinc-800 hover:bg-zinc-700 px-3 py-1.5 text-xs font-medium text-white flex items-center gap-1"
+                className="rounded-lg bg-[#F8F5FF] hover:bg-[#E9D5FF]/60 border border-[#E9D5FF] px-3 py-1.5 text-xs font-semibold text-[#171638] flex items-center gap-1 transition"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3.5 w-3.5 text-[#702CF5]" />
                 Add Teammate
               </button>
               <button
@@ -457,7 +459,7 @@ export default function SetupPage() {
                 disabled={savingTeam}
                 data-testid="setup-save-team-btn"
                 onClick={() => void saveTeamRoster()}
-                className="rounded-lg bg-teal-600 hover:bg-teal-500 px-4 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-60"
+                className="rounded-lg bg-[#702CF5] hover:bg-[#5E22D4] px-4 py-1.5 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-60 transition"
               >
                 <Save className="h-3.5 w-3.5" />
                 {savingTeam ? "Saving..." : "Save Team Roster"}
@@ -469,7 +471,7 @@ export default function SetupPage() {
             {teamDraft.map((m, idx) => (
               <div
                 key={m.id || `new-${idx}`}
-                className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-xl bg-zinc-950 border border-zinc-800 p-3 text-xs"
+                className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center rounded-xl bg-[#FFFEFA] border border-[#171638]/10 p-3 text-xs"
               >
                 <input
                   value={m.name}
@@ -479,7 +481,7 @@ export default function SetupPage() {
                       prev.map((row, i) => (i === idx ? { ...row, name: e.target.value } : row))
                     )
                   }
-                  className="md:col-span-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-white"
+                  className="md:col-span-2 rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5 text-[#171638]"
                 />
                 <input
                   value={m.role}
@@ -489,7 +491,7 @@ export default function SetupPage() {
                       prev.map((row, i) => (i === idx ? { ...row, role: e.target.value } : row))
                     )
                   }
-                  className="md:col-span-2 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-200"
+                  className="md:col-span-2 rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5 text-[#171638]"
                 />
                 <input
                   value={m.email}
@@ -499,7 +501,7 @@ export default function SetupPage() {
                       prev.map((row, i) => (i === idx ? { ...row, email: e.target.value } : row))
                     )
                   }
-                  className="md:col-span-3 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-200"
+                  className="md:col-span-3 rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5 text-[#171638]"
                 />
                 <input
                   value={m.calendar_id}
@@ -511,7 +513,7 @@ export default function SetupPage() {
                       )
                     )
                   }
-                  className="md:col-span-3 rounded-lg bg-zinc-900 border border-zinc-800 px-2.5 py-1.5 text-zinc-300"
+                  className="md:col-span-3 rounded-lg bg-white border border-[#171638]/15 px-2.5 py-1.5 text-[#525072]"
                 />
                 <div className="md:col-span-2 flex items-center justify-end gap-2">
                   <button
@@ -523,10 +525,10 @@ export default function SetupPage() {
                         )
                       )
                     }
-                    className={`px-2.5 py-1 rounded-full font-medium border ${
+                    className={`px-2.5 py-1 rounded-full font-semibold border ${
                       m.is_available
-                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
-                        : "bg-amber-500/15 border-amber-500/40 text-amber-300"
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                        : "bg-[#FFD21F]/30 border-[#FFD21F] text-[#171638]"
                     }`}
                   >
                     {m.is_available ? "Free Now" : "Busy"}
@@ -535,7 +537,7 @@ export default function SetupPage() {
                     type="button"
                     aria-label={`Remove ${m.name || "member"}`}
                     onClick={() => setTeamDraft((prev) => prev.filter((_, i) => i !== idx))}
-                    className="p-1.5 rounded-lg text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10"
+                    className="p-1.5 rounded-lg text-[#525072] hover:text-rose-600 hover:bg-rose-50"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>

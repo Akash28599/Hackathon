@@ -35,32 +35,32 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-800 p-8 shadow-2xl text-slate-100">
+    <div className="min-h-screen bg-[#FFFEFA] flex items-center justify-center p-6">
+      <div className="w-full max-w-md rounded-3xl bg-white border border-[#E9D5FF] p-8 shadow-[0_24px_70px_rgba(112,44,245,0.14)] text-[#171638]">
         <div className="flex items-center gap-3 mb-6">
-          <div className="h-10 w-10 rounded-xl bg-violet-600 flex items-center justify-center">
+          <div className="h-10 w-10 rounded-xl bg-[#702CF5] flex items-center justify-center shadow-sm shadow-[#702CF5]/25">
             <Orbit className="h-5 w-5 text-white" />
           </div>
           <div>
-            <h1 className="text-xl font-semibold text-white">Orbit CRM Sign In</h1>
-            <p className="text-xs text-slate-400">Sandbox Workspace · Fictional Data Only</p>
+            <h1 className="text-xl font-bold text-[#171638]">Orbit CRM Sign In</h1>
+            <p className="text-xs text-[#525072]">Sandbox Workspace · Fictional Data Only</p>
           </div>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Work Email</label>
+            <label className="block text-xs font-semibold text-[#171638] mb-1.5">Work Email</label>
             <input
               data-testid="login-email"
               type="email"
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
           <div>
-            <label className="block text-xs font-medium text-slate-300 mb-1.5">Password</label>
+            <label className="block text-xs font-semibold text-[#171638] mb-1.5">Password</label>
             <input
               data-testid="login-password"
               type="password"
@@ -68,15 +68,15 @@ export default function LoginPage() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Enter demo password"
-              className="w-full rounded-lg bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:border-violet-500 focus:outline-none"
+              className="w-full rounded-xl bg-[#FFFEFA] border border-[#171638]/15 px-3.5 py-2.5 text-sm text-[#171638] focus:border-[#702CF5] focus:outline-none"
             />
           </div>
-          {error && <p className="text-xs text-rose-400">{error}</p>}
+          {error && <p className="text-xs text-rose-600 font-medium">{error}</p>}
           <button
             data-testid="login-submit"
             type="submit"
             disabled={loading}
-            className="w-full rounded-lg bg-violet-600 hover:bg-violet-500 text-white font-medium py-2.5 text-sm flex items-center justify-center gap-2 transition disabled:opacity-60"
+            className="w-full rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white font-semibold py-2.5 text-sm flex items-center justify-center gap-2 shadow-md shadow-[#702CF5]/25 transition disabled:opacity-60"
           >
             <Lock className="h-4 w-4" />
             {loading ? "Signing in..." : "Sign in to Orbit CRM"}

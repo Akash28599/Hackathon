@@ -6,7 +6,7 @@ import { useMemo } from "react";
 const ForceGraph3D = dynamic(() => import("react-force-graph-3d"), {
   ssr: false,
   loading: () => (
-    <div className="h-full w-full flex items-center justify-center text-sm text-zinc-400">
+    <div className="h-full w-full flex items-center justify-center text-sm text-[#525072]">
       Loading 3D Knowledge Graph...
     </div>
   ),
@@ -53,7 +53,7 @@ export function KnowledgeGraph3D({
         id: "root-product",
         name: productName,
         kind: "product",
-        color: "#A78BFA",
+        color: "#702CF5",
         val: 16,
         meta: { summary: productMap.summary },
       },
@@ -66,7 +66,7 @@ export function KnowledgeGraph3D({
         id: pid,
         name: `${p.title} (${p.path})`,
         kind: "page",
-        color: "#38BDF8",
+        color: "#FFD21F",
         val: 10,
         meta: p as unknown as Record<string, unknown>,
       });
@@ -79,7 +79,7 @@ export function KnowledgeGraph3D({
         id: fid,
         name: f.name,
         kind: "feature",
-        color: f.safe === false ? "#F43F5E" : "#10B981",
+        color: f.safe === false ? "#E11D48" : "#10B981",
         val: 7,
         meta: f as unknown as Record<string, unknown>,
       });
@@ -95,30 +95,30 @@ export function KnowledgeGraph3D({
   }, [productMap, livePages]);
 
   return (
-    <div className="relative h-[420px] w-full rounded-2xl overflow-hidden border border-zinc-800 bg-zinc-950">
+    <div className="relative h-[420px] w-full rounded-2xl overflow-hidden border border-[#E9D5FF] bg-[#F5F2FF]">
       <ForceGraph3D
         graphData={graphData}
-        backgroundColor="#09090b"
+        backgroundColor="#F5F2FF"
         nodeLabel="name"
         nodeColor="color"
         nodeVal="val"
-        linkColor={() => "#3f3f46"}
-        linkWidth={1.2}
+        linkColor={() => "#C4B5FD"}
+        linkWidth={1.4}
         onNodeClick={(node) => {
           if (onSelectNode) {
             onSelectNode(node as unknown as GraphNode);
           }
         }}
       />
-      <div className="absolute bottom-3 left-3 flex items-center gap-3 rounded-full bg-zinc-900/90 border border-zinc-800 px-3 py-1.5 text-[11px] text-zinc-300">
+      <div className="absolute bottom-3 left-3 flex items-center gap-3 rounded-full bg-white/95 border border-[#E9D5FF] px-3 py-1.5 text-[11px] font-medium text-[#171638] shadow-xs">
         <span className="flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-violet-400" /> Product
+          <span className="h-2.5 w-2.5 rounded-full bg-[#702CF5]" /> Product
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-sky-400" /> Page
+          <span className="h-2.5 w-2.5 rounded-full bg-[#FFD21F]" /> Page
         </span>
         <span className="flex items-center gap-1.5">
-          <span className="h-2 w-2 rounded-full bg-emerald-400" /> Safe Feature
+          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" /> Safe Feature
         </span>
       </div>
     </div>

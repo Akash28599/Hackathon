@@ -51,90 +51,91 @@ export default function AnalyticsDashboardPage() {
     })) ?? [];
 
   return (
-    <div className="min-h-screen bg-[#171717] text-zinc-100">
+    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
       <AppNav />
 
       <main className="max-w-7xl mx-auto px-6 py-8 space-y-8">
         <div>
-          <h1 className="text-2xl font-bold text-white">Revenue Impact & Quality Analytics</h1>
-          <p className="text-sm text-zinc-400 mt-1">
+          <h1 className="text-2xl font-bold text-[#171638]">Revenue Impact & Quality Analytics</h1>
+          <p className="text-sm text-[#525072] mt-1">
             Measured demo outcomes, after-hours coverage, human handoffs, first-word latency, and LLM cost
           </p>
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <div className="flex items-center justify-between text-xs text-zinc-400">
-              Total Demos <Users className="h-4 w-4 text-violet-400" />
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-medium text-[#525072]">
+              Total Demos <Users className="h-4 w-4 text-[#702CF5]" />
             </div>
-            <div className="text-2xl font-bold text-white mt-2">{m?.total_demos ?? 0}</div>
-            <div className="text-xs text-emerald-400 mt-1">
+            <div className="text-2xl font-bold text-[#171638] mt-2">{m?.total_demos ?? 0}</div>
+            <div className="text-xs font-semibold text-emerald-700 mt-1">
               <Moon className="h-3 w-3 inline mr-1" />
               {m?.after_hours_demos ?? 0} after-hours (WAT)
             </div>
           </div>
 
-          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <div className="flex items-center justify-between text-xs text-zinc-400">
-              Next Steps Secured <Target className="h-4 w-4 text-teal-400" />
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-medium text-[#525072]">
+              Next Steps Secured <Target className="h-4 w-4 text-[#702CF5]" />
             </div>
-            <div className="text-2xl font-bold text-white mt-2">{m?.next_steps_secured ?? 0}</div>
-            <div className="text-xs text-zinc-400 mt-1">
+            <div className="text-2xl font-bold text-[#171638] mt-2">{m?.next_steps_secured ?? 0}</div>
+            <div className="text-xs text-[#525072] mt-1">
               Avg intent: {m?.avg_intent_score ?? 0}/100
             </div>
           </div>
 
-          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <div className="flex items-center justify-between text-xs text-zinc-400">
-              Measured Latency <Zap className="h-4 w-4 text-amber-400" />
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-medium text-[#525072]">
+              Measured Latency <Zap className="h-4 w-4 text-[#FFD21F] fill-[#FFD21F]" />
             </div>
-            <div className="text-2xl font-bold text-white mt-2">
+            <div className="text-2xl font-bold text-[#171638] mt-2">
               {m?.avg_first_word_latency_ms ?? 0} ms
             </div>
-            <div className="text-xs text-zinc-400 mt-1">
+            <div className="text-xs text-[#525072] mt-1">
               Time-to-demo:{" "}
               {m?.time_to_demo_seconds != null ? `~${m.time_to_demo_seconds}s` : "Not yet measured"}
             </div>
           </div>
 
-          <div className="rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <div className="flex items-center justify-between text-xs text-zinc-400">
-              Measured Cost / Call <DollarSign className="h-4 w-4 text-emerald-400" />
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <div className="flex items-center justify-between text-xs font-medium text-[#525072]">
+              Measured Cost / Call <DollarSign className="h-4 w-4 text-emerald-600" />
             </div>
-            <div className="text-2xl font-bold text-white mt-2">
+            <div className="text-2xl font-bold text-[#171638] mt-2">
               ${(m?.avg_cost_per_call_usd ?? 0).toFixed(4)}
             </div>
-            <div className="text-xs text-zinc-400 mt-1">
+            <div className="text-xs text-[#525072] mt-1">
               Fallbacks: {m?.fallbacks_count ?? 0} · 429s: {m?.rate_limit_hits ?? 0}
             </div>
           </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          <div className="lg:col-span-5 rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <h2 className="text-sm font-semibold text-white mb-4">Intent Score by Demo Call</h2>
+          <div className="lg:col-span-5 rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <h2 className="text-sm font-bold text-[#171638] mb-4">Intent Score by Demo Call</h2>
             <div className="h-64 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={chartData}>
-                  <XAxis dataKey="name" stroke="#71717a" fontSize={11} />
-                  <YAxis stroke="#71717a" fontSize={11} domain={[0, 100]} />
+                  <XAxis dataKey="name" stroke="#525072" fontSize={11} />
+                  <YAxis stroke="#525072" fontSize={11} domain={[0, 100]} />
                   <Tooltip
                     contentStyle={{
-                      backgroundColor: "#09090b",
-                      borderColor: "#27272a",
-                      borderRadius: "10px",
+                      backgroundColor: "#FFFFFF",
+                      borderColor: "#E9D5FF",
+                      borderRadius: "12px",
                       fontSize: "12px",
+                      color: "#171638",
                     }}
                   />
-                  <Bar dataKey="intent" fill="#A66BFF" radius={[6, 6, 0, 0]} />
+                  <Bar dataKey="intent" fill="#702CF5" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
             </div>
           </div>
 
-          <div className="lg:col-span-7 rounded-2xl bg-zinc-900 border border-zinc-800 p-5">
-            <h2 className="text-sm font-semibold text-white mb-4 flex items-center gap-2">
-              <Clock className="h-4 w-4 text-violet-400" />
+          <div className="lg:col-span-7 rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+            <h2 className="text-sm font-bold text-[#171638] mb-4 flex items-center gap-2">
+              <Clock className="h-4 w-4 text-[#702CF5]" />
               Recent Demo Calls
             </h2>
             <div className="space-y-2.5">
@@ -142,27 +143,27 @@ export default function AnalyticsDashboardPage() {
                 <Link
                   key={c.id}
                   href={`/analytics/${c.id}`}
-                  className="flex items-center justify-between rounded-xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 px-4 py-3 transition"
+                  className="flex items-center justify-between rounded-xl bg-[#FFFEFA] hover:bg-[#F8F5FF] border border-[#171638]/10 hover:border-[#702CF5]/40 px-4 py-3 transition"
                 >
                   <div>
-                    <div className="font-medium text-sm text-white flex items-center gap-2">
+                    <div className="font-semibold text-sm text-[#171638] flex items-center gap-2">
                       {c.prospect_company}
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300">
+                      <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-[#E9D5FF]/60 text-[#702CF5]">
                         {c.language}
                       </span>
                       {c.is_after_hours && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full bg-violet-500/20 text-violet-300">
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-[#FFD21F]/35 text-[#171638]">
                           After-hours
                         </span>
                       )}
                     </div>
-                    <div className="text-xs text-zinc-400 mt-0.5">
+                    <div className="text-xs text-[#525072] mt-0.5">
                       {c.prospect_name} · Features: {c.features_shown.join(", ") || "Discovery"}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
-                    <span className="text-xs font-semibold text-teal-300">{c.intent_score}/100</span>
-                    <ArrowUpRight className="h-4 w-4 text-zinc-400" />
+                    <span className="text-xs font-bold text-[#702CF5]">{c.intent_score}/100</span>
+                    <ArrowUpRight className="h-4 w-4 text-[#525072]" />
                   </div>
                 </Link>
               ))}

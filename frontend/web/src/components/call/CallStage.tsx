@@ -89,10 +89,10 @@ function HumanVideoTile({
 
   return (
     <div
-      className={`relative rounded-2xl overflow-hidden bg-gradient-to-br from-[#191724] via-[#12111B] to-[#0D0D15] border transition-all duration-300 ${
+      className={`relative rounded-2xl overflow-hidden bg-gradient-to-br from-[#F8F5FF] via-white to-[#E9D5FF]/45 border transition-all duration-300 ${
         userSpeaking
-          ? "border-[#9147FF]/80 shadow-[0_0_32px_rgba(145,71,255,0.28)]"
-          : "border-white/[0.1]"
+          ? "border-[#702CF5] ring-2 ring-[#702CF5]/25 shadow-[0_0_24px_rgba(112,44,245,0.2)]"
+          : "border-[#E9D5FF]"
       } ${sizeClass}`}
     >
       {camOn && camStream ? (
@@ -107,8 +107,8 @@ function HumanVideoTile({
         <div className="w-full h-full flex flex-col items-center justify-center">
           <div
             className={`${
-              compact ? "h-16 w-16 text-lg" : "h-24 w-24 text-2xl"
-            } rounded-full bg-gradient-to-br from-amber-500/20 via-[#9147FF]/20 to-zinc-800 border border-white/15 flex items-center justify-center font-semibold text-white shadow-inner`}
+              compact ? "h-14 w-14 text-lg" : "h-24 w-24 text-2xl"
+            } rounded-full bg-gradient-to-br from-[#702CF5] to-[#8C52FF] border-4 border-[#FFD21F]/70 flex items-center justify-center font-bold text-white shadow-md`}
           >
             {prospectLabel.slice(0, 1).toUpperCase()}
           </div>
@@ -116,10 +116,10 @@ function HumanVideoTile({
       )}
 
       {userSpeaking && (
-        <span className="absolute top-3.5 left-3.5 h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_10px_#34d399] animate-pulse" />
+        <span className="absolute top-3.5 left-3.5 h-2.5 w-2.5 rounded-full bg-[#702CF5] shadow-[0_0_10px_#702CF5] animate-pulse" />
       )}
 
-      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md border border-white/10 text-[11px] font-medium text-white">
+      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-white/95 backdrop-blur-md border border-[#E9D5FF] text-[11px] font-semibold text-[#171638] shadow-2xs">
         {prospectLabel} (Human)
       </div>
     </div>
@@ -157,12 +157,12 @@ function AgentVideoTile({
 
   return (
     <div
-      className={`relative rounded-2xl overflow-hidden bg-[#12121C] border transition-all duration-300 ${
+      className={`relative rounded-2xl overflow-hidden bg-[#171638] border transition-all duration-300 ${
         isSpeaking
           ? isAva
-            ? "border-teal-400/80 shadow-[0_0_36px_rgba(20,184,166,0.3)]"
-            : "border-[#9147FF]/85 shadow-[0_0_36px_rgba(145,71,255,0.32)]"
-          : "border-white/[0.1]"
+            ? "border-teal-500 ring-2 ring-teal-400/35 shadow-[0_0_28px_rgba(20,184,166,0.25)]"
+            : "border-[#702CF5] ring-2 ring-[#702CF5]/30 shadow-[0_0_28px_rgba(112,44,245,0.25)]"
+          : "border-[#E9D5FF]"
       } ${sizeClass}`}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -176,44 +176,44 @@ function AgentVideoTile({
       <div
         className={`pointer-events-none absolute inset-0 ${
           isAva
-            ? "bg-gradient-to-t from-black/60 via-transparent to-teal-500/10"
-            : "bg-gradient-to-t from-black/60 via-transparent to-[#9147FF]/10"
+            ? "bg-gradient-to-t from-[#171638]/65 via-transparent to-teal-500/10"
+            : "bg-gradient-to-t from-[#171638]/65 via-transparent to-[#702CF5]/10"
         }`}
       />
 
       {isThinking && (
-        <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-[10px] font-medium text-[#E9C8FF] flex items-center gap-1.5">
-          <span className="h-1.5 w-1.5 rounded-full bg-[#C69AFF] animate-ping" />
+        <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-[#FFD21F] border border-[#171638]/10 text-[10px] font-bold text-[#171638] flex items-center gap-1.5 shadow-sm">
+          <span className="h-1.5 w-1.5 rounded-full bg-[#702CF5] animate-ping" />
           Thinking
         </div>
       )}
 
       {/* Subtle studio voice activity meter (bottom-right) */}
-      <div className="absolute bottom-3 right-3 px-2 py-2 rounded-lg bg-black/55 backdrop-blur-md border border-white/10 flex flex-col items-center gap-1.5">
+      <div className="absolute bottom-3 right-3 px-2 py-2 rounded-lg bg-[#171638]/70 backdrop-blur-md border border-white/15 flex flex-col items-center gap-1.5">
         <div className="flex items-end gap-0.5 h-5">
           <span
             className={`w-1 rounded-full transition-all duration-150 ${
-              isSpeaking ? "h-4 bg-emerald-400 animate-pulse" : "h-1.5 bg-white/30"
+              isSpeaking ? "h-4 bg-[#FFD21F] animate-pulse" : "h-1.5 bg-white/35"
             }`}
           />
           <span
             className={`w-1 rounded-full transition-all duration-200 ${
-              isSpeaking ? "h-5 bg-emerald-300 animate-pulse" : "h-2 bg-white/30"
+              isSpeaking ? "h-5 bg-[#FFD21F] animate-pulse" : "h-2 bg-white/35"
             }`}
           />
           <span
             className={`w-1 rounded-full transition-all duration-150 ${
-              isSpeaking ? "h-3 bg-emerald-400 animate-pulse" : "h-1 bg-white/30"
+              isSpeaking ? "h-3 bg-[#E9D5FF] animate-pulse" : "h-1 bg-white/35"
             }`}
           />
         </div>
-        <Volume2 className={`h-3 w-3 ${isSpeaking ? "text-emerald-300" : "text-white/60"}`} />
+        <Volume2 className={`h-3 w-3 ${isSpeaking ? "text-[#FFD21F]" : "text-white/70"}`} />
       </div>
 
-      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-black/60 backdrop-blur-md border border-white/10 text-[11px] font-medium text-white flex items-center gap-1.5">
+      <div className="absolute bottom-3 left-3 px-2.5 py-1 rounded-md bg-[#171638]/80 backdrop-blur-md border border-white/15 text-[11px] font-semibold text-white flex items-center gap-1.5">
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            isHuman ? "bg-emerald-400" : isAva ? "bg-teal-400" : "bg-[#C69AFF]"
+            isHuman ? "bg-emerald-400" : isAva ? "bg-teal-400" : "bg-[#FFD21F]"
           }`}
         />
         {badgeLabel}
@@ -228,27 +228,27 @@ const SPEAKER_META: Record<
 > = {
   prospect: {
     label: "You",
-    pill: "bg-emerald-500/20 border-emerald-400/35 text-emerald-200",
-    border: "border-emerald-500/25",
+    pill: "bg-[#FFD21F]/35 border-[#FFD21F] text-[#171638]",
+    border: "border-[#FFD21F]",
   },
   ava: {
     label: "Ava",
-    pill: "bg-teal-500/20 border-teal-400/35 text-teal-200",
-    border: "border-teal-500/25",
+    pill: "bg-teal-50 border-teal-200 text-teal-800",
+    border: "border-teal-200",
   },
   team: {
-    pill: "bg-sky-500/20 border-sky-400/35 text-sky-200",
-    border: "border-sky-500/25",
+    pill: "bg-sky-50 border-sky-200 text-sky-800",
+    border: "border-sky-200",
   },
   interpreter: {
     label: "Interpreter",
-    pill: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
-    border: "border-indigo-400/35",
+    pill: "bg-[#E9D5FF]/70 border-[#702CF5]/30 text-[#702CF5]",
+    border: "border-[#702CF5]/35",
   },
   metamate: {
     label: "MetaMate",
-    pill: "bg-[#9147FF]/25 border-[#9147FF]/45 text-[#E9C8FF]",
-    border: "border-[#9147FF]/30",
+    pill: "bg-[#E9D5FF]/75 border-[#702CF5]/30 text-[#702CF5]",
+    border: "border-[#E9D5FF]",
   },
 };
 
@@ -259,19 +259,19 @@ function renderTurnSubBadge(turn: TranscriptTurn, humanJoined: string | null) {
   return (
     <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
       {showTranslatedFrom && (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/35 text-[10px] font-medium text-indigo-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8F5FF] border border-[#E9D5FF] text-[10px] font-semibold text-[#702CF5]">
           <Languages className="h-2.5 w-2.5" />
           Translated from {fullLangName(turn.source_lang)} ·{" "}
           {turn.source_speaker || humanJoined || "Teammate"} ({turn.source_role || "Sales"})
         </span>
       )}
       {showLangPair && (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#F8F5FF] border border-[#E9D5FF] text-[10px] font-bold text-[#702CF5]">
           {formatInterpreterPairBadge(turn.source_lang, turn.lang)}
         </span>
       )}
       {turn.tts_unavailable && (
-        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-medium text-amber-200">
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-[#FFD21F]/30 border border-[#FFD21F] text-[10px] font-semibold text-[#171638]">
           beta / captions only
         </span>
       )}
@@ -339,14 +339,14 @@ function RightCornerCaptionsPanel({
   return (
     <div
       data-testid="live-captions-panel"
-      className="flex-1 min-h-[96px] rounded-2xl bg-[#11111B]/95 border border-[#9147FF]/35 shadow-[0_0_24px_rgba(145,71,255,0.14)] flex flex-col overflow-hidden"
+      className="flex-1 min-h-[96px] rounded-2xl bg-white border border-[#E9D5FF] shadow-[0_8px_24px_rgba(112,44,245,0.08)] flex flex-col overflow-hidden"
     >
-      <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between shrink-0">
+      <div className="px-3.5 py-2.5 border-b border-[#171638]/[0.07] bg-[#FFFEFA] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
-          <span className="h-6 w-6 rounded-md bg-white/[0.06] border border-white/10 flex items-center justify-center">
-            <Captions className="h-3.5 w-3.5 text-[#C69AFF]" />
+          <span className="h-6 w-6 rounded-md bg-[#E9D5FF]/60 border border-[#E9D5FF] flex items-center justify-center">
+            <Captions className="h-3.5 w-3.5 text-[#702CF5]" />
           </span>
-          <span className="text-xs font-semibold text-white/95 tracking-tight">
+          <span className="text-xs font-bold text-[#171638] tracking-tight">
             Live Captions
           </span>
         </div>
@@ -355,16 +355,16 @@ function RightCornerCaptionsPanel({
           onClick={onToggleCaptions}
           title="Hide Live Captions"
           aria-label="Hide Live Captions"
-          className="p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.06] transition"
+          className="p-1 rounded-md text-[#525072] hover:text-[#171638] hover:bg-[#E9D5FF]/40 transition"
         >
           <MoreHorizontal className="h-4 w-4" />
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2 bg-[#FFFEFA]">
         {visibleTurns.length === 0 && !interimSpeech ? (
-          <div className="h-full min-h-[68px] rounded-xl bg-[#171724]/70 border border-white/[0.06] p-3 flex items-center justify-center text-center">
-            <p className="text-xs text-white/45">Live conversation captions will appear here.</p>
+          <div className="h-full min-h-[68px] rounded-xl bg-white border border-[#E9D5FF]/80 p-3 flex items-center justify-center text-center">
+            <p className="text-xs text-[#525072]">Live conversation captions will appear here.</p>
           </div>
         ) : (
           <>
@@ -377,19 +377,19 @@ function RightCornerCaptionsPanel({
                   key={`${turn.ts}-${idx}`}
                   className={`rounded-xl border p-3 transition-opacity ${
                     isLatest
-                      ? `bg-[#191928] ${style.border} opacity-100`
-                      : "bg-[#151522]/75 border-white/[0.06] opacity-65 hover:opacity-100"
+                      ? `bg-[#F8F5FF] ${style.border} opacity-100 shadow-2xs`
+                      : "bg-white border-[#171638]/[0.08] opacity-75 hover:opacity-100"
                   }`}
                 >
                   <div className="flex items-center gap-2 mb-1.5">
                     <span
-                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-none ${style.pill}`}
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-bold leading-none ${style.pill}`}
                     >
                       {style.label}
                     </span>
-                    <span className="text-[11px] font-mono text-white/45">{clock}</span>
+                    <span className="text-[11px] font-mono text-[#525072]">{clock}</span>
                   </div>
-                  <p className="text-xs sm:text-[13px] text-white/95 leading-relaxed break-words">
+                  <p className="text-xs sm:text-[13px] text-[#171638] leading-relaxed break-words">
                     {turn.text}
                   </p>
                   {renderTurnSubBadge(turn, humanJoined)}
@@ -398,17 +398,17 @@ function RightCornerCaptionsPanel({
             })}
 
             {interimSpeech && (
-              <div className="rounded-xl bg-[#191928] border border-emerald-500/35 p-3">
+              <div className="rounded-xl bg-[#FFFBEB] border border-[#FFD21F] p-3">
                 <div className="flex items-center gap-2 mb-1.5">
-                  <span className="px-2 py-0.5 rounded-md border border-emerald-400/35 bg-emerald-500/20 text-[11px] font-semibold text-emerald-200 leading-none inline-flex items-center gap-1.5">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  <span className="px-2 py-0.5 rounded-md border border-[#FFD21F] bg-[#FFD21F]/40 text-[11px] font-bold text-[#171638] leading-none inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#702CF5] animate-pulse" />
                     You
                   </span>
-                  <span className="text-[11px] font-mono text-emerald-300/75">
+                  <span className="text-[11px] font-mono text-[#525072]">
                     {formatDurationClock(elapsedSeconds)}
                   </span>
                 </div>
-                <p className="text-xs sm:text-[13px] text-white/95 leading-relaxed break-words">
+                <p className="text-xs sm:text-[13px] text-[#171638] leading-relaxed break-words">
                   {interimSpeech}
                 </p>
               </div>
@@ -442,19 +442,19 @@ function CaptionBar({
 
   return (
     <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,640px)] z-10">
-      <div className="rounded-xl bg-black/80 border border-white/[0.14] px-4 py-2 backdrop-blur-md shadow-xl text-center max-h-32 overflow-y-auto">
+      <div className="rounded-xl bg-white/95 border border-[#E9D5FF] px-4 py-2.5 backdrop-blur-md shadow-xl text-center max-h-32 overflow-y-auto">
         {interimSpeech ? (
-          <p className="text-xs sm:text-sm text-white/95 leading-snug">
-            <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 align-middle animate-pulse" />
-            <span className="font-semibold text-emerald-300 mr-1.5">{speakerLabel}:</span>
+          <p className="text-xs sm:text-sm text-[#171638] leading-snug">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-[#702CF5] mr-1.5 align-middle animate-pulse" />
+            <span className="font-bold text-[#702CF5] mr-1.5">{speakerLabel}:</span>
             {interimSpeech}
           </p>
         ) : latestCaption ? (
           <div>
-            <p className="text-xs sm:text-sm text-white/95 leading-snug">
+            <p className="text-xs sm:text-sm text-[#171638] leading-snug">
               <span
-                className={`font-semibold mr-1.5 ${
-                  isUserTurn ? "text-emerald-300" : "text-[#C69AFF]"
+                className={`font-bold mr-1.5 ${
+                  isUserTurn ? "text-emerald-700" : "text-[#702CF5]"
                 }`}
               >
                 {speakerLabel}:
@@ -579,15 +579,15 @@ export function CallStage({
         (interpreterMode || latestInterpreterCaption || ttsUnavailableLang) && (
           <div
             data-testid="team-interpreter-card"
-            className="rounded-2xl bg-[#11111B]/95 border border-indigo-400/40 px-4 py-3 shadow-[0_0_24px_rgba(99,102,241,0.16)] flex flex-col gap-1.5 shrink-0"
+            className="rounded-2xl bg-white border-2 border-[#702CF5]/40 px-4 py-3 shadow-[0_10px_28px_rgba(112,44,245,0.12)] flex flex-col gap-1.5 shrink-0"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-200">
-                  <Languages className="h-3.5 w-3.5 text-indigo-300" />
+                <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#702CF5]">
+                  <Languages className="h-3.5 w-3.5 text-[#702CF5]" />
                   Interpreter
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-[11px] font-semibold text-indigo-100">
+                <span className="px-2 py-0.5 rounded-full bg-[#E9D5FF]/70 border border-[#E9D5FF] text-[11px] font-bold text-[#171638]">
                   {latestInterpreterCaption
                     ? formatInterpreterPairBadge(
                         latestInterpreterCaption.srcLang,
@@ -596,7 +596,7 @@ export function CallStage({
                     : "Live → EN"}
                 </span>
                 {(ttsUnavailableLang || latestInterpreterCaption?.ttsUnavailable) && (
-                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-medium text-amber-200">
+                  <span className="px-2 py-0.5 rounded-full bg-[#FFD21F]/35 border border-[#FFD21F] text-[10px] font-semibold text-[#171638]">
                     beta / captions only
                   </span>
                 )}
@@ -605,10 +605,10 @@ export function CallStage({
                 <button
                   type="button"
                   onClick={onToggleInterpreter}
-                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-medium transition ${
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-semibold transition ${
                     interpreterMode
-                      ? "bg-indigo-500/25 border-indigo-400/50 text-indigo-100"
-                      : "bg-white/[0.05] border-white/10 text-zinc-400 hover:text-white"
+                      ? "bg-[#702CF5] border-[#702CF5] text-white"
+                      : "bg-[#FFFEFA] border-[#171638]/15 text-[#525072] hover:text-[#171638]"
                   }`}
                 >
                   {interpreterMode ? "Interpreter: On" : "Interpreter: Off"}
@@ -617,17 +617,17 @@ export function CallStage({
             </div>
             {latestInterpreterCaption ? (
               <div>
-                <p className="text-base sm:text-lg font-semibold text-white leading-snug">
+                <p className="text-base sm:text-lg font-bold text-[#171638] leading-snug">
                   {latestInterpreterCaption.translated}
                 </p>
                 {latestInterpreterCaption.original && (
-                  <p className="text-xs text-zinc-400 mt-0.5">
+                  <p className="text-xs text-[#525072] mt-0.5">
                     {latestInterpreterCaption.original}
                   </p>
                 )}
               </div>
             ) : (
-              <p className="text-xs text-zinc-400">
+              <p className="text-xs text-[#525072]">
                 Listening to prospect — live English translation appears here while you reply in English.
               </p>
             )}
@@ -635,7 +635,7 @@ export function CallStage({
         )}
 
       {/* Main Studio Frame */}
-      <div className="relative flex-1 min-h-0 rounded-3xl bg-[#0D0D15] border border-white/[0.14] p-3.5 sm:p-4 shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
+      <div className="relative flex-1 min-h-0 rounded-3xl bg-white border border-[#E9D5FF] p-3.5 sm:p-4 shadow-[0_20px_60px_rgba(23,22,56,0.08)] overflow-hidden flex flex-col">
         {!showProductStage ? (
           /* State 1: Side-by-Side Face-to-Face Video Call (Human + AI Video Agent) */
           <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 gap-3.5 items-stretch">
@@ -650,7 +650,7 @@ export function CallStage({
         ) : (
           /* State 2: Shared Live Product Walkthrough + Video Call Tiles */
           <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-            <div className="lg:col-span-9 relative rounded-2xl overflow-hidden bg-[#090910] border border-white/[0.1] flex items-center justify-center">
+            <div className="lg:col-span-9 relative rounded-2xl overflow-hidden bg-[#F8F5FF] border border-[#E9D5FF] flex items-center justify-center">
               <div className="absolute top-3 left-3 z-20 flex items-center gap-2">
                 <button
                   type="button"
@@ -661,13 +661,13 @@ export function CallStage({
                       ? "Hand control back to MetaMate"
                       : "Click directly on the live product yourself"
                   }
-                  className={`px-3 py-1.5 rounded-full border backdrop-blur-md text-[11px] font-medium flex items-center gap-1.5 transition shadow-lg ${
+                  className={`px-3 py-1.5 rounded-full border backdrop-blur-md text-[11px] font-semibold flex items-center gap-1.5 transition shadow-md ${
                     interactiveControl
-                      ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-200 shadow-emerald-500/20"
-                      : "bg-[#151524]/85 border-white/15 text-white/85 hover:border-[#9147FF]/60 hover:text-white"
+                      ? "bg-[#FFD21F] border-[#171638]/15 text-[#171638] shadow-[#FFD21F]/30"
+                      : "bg-white/95 border-[#E9D5FF] text-[#171638] hover:border-[#702CF5] hover:text-[#702CF5]"
                   }`}
                 >
-                  <MousePointerClick className="h-3.5 w-3.5" />
+                  <MousePointerClick className="h-3.5 w-3.5 text-[#702CF5]" />
                   {interactiveControl ? "Interactive Mode · Click Screen" : "Try It Yourself"}
                 </button>
               </div>
@@ -687,45 +687,45 @@ export function CallStage({
                 <span
                   key={clickRipple.id}
                   style={{ left: `${clickRipple.leftPct}%`, top: `${clickRipple.topPct}%` }}
-                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-8 w-8 rounded-full border-2 border-emerald-400 bg-emerald-400/25 animate-ping z-20"
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 h-8 w-8 rounded-full border-2 border-[#702CF5] bg-[#FFD21F]/35 animate-ping z-20"
                 />
               )}
 
               {/* ROI Overlay Card */}
               {roiCard && (
-                <div className="absolute top-3.5 right-3.5 w-76 rounded-2xl bg-zinc-950/95 border border-teal-500/40 p-4 shadow-2xl backdrop-blur">
+                <div className="absolute top-3.5 right-3.5 w-76 rounded-2xl bg-white/95 border-2 border-[#702CF5]/35 p-4 shadow-2xl backdrop-blur">
                   <div className="flex items-center justify-between mb-1.5">
-                    <span className="text-[11px] font-semibold text-teal-300 uppercase tracking-wider">
+                    <span className="text-[11px] font-bold text-[#702CF5] uppercase tracking-wider">
                       Estimated Naira ROI
                     </span>
                     <button
                       type="button"
                       onClick={onCloseRoi}
-                      className="text-[11px] text-zinc-400 hover:text-white"
+                      className="text-[11px] font-medium text-[#525072] hover:text-[#171638]"
                     >
                       Close
                     </button>
                   </div>
-                  <div className="text-xl font-bold text-white">
+                  <div className="text-xl font-bold text-[#171638]">
                     ₦{roiCard.estimated_monthly_value_ngn.toLocaleString()}
-                    <span className="text-xs font-normal text-zinc-400"> / mo total impact</span>
+                    <span className="text-xs font-normal text-[#525072]"> / mo total impact</span>
                   </div>
                   {roiCard.revenue_leaking_ngn != null && roiCard.revenue_leaking_ngn > 0 && (
-                    <div className="mt-1 text-xs font-medium text-amber-300">
+                    <div className="mt-1.5 rounded-lg bg-[#FFD21F]/30 border border-[#FFD21F] px-2 py-1 text-xs font-semibold text-[#171638]">
                       Revenue leaking recovered: ₦{roiCard.revenue_leaking_ngn.toLocaleString()}/mo
                     </div>
                   )}
-                  <div className="text-[11px] text-zinc-300 mt-1.5 space-y-0.5">
+                  <div className="text-[11px] text-[#525072] mt-1.5 space-y-0.5">
                     <div>
                       {roiCard.team_size} reps · {roiCard.total_weekly_hours_saved} hrs/wk recovered
                     </div>
-                    <div className="font-semibold text-emerald-300">
+                    <div className="font-bold text-emerald-700">
                       Net ROI: {roiCard.estimated_net_monthly_ngn >= 0 ? "+" : "-"}₦
                       {Math.abs(roiCard.estimated_net_monthly_ngn).toLocaleString()}/mo
                       {roiCard.payback_days ? ` (~${roiCard.payback_days}d payback)` : ""}
                     </div>
                   </div>
-                  <p className="text-[10px] text-zinc-400 mt-2 border-t border-zinc-800 pt-1.5">
+                  <p className="text-[10px] text-[#525072] mt-2 border-t border-[#171638]/10 pt-1.5">
                     {roiCard.note}
                   </p>
                 </div>
@@ -788,20 +788,20 @@ export function CallStage({
             e.preventDefault();
             onSubmitMessage();
           }}
-          className="mx-auto w-full max-w-xl shrink-0 flex items-center gap-2 bg-[#141420]/95 border border-white/[0.14] focus-within:border-[#9147FF]/70 rounded-full px-4 py-1.5 shadow-xl"
+          className="mx-auto w-full max-w-xl shrink-0 flex items-center gap-2 bg-white border border-[#E9D5FF] focus-within:border-[#702CF5] rounded-full px-4 py-1.5 shadow-lg"
         >
           <input
             data-testid="call-chat-input"
             value={inputText}
             onChange={(e) => onInputChange(e.target.value)}
             placeholder="Type a question..."
-            className="flex-1 bg-transparent py-1 text-sm text-white placeholder:text-white/40 focus:outline-none"
+            className="flex-1 bg-transparent py-1 text-sm text-[#171638] placeholder:text-[#525072]/60 focus:outline-none"
           />
           <button
             data-testid="call-chat-send"
             type="submit"
             disabled={!inputText.trim() && !sending}
-            className="px-4 py-1.5 rounded-full bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 transition"
+            className="px-4 py-1.5 rounded-full bg-[#702CF5] hover:bg-[#5E22D4] text-white text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 transition"
           >
             <Send className="h-3 w-3" />
             {sending ? "Stop" : "Send"}

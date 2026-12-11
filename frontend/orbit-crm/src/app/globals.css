@@ -1,7 +1,18 @@
 @import "tailwindcss";
 
+:root {
+  color-scheme: light;
+  --mm-bg: #fffefa;
+  --mm-card: #ffffff;
+  --mm-purple: #702cf5;
+  --mm-yellow: #ffd21f;
+  --mm-lavender: #e9d5ff;
+  --mm-text: #171638;
+  --mm-text-muted: #525072;
+}
+
 body {
-  background-color: #f8fafc;
-  color: #0f172a;
+  background-color: #fffefa;
+  color: #171638;
   font-family: Inter, system-ui, -apple-system, sans-serif;
 }

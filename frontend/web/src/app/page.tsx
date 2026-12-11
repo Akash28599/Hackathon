@@ -21,7 +21,7 @@ export default function LandingPage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#090910] text-white">
+    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
       <LandingNavbar onBookDemo={() => openDemoModal()} />
       <main>
         <HeroSection

@@ -52,79 +52,79 @@ export default function DashboardPage() {
       subtitle="Live Nigerian B2B sales pipeline, weighted Naira forecast, and prospect conversion"
     >
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5 mb-8">
-        <div data-testid="kpi-pipeline" className="rounded-xl bg-white border border-slate-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            Active Pipeline <Wallet className="h-4 w-4 text-violet-600" />
+        <div data-testid="kpi-pipeline" className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#525072]">
+            Active Pipeline <Wallet className="h-4 w-4 text-[#702CF5]" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5">
+          <div className="text-2xl font-bold text-[#171638] mt-1.5">
             ₦{(totalPipeline / 1_000_000).toFixed(1)}M
           </div>
-          <div className="text-xs text-emerald-600 mt-1">{deals.length} active deals</div>
+          <div className="text-xs font-medium text-emerald-700 mt-1">{deals.length} active deals</div>
         </div>
 
-        <div data-testid="kpi-won" className="rounded-xl bg-white border border-slate-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
+        <div data-testid="kpi-won" className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#525072]">
             Closed Won (MTD) <CheckCircle2 className="h-4 w-4 text-emerald-600" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5">
+          <div className="text-2xl font-bold text-[#171638] mt-1.5">
             ₦{(wonRevenue / 1_000_000).toFixed(2)}M
           </div>
-          <div className="text-xs text-slate-500 mt-1">
+          <div className="text-xs text-[#525072] mt-1">
             Weighted forecast: ₦{(weightedForecast / 1_000_000).toFixed(1)}M
           </div>
         </div>
 
-        <div data-testid="kpi-leads" className="rounded-xl bg-white border border-slate-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            Inbound Leads <Users className="h-4 w-4 text-indigo-600" />
+        <div data-testid="kpi-leads" className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#525072]">
+            Inbound Leads <Users className="h-4 w-4 text-[#702CF5]" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5">{leads.length}</div>
-          <div className="text-xs text-violet-600 mt-1">
+          <div className="text-2xl font-bold text-[#171638] mt-1.5">{leads.length}</div>
+          <div className="text-xs font-semibold text-[#702CF5] mt-1">
             {summary?.metrics.qualifiedLeadsCount ?? 0} qualified / converted
           </div>
         </div>
 
-        <div data-testid="kpi-velocity" className="rounded-xl bg-white border border-slate-200 p-5 shadow-xs">
-          <div className="flex items-center justify-between text-xs font-medium text-slate-500">
-            Lead Conversion <TrendingUp className="h-4 w-4 text-teal-600" />
+        <div data-testid="kpi-velocity" className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs">
+          <div className="flex items-center justify-between text-xs font-semibold text-[#525072]">
+            Lead Conversion <TrendingUp className="h-4 w-4 text-[#D97706]" />
           </div>
-          <div className="text-2xl font-bold text-slate-900 mt-1.5">{convRate}%</div>
-          <div className="text-xs text-emerald-600 mt-1">Avg demo-to-close: 11 days</div>
+          <div className="text-2xl font-bold text-[#171638] mt-1.5">{convRate}%</div>
+          <div className="text-xs font-medium text-emerald-700 mt-1">Avg demo-to-close: 11 days</div>
         </div>
       </div>
 
       {/* Stage Health + Regional Rollup */}
       {summary && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
-          <div className="rounded-xl bg-white border border-slate-200 p-6">
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold text-slate-900">Pipeline Stage Distribution</h2>
+              <h2 className="text-base font-bold text-[#171638]">Pipeline Stage Distribution</h2>
               <Link
                 href="/deals"
-                className="text-xs font-medium text-violet-600 hover:text-violet-500 flex items-center gap-1"
+                className="text-xs font-semibold text-[#702CF5] hover:opacity-80 flex items-center gap-1"
               >
                 Open Kanban <ArrowRight className="h-3.5 w-3.5" />
               </Link>
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
               {summary.stageBreakdown.map((st) => (
-                <div key={st.stage} className="rounded-lg bg-slate-50 border border-slate-100 p-3">
-                  <div className="text-[11px] font-medium text-slate-500">{st.stage}</div>
-                  <div className="text-base font-bold text-slate-900 mt-1">
+                <div key={st.stage} className="rounded-xl bg-[#FFFEFA] border border-[#E9D5FF] p-3">
+                  <div className="text-[11px] font-semibold text-[#525072]">{st.stage}</div>
+                  <div className="text-base font-bold text-[#171638] mt-1">
                     ₦{(st.valueNgn / 1_000_000).toFixed(1)}M
                   </div>
-                  <div className="text-[11px] text-violet-600">{st.count} deals</div>
+                  <div className="text-[11px] font-semibold text-[#702CF5]">{st.count} deals</div>
                 </div>
               ))}
             </div>
           </div>
 
-          <div className="rounded-xl bg-white border border-slate-200 p-6">
+          <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs">
             <div className="flex items-center justify-between mb-4">
-              <h2 className="text-base font-semibold text-slate-900">Regional Revenue Mix</h2>
+              <h2 className="text-base font-bold text-[#171638]">Regional Revenue Mix</h2>
               <Link
                 href="/reports"
-                className="text-xs font-medium text-violet-600 hover:text-violet-500 flex items-center gap-1"
+                className="text-xs font-semibold text-[#702CF5] hover:opacity-80 flex items-center gap-1"
               >
                 Full Reports <ArrowRight className="h-3.5 w-3.5" />
               </Link>
@@ -133,13 +133,13 @@ export default function DashboardPage() {
               {summary.regionBreakdown.map((r) => (
                 <div key={r.id}>
                   <div className="flex justify-between text-xs mb-1">
-                    <span className="font-medium text-slate-700">{r.branch}</span>
-                    <span className="font-semibold text-slate-900">
+                    <span className="font-semibold text-[#171638]">{r.branch}</span>
+                    <span className="font-bold text-[#171638]">
                       ₦{r.valueNgn.toLocaleString()} ({r.sharePct}%)
                     </span>
                   </div>
-                  <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
-                    <div className="h-full bg-violet-600 rounded-full" style={{ width: `${r.sharePct}%` }} />
+                  <div className="h-2 rounded-full bg-[#E9D5FF]/50 overflow-hidden">
+                    <div className="h-full bg-[#702CF5] rounded-full" style={{ width: `${r.sharePct}%` }} />
                   </div>
                 </div>
               ))}
@@ -149,25 +149,25 @@ export default function DashboardPage() {
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="rounded-xl bg-white border border-slate-200 p-6">
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-base font-semibold text-slate-900">Top Active Deals</h2>
-            <Link href="/deals" className="text-xs font-medium text-violet-600 hover:underline">
+            <h2 className="text-base font-bold text-[#171638]">Top Active Deals</h2>
+            <Link href="/deals" className="text-xs font-semibold text-[#702CF5] hover:underline">
               Manage Deals
             </Link>
           </div>
           <div className="space-y-3">
             {deals.slice(0, 5).map((d) => (
-              <div key={d.id} className="flex items-center justify-between border border-slate-100 rounded-lg p-3.5">
+              <div key={d.id} className="flex items-center justify-between bg-[#FFFEFA] border border-[#171638]/[0.08] rounded-xl p-3.5">
                 <div>
-                  <div className="font-medium text-sm text-slate-900">{d.title}</div>
-                  <div className="text-xs text-slate-500">
+                  <div className="font-semibold text-sm text-[#171638]">{d.title}</div>
+                  <div className="text-xs text-[#525072]">
                     {d.company} · Owner: {d.owner}
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="font-semibold text-sm text-slate-900">₦{d.valueNgn.toLocaleString()}</div>
-                  <span className="inline-block text-[11px] px-2 py-0.5 rounded-full bg-violet-50 text-violet-700">
+                  <div className="font-bold text-sm text-[#171638]">₦{d.valueNgn.toLocaleString()}</div>
+                  <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#E9D5FF]/60 text-[#702CF5]">
                     {d.stage} ({d.probability}%)
                   </span>
                 </div>
@@ -176,25 +176,25 @@ export default function DashboardPage() {
           </div>
         </div>
 
-        <div className="rounded-xl bg-white border border-slate-200 p-6">
+        <div className="rounded-2xl bg-white border border-[#E9D5FF] p-6 shadow-xs">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-base font-semibold text-slate-900">Recent Inbound Leads</h2>
-            <Link href="/leads" className="text-xs font-medium text-violet-600 hover:underline">
+            <h2 className="text-base font-bold text-[#171638]">Recent Inbound Leads</h2>
+            <Link href="/leads" className="text-xs font-semibold text-[#702CF5] hover:underline">
               View All Leads
             </Link>
           </div>
           <div className="space-y-3">
             {leads.slice(0, 5).map((l) => (
-              <div key={l.id} className="flex items-center justify-between border border-slate-100 rounded-lg p-3.5">
+              <div key={l.id} className="flex items-center justify-between bg-[#FFFEFA] border border-[#171638]/[0.08] rounded-xl p-3.5">
                 <div>
-                  <div className="font-medium text-sm text-slate-900">{l.name}</div>
-                  <div className="text-xs text-slate-500">
+                  <div className="font-semibold text-sm text-[#171638]">{l.name}</div>
+                  <div className="text-xs text-[#525072]">
                     {l.company} · {l.source} · {l.region || "Lagos"}
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="font-semibold text-sm text-slate-900">₦{l.valueNgn.toLocaleString()}</div>
-                  <span className="inline-block text-[11px] px-2 py-0.5 rounded-full bg-slate-100 text-slate-700">
+                  <div className="font-bold text-sm text-[#171638]">₦{l.valueNgn.toLocaleString()}</div>
+                  <span className="inline-block text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#FFD21F]/35 text-[#171638]">
                     {l.stage}
                   </span>
                 </div>

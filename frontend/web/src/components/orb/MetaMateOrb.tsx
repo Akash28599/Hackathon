@@ -15,7 +15,7 @@ function OrbFallback2D({ state, persona }: { state: OrbState; persona: AgentPers
   const gradient =
     persona === "ava"
       ? "from-teal-400 via-emerald-500 to-cyan-600 shadow-teal-500/40"
-      : "from-violet-400 via-purple-600 to-indigo-700 shadow-violet-500/40";
+      : "from-[#E9D5FF] via-[#702CF5] to-[#4C1D95] shadow-[#702CF5]/40";
 
   return (
     <div className="w-full h-full flex items-center justify-center">

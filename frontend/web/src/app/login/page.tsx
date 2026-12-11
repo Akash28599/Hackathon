@@ -51,19 +51,19 @@ function LoginForm() {
   return (
     <form
       onSubmit={submit}
-      className="w-full max-w-sm rounded-3xl bg-[#0D0D15] border border-white/[0.12] p-7 shadow-[0_24px_80px_rgba(0,0,0,0.65)]"
+      className="w-full max-w-sm rounded-3xl bg-white border border-[#E9D5FF] p-7 shadow-[0_24px_70px_rgba(112,44,245,0.14)]"
     >
       <div className="flex items-center gap-2.5 mb-1">
-        <span className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#9147FF] to-[#C69AFF] flex items-center justify-center">
+        <span className="h-9 w-9 rounded-xl bg-[#702CF5] flex items-center justify-center shadow-md shadow-[#702CF5]/25">
           <Lock className="h-4 w-4 text-white" />
         </span>
-        <h1 className="text-lg font-semibold text-white">Admin login</h1>
+        <h1 className="text-lg font-bold text-[#171638]">Admin login</h1>
       </div>
-      <p className="text-xs text-[#A5A2B5] mb-5">
+      <p className="text-xs text-[#525072] mb-5">
         Setup, Team Console and Analytics are available to admins only.
       </p>
 
-      <label className="block text-xs text-[#A5A2B5] mb-1" htmlFor="admin-email">
+      <label className="block text-xs font-semibold text-[#171638] mb-1" htmlFor="admin-email">
         Email
       </label>
       <input
@@ -74,10 +74,10 @@ function LoginForm() {
         required
         value={email}
         onChange={(e) => setEmail(e.target.value)}
-        className="w-full mb-4 rounded-xl bg-[#13131E] border border-white/[0.1] focus:border-[#9147FF]/70 px-3.5 py-2.5 text-sm text-white outline-none"
+        className="w-full mb-4 rounded-xl bg-[#FFFEFA] border border-[#171638]/15 focus:border-[#702CF5] px-3.5 py-2.5 text-sm text-[#171638] outline-none"
       />
 
-      <label className="block text-xs text-[#A5A2B5] mb-1" htmlFor="admin-password">
+      <label className="block text-xs font-semibold text-[#171638] mb-1" htmlFor="admin-password">
         Password
       </label>
       <input
@@ -88,11 +88,11 @@ function LoginForm() {
         required
         value={password}
         onChange={(e) => setPassword(e.target.value)}
-        className="w-full mb-4 rounded-xl bg-[#13131E] border border-white/[0.1] focus:border-[#9147FF]/70 px-3.5 py-2.5 text-sm text-white outline-none"
+        className="w-full mb-4 rounded-xl bg-[#FFFEFA] border border-[#171638]/15 focus:border-[#702CF5] px-3.5 py-2.5 text-sm text-[#171638] outline-none"
       />
 
       {error && (
-        <p role="alert" className="mb-4 text-xs text-rose-300">
+        <p role="alert" className="mb-4 text-xs text-rose-600 font-medium">
           {error}
         </p>
       )}
@@ -101,7 +101,7 @@ function LoginForm() {
         data-testid="admin-login-submit"
         type="submit"
         disabled={busy}
-        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#9147FF] to-[#C69AFF] text-white text-sm font-semibold disabled:opacity-50"
+        className="w-full py-2.5 rounded-xl bg-[#702CF5] hover:bg-[#5E22D4] text-white text-sm font-semibold shadow-md shadow-[#702CF5]/25 disabled:opacity-50 transition"
       >
         {busy ? "Signing in…" : "Sign in"}
       </button>
@@ -111,7 +111,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <div className="min-h-screen bg-[#090910] text-white">
+    <div className="min-h-screen bg-[#FFFEFA] text-[#171638]">
       <AppNav />
       <main className="flex items-center justify-center px-4 py-20">
         <Suspense fallback={null}>
