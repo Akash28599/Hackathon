@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlmodel import col, desc, select
 
+from app.auth import require_admin
 from app.models import (
     Call,
     CallEvent,
@@ -26,12 +27,12 @@ def _rt(request: Request) -> CallRuntimeManager:
     return request.app.state.runtime  # type: ignore[no-any-return]
 
 
-@router.get("/api/analytics")
+@router.get("/api/analytics", dependencies=[Depends(require_admin)])
 async def get_analytics_overview(request: Request) -> dict[str, Any]:
     rt = _rt(request)
     async with rt.db.session() as db_sess:
         calls = (
-            (await db_sess.execute(select(Call).order_by(desc(col(Call.started_at))).limit(50)))
+            (await db_sess.execute(select(Call).order_by(desc(col(Call.started_at))).limit(500)))
             .scalars()
             .all()
         )
@@ -122,7 +123,7 @@ async def get_analytics_overview(request: Request) -> dict[str, Any]:
     }
 
 
-@router.get("/api/analytics/{call_id}")
+@router.get("/api/analytics/{call_id}", dependencies=[Depends(require_admin)])
 async def get_call_analytics(call_id: str, request: Request) -> dict[str, Any]:
     rt = _rt(request)
     async with rt.db.session() as db_sess:

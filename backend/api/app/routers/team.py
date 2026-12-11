@@ -5,15 +5,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
 from agent.tools.handoff import make_team_invite_code
+from app.auth import require_admin
 from app.models import Call, Handoff, KnowledgeSuggestion, ProductMap, RoutingRule, TeamMember
 from app.runtime import CallRuntimeManager
 
-router = APIRouter(tags=["team"])
+router = APIRouter(tags=["team"], dependencies=[Depends(require_admin)])
 
 
 class AssignOwnerRequest(BaseModel):

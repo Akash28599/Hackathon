@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
-from app.routers import analytics, calls, crm, setup, stt, team
+from app.routers import admin, analytics, calls, crm, setup, stt, team
 from app.runtime import CallRuntimeManager
 
 logging.basicConfig(
@@ -79,6 +79,7 @@ def create_app(
         allow_headers=["*"],
     )
 
+    application.include_router(admin.router)
     application.include_router(calls.router)
     application.include_router(team.router)
     application.include_router(setup.router)

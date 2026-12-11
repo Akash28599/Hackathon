@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+from pydantic import SecretStr
 
 from app.config import Settings
 from app.main import create_app
@@ -12,7 +13,13 @@ from app.main import create_app
 
 async def test_full_call_lifecycle_and_team_approval(sample_settings: Settings) -> None:
     # Uses live Postgres when configured in .env, otherwise skips gracefully.
-    live_cfg = Settings()
+    live_cfg = Settings(
+        admin_email="admin@metamate.test",
+        admin_password=SecretStr("test-admin-pass"),
+        # Never send real post-call report emails from tests
+        resend_api_key=SecretStr(""),
+        smtp_host="",
+    )
     if not live_cfg.database_url.get_secret_value():
         return
 
@@ -22,6 +29,15 @@ async def test_full_call_lifecycle_and_team_approval(sample_settings: Settings) 
         app.router.lifespan_context(app),
         httpx.AsyncClient(transport=transport, base_url="http://testserver") as client,
     ):
+        # 0. Admin-only routes are rejected without a session, accepted after login
+        assert (await client.get("/api/setup")).status_code == 401
+        login = await client.post(
+            "/api/admin/login",
+            json={"email": "admin@metamate.test", "password": "test-admin-pass"},
+        )
+        assert login.status_code == 200
+        client.headers["Authorization"] = f"Bearer {login.json()['token']}"
+
         # 1. Setup overview
         setup_res = await client.get("/api/setup")
         assert setup_res.status_code == 200

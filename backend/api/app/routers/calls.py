@@ -7,7 +7,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
@@ -17,6 +17,7 @@ from agent.crawler.build_map import (
 )
 from agent.crawler.crawl import crawl_product
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
+from app.auth import require_admin
 from app.models import (
     Call,
     CallEvent,
@@ -159,7 +160,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
     }
 
 
-@router.get("/api/calls")
+@router.get("/api/calls", dependencies=[Depends(require_admin)])
 async def list_calls(request: Request) -> dict[str, Any]:
     rt = _rt(request)
     async with rt.db.session() as db_sess:

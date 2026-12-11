@@ -14,6 +14,7 @@ import type { BrainTraceItem, RoiOverlay, TranscriptTurn } from "@/components/ca
 import { useCallVoice } from "@/hooks/useCallVoice";
 import { useContinuousMic } from "@/hooks/useContinuousMic";
 import { apiFetch, LANGUAGES, wsUrl } from "@/lib/api";
+import { getAdminToken } from "@/lib/auth";
 
 export default function CallRoomPage() {
   const params = useParams<{ id: string }>();
@@ -484,7 +485,8 @@ export default function CallRoomPage() {
       stopAgentSpeech();
       if (micOn) toggleMic();
       await apiFetch(`/api/calls/${callId}/end`, { method: "POST" });
-      router.push(`/analytics/${callId}`);
+      // Analytics is admin-only; prospects and teammates land on the prospect-facing proposal
+      router.push(getAdminToken() ? `/analytics/${callId}` : `/proposal/${callId}`);
     } catch {
       setEnding(false);
     }
