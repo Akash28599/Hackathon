@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
 from app.loop import loop_can_start_browser
-from app.routers import admin, analytics, calls, crm, setup, stt, team
+from app.routers import admin, analytics, calls, crm, scheduling, setup, stt, team
 from app.runtime import CallRuntimeManager
 
 logging.basicConfig(
@@ -75,9 +75,7 @@ def create_app(
     application.state.db = db
     application.state.runtime = runtime
 
-    configured_origins = [
-        o.strip().rstrip("/") for o in cfg.web_url.split(",") if o.strip()
-    ]
+    configured_origins = [o.strip().rstrip("/") for o in cfg.web_url.split(",") if o.strip()]
     cors_origins = list(
         {
             *configured_origins,
@@ -100,6 +98,7 @@ def create_app(
     application.include_router(analytics.router)
     application.include_router(stt.router)
     application.include_router(crm.router)
+    application.include_router(scheduling.router)
 
     @application.get("/health")
     async def health(request: Request) -> JSONResponse:

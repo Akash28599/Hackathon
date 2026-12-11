@@ -45,6 +45,18 @@ class LLMResult:
     latency_ms: float = 0.0
 
 
+# Words that mean "book something for later", not "bring someone in right now"
+_SCHEDULE_LATER_WORDS = (
+    "schedule",
+    "book a",
+    "set up a",
+    "arrange",
+    "later",
+    "tomorrow",
+    "availability",
+)
+
+
 def _contains_any(text: str, words: tuple[str, ...]) -> bool:
     lower = text.lower()
     return any(w in lower for w in words)
@@ -63,11 +75,26 @@ class MockLLM:
         has_introduced: bool,
         product_map: dict[str, Any],
         screen_section: str = "",
+        scheduling: dict[str, Any] | None = None,
     ) -> LLMResult:
         t0 = time.perf_counter()
         lower = user_text.lower().strip()
         tool_calls: list[ToolCallRequest] = []
         reply = ""
+
+        # 0. Prospect gives the email a pending meeting booking was waiting for (before the URL
+        # detector, which would read the email's domain as a website)
+        sched = scheduling or {}
+        email_match = re.search(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", user_text)
+        if sched.get("pending_slot") and email_match:
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-schedule-email",
+                    name="schedule_call",
+                    arguments={"slot": sched["pending_slot"], "email": email_match.group(0)},
+                )
+            )
+            return self._finish("", tool_calls, t0)
 
         # 1. Language switch detection (highest priority so voice + reply adapt cleanly)
         lang_triggers: list[tuple[str, tuple[str, ...]]] = [
@@ -107,7 +134,9 @@ class MockLLM:
                 break
 
         # 1b. Voice gender switch detection ("male voice" / "female voice")
-        voice_pref = detect_voice_gender_preference(user_text, current_gender=str(prospect.get("voice_gender", "female")))
+        voice_pref = detect_voice_gender_preference(
+            user_text, current_gender=str(prospect.get("voice_gender", "female"))
+        )
         if voice_pref is not None:
             tool_calls.append(
                 ToolCallRequest(
@@ -226,16 +255,29 @@ class MockLLM:
             )
             return self._finish(reply, tool_calls, t0)
 
-        if _contains_any(
-            lower,
-            (
-                "marketing",
-                "campaign",
-                "demand gen",
-            ),
-        ) and _contains_any(
-            lower,
-            ("human", "assistant", "specialist", "person", "someone", "team", "calendar", "call"),
+        if (
+            _contains_any(
+                lower,
+                (
+                    "marketing",
+                    "campaign",
+                    "demand gen",
+                ),
+            )
+            and _contains_any(
+                lower,
+                (
+                    "human",
+                    "assistant",
+                    "specialist",
+                    "person",
+                    "someone",
+                    "team",
+                    "calendar",
+                    "call",
+                ),
+            )
+            and not _contains_any(lower, _SCHEDULE_LATER_WORDS)
         ):
             tool_calls.append(
                 ToolCallRequest(
@@ -311,7 +353,8 @@ class MockLLM:
             r"(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]{1,62}\.(?:com|ng|io|org|ai|co|app|dev|net|co\.uk)(?:/[^\s]*)?",
             lower,
         )
-        if url_match and not url_match.group(0).endswith(".example"):
+        is_email_domain = url_match is not None and lower[max(0, url_match.start() - 1)] == "@"
+        if url_match and not is_email_domain and not url_match.group(0).endswith(".example"):
             tool_calls.append(
                 ToolCallRequest(
                     id="mock-explore-site",
@@ -369,6 +412,61 @@ class MockLLM:
             tool_calls.append(ToolCallRequest(id="mock-end", name="end_call", arguments={}))
             reply = "Thank you for your time today! Wrapping up and preparing your summary and proposal."
             return self._finish(reply, tool_calls, t0)
+
+        # 5a. Meeting scheduling: offer roster times, then book the prospect's pick
+        picks_offered_slot = bool(sched.get("offered")) and (
+            re.search(
+                r"\b(option|slot|first|second|third|last one|\d{1,2}(:\d{2})?\s*(am|pm)|s[1-6])\b",
+                lower,
+            )
+            or _contains_any(
+                lower,
+                (
+                    "monday",
+                    "tuesday",
+                    "wednesday",
+                    "thursday",
+                    "friday",
+                    "saturday",
+                    "sunday",
+                    "tomorrow",
+                    "today",
+                    "works for me",
+                    "book it",
+                    "that one",
+                ),
+            )  # fmt: skip
+        )
+        if picks_offered_slot and not _contains_any(
+            lower, ("other times", "another time", "what else")
+        ):
+            args: dict[str, Any] = {"slot": user_text}
+            if email_match:
+                args["email"] = email_match.group(0)
+            tool_calls.append(
+                ToolCallRequest(id="mock-schedule", name="schedule_call", arguments=args)
+            )
+            return self._finish("", tool_calls, t0)
+        if _contains_any(
+            lower,
+            ("schedule", "book a call", "book a meeting", "set up a call", "set up a meeting",
+             "arrange a call", "meeting", "availability", "available slots", "free slots",
+             "call later", "call back", "when is your team free", "other times", "another time"),
+        ) and not _contains_any(lower, ("trial", "proposal", "quote")):  # fmt: skip
+            role = (
+                "marketing"
+                if "marketing" in lower
+                else ("ba" if ("business analyst" in lower or " ba " in f" {lower} ") else "sales")
+            )
+            part = next((p for p in ("morning", "afternoon", "evening") if p in lower), "any")
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-availability",
+                    name="check_availability",
+                    arguments={"role": role, "day": user_text, "time_of_day": part},
+                )
+            )
+            return self._finish("", tool_calls, t0)
 
         # 5. Next step booking
         if _contains_any(lower, ("book", "meeting", "schedule", "trial", "proposal", "send quote")):
@@ -792,8 +890,13 @@ class LLMRouter:
         tier: Tier = "fast",
         mock_context: dict[str, Any] | None = None,
         max_tokens: int | None = None,
+        system_context: str = "",
     ) -> LLMResult:
-        """Run one turn with automatic provider fallback, Pydantic validation, and retry."""
+        """Run one turn with automatic provider fallback, Pydantic validation, and retry.
+
+        ``system_prompt`` should stay the same from turn to turn (Anthropic caches it);
+        ``system_context`` carries what changes every turn and is sent after it, uncached.
+        """
         providers = self.config.available_llm_providers()
         first_failed_from: str | None = None
         saw_rate_limit = False
@@ -809,7 +912,9 @@ class LLMRouter:
                     ).strip()
                     tgt = str(ctx.get("tgt") or "en").strip()
                     tag = "EN" if tgt.lower().startswith("en") else tgt.upper()
-                    res = self.mock._finish(f"[{tag}] {orig}" if orig else "", [], time.perf_counter())
+                    res = self.mock._finish(
+                        f"[{tag}] {orig}" if orig else "", [], time.perf_counter()
+                    )
                 else:
                     res = self.mock.generate_turn(
                         user_text=ctx.get("user_text", messages[-1]["content"] if messages else ""),
@@ -819,6 +924,7 @@ class LLMRouter:
                         has_introduced=ctx.get("has_introduced", True),
                         screen_section=str(ctx.get("screen_section") or ""),
                         product_map=ctx.get("product_map", {}),
+                        scheduling=ctx.get("scheduling"),
                     )
                 res.fallback_from = first_failed_from
                 res.rate_limited = saw_rate_limit
@@ -830,6 +936,7 @@ class LLMRouter:
                     provider=provider,
                     model=model,
                     system_prompt=system_prompt,
+                    system_context=system_context,
                     messages=messages,
                     tools=tools,
                     tool_schemas=tool_schemas,
@@ -866,12 +973,14 @@ class LLMRouter:
         tools: list[dict[str, Any]] | None,
         tool_schemas: dict[str, type[BaseModel]] | None,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         if provider == "anthropic":
             return await self._call_anthropic(
                 model=model,
                 system_prompt=system_prompt,
+                system_context=system_context,
                 messages=messages,
                 tools=tools,
                 tool_schemas=tool_schemas,
@@ -881,7 +990,12 @@ class LLMRouter:
 
         client = self._openai_client(provider)
         chat_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n\n{system_context}"
+                if system_context
+                else system_prompt,
+            },
             *messages,
         ]
         kwargs: dict[str, Any] = {
@@ -977,6 +1091,7 @@ class LLMRouter:
         tool_schemas: dict[str, type[BaseModel]] | None,
         t0: float,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         import asyncio
 
@@ -1029,7 +1144,9 @@ class LLMRouter:
                     "type": "text",
                     "text": system_prompt,
                     "cache_control": {"type": "ephemeral"},
-                }
+                },
+                # Changes every turn, so it sits after the cache breakpoint.
+                *([{"type": "text", "text": system_context}] if system_context else []),
             ],
             "messages": norm_messages,
         }

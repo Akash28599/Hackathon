@@ -63,7 +63,9 @@ class Settings(BaseSettings):
 
     # Handoff & messaging
     slack_webhook_url: SecretStr = SecretStr("")
-    google_service_account_file: str = "./secrets/google-service-account.json"
+    # Google Calendar is read with an API key (no service account): teammates' calendars must be
+    # shared publicly with at least "See only free/busy". Bookings are stored in our database.
+    google_calendar_api_key: SecretStr = SecretStr("")
     google_calendar_ids: str = ""
     resend_api_key: SecretStr = SecretStr("")
     email_from: str = ""

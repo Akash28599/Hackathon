@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field
+
+from .demo_progress import DemoProgress
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<![\w₦$₹])(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
@@ -70,6 +73,11 @@ class CallState(BaseModel):
     intent_score: int = 35
     handoffs: list[dict[str, Any]] = Field(default_factory=list)
     next_step: dict[str, Any] | None = None
+    # Meeting slots last offered to the prospect (check_availability) and meetings booked
+    offered_slots: list[dict[str, Any]] = Field(default_factory=list)
+    offered_slots_role: str = "sales"
+    pending_meeting_slot: str = ""  # slot chosen before the prospect gave an email
+    meetings: list[dict[str, Any]] = Field(default_factory=list)
     owner: dict[str, Any] | None = None
     current_page: str = "/dashboard"
     language: str = "en-IN"
@@ -81,6 +89,7 @@ class CallState(BaseModel):
     unsure_count: int = 0
     coach_hint: str = ""
     team_invite_code: str = ""
+    demo: DemoProgress = Field(default_factory=DemoProgress)
     human_commitments: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, Any] = Field(
         default_factory=lambda: {
@@ -115,6 +124,7 @@ class CallState(BaseModel):
         clean_text = mask_pii(text, extra_secrets=extra_secrets)
         clean_audience = audience if audience in {"all", "prospect", "team"} else "all"
         entry: dict[str, Any] = {
+            "id": uuid.uuid4().hex[:12],
             "speaker": speaker,
             "role": role,
             "text": clean_text,

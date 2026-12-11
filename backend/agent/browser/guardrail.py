@@ -59,7 +59,8 @@ _BLOCKED_ACTION_RULES: tuple[tuple[str, str], ...] = (
 )
 
 _COMPILED_RULES: tuple[tuple[str, re.Pattern[str]], ...] = tuple(
-    (label, re.compile(unicodedata.normalize("NFC", pattern))) for label, pattern in _BLOCKED_ACTION_RULES
+    (label, re.compile(unicodedata.normalize("NFC", pattern)))
+    for label, pattern in _BLOCKED_ACTION_RULES
 )
 
 # Kept for callers that only need the rule names.
@@ -128,3 +129,30 @@ def check_action_allowed(
                 blocked_keyword=label,
             )
     return GuardrailDecision(allowed=True, reason="Action passed guardrail allowlist")
+
+
+# On a real website studied from a URL, anything that sends information to its owner is out
+# of bounds: the agent shows where a form is and explains it, the prospect submits it themselves.
+# This matters most on sites for children (entries, club sign-ups, uploads of photos).
+_EXTERNAL_SUBMIT_RE = re.compile(
+    r"\b(?:submit|send|upload|attach|sign\s*up|signup|register|enrol|enroll|join|apply|"
+    r"subscribe|log\s*in|login|sign\s*in|buy|purchase|pay|donate|checkout|add\s+to\s+cart|"
+    r"order\s+now|book\s+now|vote)\b",
+    re.IGNORECASE,
+)
+
+
+def check_external_site_action(action_text: str) -> GuardrailDecision:
+    """Block actions that would submit data or sign anyone up on a real third-party website."""
+    match = _EXTERNAL_SUBMIT_RE.search(action_text)
+    if match:
+        word = match.group(0).lower()
+        return GuardrailDecision(
+            allowed=False,
+            reason=(
+                f"On a real website I only show and explain; I won't '{word}' anything on it. "
+                "You can do that yourself once you're ready."
+            ),
+            blocked_keyword=word,
+        )
+    return GuardrailDecision(allowed=True, reason="Read-only action on a real website")

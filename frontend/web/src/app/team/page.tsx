@@ -22,6 +22,7 @@ import {
   formatInterpreterPairBadge,
   type InterpreterCaptionState,
 } from "@/components/call/types";
+import { AvailabilityCalendar } from "@/components/team/AvailabilityCalendar";
 import { adminWsUrl, apiFetch } from "@/lib/api";
 
 interface TeamOverview {
@@ -90,6 +91,17 @@ interface TeamOverview {
 
 type HandoffItem = TeamOverview["handoffs"][number];
 
+interface BookedMeeting {
+  id: string;
+  member_name: string;
+  role: string;
+  prospect_name: string;
+  prospect_company: string;
+  prospect_email: string;
+  start_at: string;
+  invite_status: string;
+}
+
 /** Build a Handoff Queue card straight from a live handoff.requested payload (before refetch). */
 function handoffFromEvent(
   callId: string,
@@ -146,6 +158,7 @@ export default function TeamConsolePage() {
   const [commandToast, setCommandToast] = useState<string>("");
   const [ringEnabled, setRingEnabled] = useState(true);
   const [suggestionError, setSuggestionError] = useState<string>("");
+  const [meetings, setMeetings] = useState<BookedMeeting[]>([]);
 
   function playIncomingRing() {
     if (!ringEnabled || typeof window === "undefined") return;
@@ -206,8 +219,19 @@ export default function TeamConsolePage() {
     );
   }
 
+  async function loadMeetings() {
+    const res = await apiFetch<{ meetings: BookedMeeting[] }>("/api/scheduling/meetings");
+    setMeetings(res.meetings);
+  }
+
+  async function cancelMeeting(id: string) {
+    await apiFetch(`/api/scheduling/meetings/${id}/cancel`, { method: "POST" });
+    await loadMeetings();
+  }
+
   useEffect(() => {
     void refresh().catch(() => undefined);
+    void loadMeetings().catch(() => undefined);
     let disposed = false;
     let retries = 0;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -273,6 +297,9 @@ export default function TeamConsolePage() {
             if (!disposed) void refresh().catch(() => undefined);
           }, 1500);
           refetchTimers.add(t);
+        }
+        if (msg.type === "meeting.scheduled" || msg.type === "meeting.cancelled") {
+          void loadMeetings().catch(() => undefined);
         }
         if (msg.type === "handoff.requested" || msg.type === "call.started" || msg.type === "call.ended") {
           void refresh().catch(() => undefined);
@@ -445,9 +472,44 @@ export default function TeamConsolePage() {
           </div>
         )}
 
+        <AvailabilityCalendar refreshKey={meetings} />
+
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
           {/* Incoming Handoffs */}
           <section className="lg:col-span-7 space-y-4">
+            <div
+              data-testid="booked-meetings"
+              className="rounded-2xl bg-white border border-[#E9D5FF] p-5 shadow-xs space-y-2"
+            >
+              <h2 className="text-base font-bold text-[#171638]">Booked Meetings</h2>
+              {meetings.length === 0 ? (
+                <p className="text-xs text-[#525072]">No upcoming meetings.</p>
+              ) : (
+                meetings.map((m) => (
+                  <div
+                    key={m.id}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[#171638]/10 p-3 text-xs text-[#171638]"
+                  >
+                    <div>
+                      <div className="font-semibold">
+                        {new Date(m.start_at).toLocaleString()} · {m.member_name} ({m.role})
+                      </div>
+                      <div className="text-[#525072]">
+                        {m.prospect_name} {m.prospect_company && `· ${m.prospect_company}`} ·{" "}
+                        {m.prospect_email} · invite {m.invite_status}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void cancelMeeting(m.id)}
+                      className="px-2.5 py-1 rounded-lg bg-[#F4F3F8] hover:bg-rose-50 hover:text-rose-600 font-medium transition"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
             <h2 className="text-base font-bold text-[#171638] flex items-center gap-2">
               <BellRing className="h-4 w-4 text-[#702CF5]" />
               Handoff Queue & Slack Cards

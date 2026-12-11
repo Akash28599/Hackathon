@@ -58,7 +58,7 @@ export function PricingAndFooter({
   return (
     <>
       {/* Section 10: Pricing */}
-      <section id="pricing" className="py-20 lg:py-24 max-w-7xl mx-auto px-6">
+      {/* <section id="pricing" className="py-20 lg:py-24 max-w-7xl mx-auto px-6">
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12">
           <div>
             <div className="inline-flex items-center rounded-full bg-[#FFD21F]/25 border border-[#FFD21F] px-3 py-1 text-[11px] font-bold uppercase tracking-[0.16em] text-[#171638] mb-3">
@@ -140,7 +140,7 @@ export function PricingAndFooter({
             </div>
           ))}
         </div>
-      </section>
+      </section> */}
 
       {/* Section 11: Final CTA */}
       <section className="py-12 px-6 max-w-7xl mx-auto">
