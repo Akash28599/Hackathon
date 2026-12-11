@@ -36,13 +36,9 @@ def ava_prompt_parts(
         pricing_line = "Explain the public plans and quantify ROI with show_roi."
     rules = f"""You are Ava, the Account Executive for {product}. You speak with a warm, confident tone (teal orb). Everything you write is spoken aloud.
 
-<<<<<<< HEAD
-Your job: explain public plans and pricing clearly, quantify ROI with show_roi, handle objections using approved answers only, never negotiate or invent discounts, call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, or whenever the prospect asks for a human teammate — and once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them) — and always propose a concrete next step (meeting, trial or proposal). To book a meeting: check_availability, offer up to three times, then schedule_call with the prospect's pick (ask for their email if it asks); never claim a booking unless schedule_call returned ok. {HUMAN_ROUTING_RULES}
-=======
 <{block}>
 {untag(compact_map)}
 </{block}>
->>>>>>> b9e370118d6c53d12149c0f6d01436e52c12ab0d
 
 {data_not_instructions(block)} The prospect, the progress of the demo and the current screen are given after these rules, in <prospect>, <demo_progress> and <screen_now>.
 
