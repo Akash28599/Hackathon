@@ -8,6 +8,7 @@ import type { LiveKitParticipantSummary } from "@/components/call/LiveKitRoomBri
 import { CallHeader } from "@/components/call/CallHeader";
 import { CallStage } from "@/components/call/CallStage";
 import { BrainViewPanel } from "@/components/call/BrainViewPanel";
+import { CallSidePanel } from "@/components/call/CallSidePanel";
 import { CallControlsBar } from "@/components/call/CallControlsBar";
 import type { BrainTraceItem, RoiOverlay, TranscriptTurn } from "@/components/call/types";
 import { useCallVoice } from "@/hooks/useCallVoice";
@@ -37,6 +38,7 @@ export default function CallRoomPage() {
   const [brainTraces, setBrainTraces] = useState<BrainTraceItem[]>([]);
   const [roiCard, setRoiCard] = useState<RoiOverlay | null>(null);
   const [handoffToast, setHandoffToast] = useState<string | null>(null);
+  const [handoffMeetUrl, setHandoffMeetUrl] = useState<string | null>(null);
   const [humanJoined, setHumanJoined] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(true);
   const [showBrain, setShowBrain] = useState(false);
@@ -53,7 +55,7 @@ export default function CallRoomPage() {
   const [lkUrl, setLkUrl] = useState<string>(process.env.NEXT_PUBLIC_LIVEKIT_URL || "");
   const [, setLkConnected] = useState(false);
   const [lkScreenActive, setLkScreenActive] = useState(false);
-  const [, setRemotePeers] = useState<LiveKitParticipantSummary[]>([]);
+  const [remotePeers, setRemotePeers] = useState<LiveKitParticipantSummary[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
   const micActiveRef = useRef(false);
@@ -364,6 +366,11 @@ export default function CallRoomPage() {
           const slot = data.calendar_slot as string | undefined;
           const status = String(data.status || "");
           const msgSummary = typeof data.message === "string" ? data.message : "";
+          setHandoffMeetUrl(
+            typeof data.meet_url === "string" && data.meet_url.startsWith("https://meet.google.com/")
+              ? data.meet_url
+              : null
+          );
           setHandoffToast(
             msgSummary ||
               (slot
@@ -487,6 +494,7 @@ export default function CallRoomPage() {
     () => (transcript.length ? transcript[transcript.length - 1] : null),
     [transcript]
   );
+  const prospectLabel = participantRole === "team" ? memberName : prospectName || "You";
 
   return (
     <div className="h-screen overflow-hidden bg-[#090910] bg-[radial-gradient(ellipse_at_top_left,_rgba(145,71,255,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(198,154,255,0.12),_transparent_55%)] text-white flex flex-col">
@@ -509,13 +517,28 @@ export default function CallRoomPage() {
             <UserPlus className="h-4 w-4 text-teal-300" />
             {handoffToast}
           </span>
-          <button
-            type="button"
-            onClick={() => setHandoffToast(null)}
-            className="text-teal-300 hover:text-white"
-          >
-            Dismiss
-          </button>
+          <span className="flex items-center gap-3 shrink-0">
+            {handoffMeetUrl && (
+              <a
+                href={handoffMeetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-md bg-teal-500/25 border border-teal-400/40 text-teal-100 hover:bg-teal-500/40 font-semibold"
+              >
+                Open Google Meet
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setHandoffToast(null);
+                setHandoffMeetUrl(null);
+              }}
+              className="text-teal-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </span>
         </div>
       )}
 
@@ -530,7 +553,7 @@ export default function CallRoomPage() {
           userSpeaking={userSpeaking}
           persona={persona}
           orbState={orbState}
-          prospectLabel={participantRole === "team" ? memberName : prospectName || "You"}
+          prospectLabel={prospectLabel}
           humanJoined={humanJoined}
           viewMode={viewMode}
           onLkConnected={() => setLkConnected(true)}
@@ -541,7 +564,7 @@ export default function CallRoomPage() {
           lkScreenActive={lkScreenActive}
           roiCard={roiCard}
           onCloseRoi={() => setRoiCard(null)}
-          showCaptions={showCaptions}
+          showCaptions={false}
           latestCaption={latestCaption}
           showTextInput={showTextInput}
           inputText={inputText}
@@ -550,6 +573,21 @@ export default function CallRoomPage() {
           sending={sending}
           onSubmitMessage={() => void sendProspectMessage()}
         />
+
+        {showCaptions && (
+          <CallSidePanel
+            transcript={transcript}
+            interimSpeech={interimSpeech}
+            prospectLabel={prospectLabel}
+            persona={persona}
+            orbState={orbState}
+            humanJoined={humanJoined}
+            userSpeaking={userSpeaking}
+            micOn={micOn}
+            remotePeers={remotePeers}
+            onClose={() => setShowCaptions(false)}
+          />
+        )}
 
         <BrainViewPanel
           orbState={orbState}
