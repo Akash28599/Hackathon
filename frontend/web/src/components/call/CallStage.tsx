@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback } from "react";
-import { Send, Volume2 } from "lucide-react";
+import { useCallback, useEffect, useRef } from "react";
+import { Captions, MoreHorizontal, Send, Volume2 } from "lucide-react";
 import {
   LiveKitRoomBridge,
   type LiveKitParticipantSummary,
@@ -31,7 +31,10 @@ interface CallStageProps {
   roiCard: RoiOverlay | null;
   onCloseRoi: () => void;
   showCaptions: boolean;
-  latestCaption: TranscriptTurn | null;
+  captions: TranscriptTurn[];
+  callStartedAt: string | null;
+  elapsedSeconds: number;
+  onToggleCaptions: () => void;
   showTextInput: boolean;
   inputText: string;
   onInputChange: (val: string) => void;
@@ -46,12 +49,14 @@ function HumanVideoTile({
   prospectLabel,
   userSpeaking,
   compact = false,
+  dense = false,
 }: {
   camOn: boolean;
   camStream: MediaStream | null;
   prospectLabel: string;
   userSpeaking: boolean;
   compact?: boolean;
+  dense?: boolean;
 }) {
   const attachVideo = useCallback(
     (node: HTMLVideoElement | null) => {
@@ -62,13 +67,19 @@ function HumanVideoTile({
     [camStream]
   );
 
+  const sizeClass = !compact
+    ? "h-full min-h-[260px]"
+    : dense
+      ? "h-28 sm:h-32 lg:h-[124px] xl:h-[140px] shrink-0"
+      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[150px]";
+
   return (
     <div
       className={`relative rounded-2xl overflow-hidden bg-gradient-to-br from-[#191724] via-[#12111B] to-[#0D0D15] border transition-all duration-300 ${
         userSpeaking
           ? "border-[#9147FF]/80 shadow-[0_0_32px_rgba(145,71,255,0.28)]"
           : "border-white/[0.1]"
-      } ${compact ? "h-44 sm:h-48" : "h-full min-h-[260px]"}`}
+      } ${sizeClass}`}
     >
       {camOn && camStream ? (
         <video
@@ -106,11 +117,13 @@ function AgentVideoTile({
   orbState,
   humanJoined,
   compact = false,
+  dense = false,
 }: {
   persona: AgentPersona;
   orbState: OrbState;
   humanJoined: string | null;
   compact?: boolean;
+  dense?: boolean;
 }) {
   const isSpeaking = orbState === "speaking";
   const isThinking = orbState === "thinking";
@@ -122,6 +135,12 @@ function AgentVideoTile({
       ? "Ava (AI Account Exec)"
       : "MetaMate (AI Video Agent)";
 
+  const sizeClass = !compact
+    ? "h-full min-h-[260px]"
+    : dense
+      ? "h-28 sm:h-32 lg:h-[148px] xl:h-[168px] shrink-0"
+      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[150px]";
+
   return (
     <div
       className={`relative rounded-2xl overflow-hidden bg-[#12121C] border transition-all duration-300 ${
@@ -130,7 +149,7 @@ function AgentVideoTile({
             ? "border-teal-400/80 shadow-[0_0_36px_rgba(20,184,166,0.3)]"
             : "border-[#9147FF]/85 shadow-[0_0_36px_rgba(145,71,255,0.32)]"
           : "border-white/[0.1]"
-      } ${compact ? "h-44 sm:h-48" : "h-full min-h-[260px]"}`}
+      } ${sizeClass}`}
     >
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
@@ -189,35 +208,182 @@ function AgentVideoTile({
   );
 }
 
+const SPEAKER_META: Record<
+  string,
+  { label?: string; pill: string; border: string }
+> = {
+  prospect: {
+    label: "You",
+    pill: "bg-emerald-500/20 border-emerald-400/35 text-emerald-200",
+    border: "border-emerald-500/25",
+  },
+  ava: {
+    label: "Ava",
+    pill: "bg-teal-500/20 border-teal-400/35 text-teal-200",
+    border: "border-teal-500/25",
+  },
+  team: {
+    pill: "bg-sky-500/20 border-sky-400/35 text-sky-200",
+    border: "border-sky-500/25",
+  },
+  metamate: {
+    label: "MetaMate",
+    pill: "bg-[#9147FF]/25 border-[#9147FF]/45 text-[#E9C8FF]",
+    border: "border-[#9147FF]/30",
+  },
+};
+
+function getSpeakerMeta(role: string, speaker: string) {
+  const entry = SPEAKER_META[role] ?? SPEAKER_META.metamate;
+  return {
+    label: entry.label ?? (speaker || "Specialist"),
+    pill: entry.pill,
+    border: entry.border,
+  };
+}
+
+function formatDurationClock(totalSeconds: number): string {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatCaptionTimestamp(
+  turnTs: string | undefined,
+  callStartedAt: string | null,
+  fallbackElapsed: number
+): string {
+  const turnMs = turnTs ? Date.parse(turnTs) : NaN;
+  const startMs = callStartedAt ? Date.parse(callStartedAt) : NaN;
+  if (!Number.isNaN(turnMs) && !Number.isNaN(startMs)) {
+    return formatDurationClock((turnMs - startMs) / 1000);
+  }
+  return formatDurationClock(fallbackElapsed);
+}
+
+function RightCornerCaptionsPanel({
+  captions,
+  interimSpeech,
+  callStartedAt,
+  elapsedSeconds,
+  onToggleCaptions,
+}: {
+  captions: TranscriptTurn[];
+  interimSpeech: string;
+  callStartedAt: string | null;
+  elapsedSeconds: number;
+  onToggleCaptions: () => void;
+}) {
+  const endRef = useRef<HTMLDivElement | null>(null);
+  const visibleTurns = captions.slice(-8);
+  const lastTurn = visibleTurns[visibleTurns.length - 1];
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [visibleTurns.length, lastTurn?.text, interimSpeech]);
+
+  return (
+    <div
+      data-testid="live-captions-panel"
+      className="flex-1 min-h-[130px] rounded-2xl bg-[#11111B]/95 border border-[#9147FF]/35 shadow-[0_0_24px_rgba(145,71,255,0.14)] flex flex-col overflow-hidden"
+    >
+      <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          <span className="h-6 w-6 rounded-md bg-white/[0.06] border border-white/10 flex items-center justify-center">
+            <Captions className="h-3.5 w-3.5 text-[#C69AFF]" />
+          </span>
+          <span className="text-xs font-semibold text-white/95 tracking-tight">
+            Live Captions
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleCaptions}
+          title="Hide Live Captions"
+          aria-label="Hide Live Captions"
+          className="p-1 rounded-md text-white/45 hover:text-white hover:bg-white/[0.06] transition"
+        >
+          <MoreHorizontal className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+        {visibleTurns.length === 0 && !interimSpeech ? (
+          <div className="h-full min-h-[68px] rounded-xl bg-[#171724]/70 border border-white/[0.06] p-3 flex items-center justify-center text-center">
+            <p className="text-xs text-white/45">Live conversation captions will appear here.</p>
+          </div>
+        ) : (
+          <>
+            {visibleTurns.map((turn, idx) => {
+              const isLatest = !interimSpeech && idx === visibleTurns.length - 1;
+              const style = getSpeakerMeta(turn.role, turn.speaker);
+              const clock = formatCaptionTimestamp(turn.ts, callStartedAt, elapsedSeconds);
+              return (
+                <div
+                  key={`${turn.ts}-${idx}`}
+                  className={`rounded-xl border p-3 transition-opacity ${
+                    isLatest
+                      ? `bg-[#191928] ${style.border} opacity-100`
+                      : "bg-[#151522]/75 border-white/[0.06] opacity-65 hover:opacity-100"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <span
+                      className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold leading-none ${style.pill}`}
+                    >
+                      {style.label}
+                    </span>
+                    <span className="text-[11px] font-mono text-white/45">{clock}</span>
+                  </div>
+                  <p className="text-xs sm:text-[13px] text-white/95 leading-relaxed break-words">
+                    {turn.text}
+                  </p>
+                </div>
+              );
+            })}
+
+            {interimSpeech && (
+              <div className="rounded-xl bg-[#191928] border border-emerald-500/35 p-3">
+                <div className="flex items-center gap-2 mb-1.5">
+                  <span className="px-2 py-0.5 rounded-md border border-emerald-400/35 bg-emerald-500/20 text-[11px] font-semibold text-emerald-200 leading-none inline-flex items-center gap-1.5">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    You
+                  </span>
+                  <span className="text-[11px] font-mono text-emerald-300/75">
+                    {formatDurationClock(elapsedSeconds)}
+                  </span>
+                </div>
+                <p className="text-xs sm:text-[13px] text-white/95 leading-relaxed break-words">
+                  {interimSpeech}
+                </p>
+              </div>
+            )}
+          </>
+        )}
+        <div ref={endRef} />
+      </div>
+    </div>
+  );
+}
+
 function CaptionBar({
   interimSpeech,
   latestCaption,
-  compact = false,
 }: {
   interimSpeech: string;
   latestCaption: TranscriptTurn | null;
-  compact?: boolean;
 }) {
   if (!interimSpeech && !latestCaption) return null;
   const isUserTurn = Boolean(interimSpeech) || latestCaption?.role === "prospect";
   const speakerLabel = interimSpeech
     ? "You"
-    : latestCaption?.role === "prospect"
-      ? "You"
-      : latestCaption?.role === "ava"
-        ? "Ava"
-        : latestCaption?.role === "team"
-          ? latestCaption.speaker || "Specialist"
-          : "MetaMate";
+    : latestCaption
+      ? getSpeakerMeta(latestCaption.role, latestCaption.speaker).label
+      : "MetaMate";
 
   return (
-    <div
-      className={
-        compact
-          ? "pointer-events-none absolute bottom-3 left-3 right-3 mx-auto max-w-2xl z-10"
-          : "pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,640px)] z-10"
-      }
-    >
+    <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,640px)] z-10">
       <div className="rounded-xl bg-black/80 border border-white/[0.14] px-4 py-2 backdrop-blur-md shadow-xl text-center max-h-32 overflow-y-auto">
         {interimSpeech ? (
           <p className="text-xs sm:text-sm text-white/95 leading-snug">
@@ -264,7 +430,10 @@ export function CallStage({
   roiCard,
   onCloseRoi,
   showCaptions,
-  latestCaption,
+  captions,
+  callStartedAt,
+  elapsedSeconds,
+  onToggleCaptions,
   showTextInput,
   inputText,
   onInputChange,
@@ -273,6 +442,7 @@ export function CallStage({
   onSubmitMessage,
 }: CallStageProps) {
   const showProductStage = viewMode === "demo" && Boolean(screenB64 && !lkScreenActive);
+  const latestCaption = captions.length ? captions[captions.length - 1] : null;
 
   return (
     <section className="relative flex-1 min-h-0 flex flex-col gap-3">
@@ -357,30 +527,40 @@ export function CallStage({
                   </p>
                 </div>
               )}
-
-              {showCaptions && (
-                <CaptionBar
-                  interimSpeech={interimSpeech}
-                  latestCaption={latestCaption}
-                  compact
-                />
-              )}
             </div>
 
-            <div className="lg:col-span-3 flex flex-row lg:flex-col gap-3 min-h-0 justify-center">
-              <AgentVideoTile
-                persona={persona}
-                orbState={orbState}
-                humanJoined={humanJoined}
-                compact
-              />
-              <HumanVideoTile
-                camOn={camOn}
-                camStream={camStream}
-                prospectLabel={prospectLabel}
-                userSpeaking={userSpeaking}
-                compact
-              />
+            <div className="lg:col-span-3 flex flex-col gap-2.5 min-h-0">
+              <div
+                className={`grid grid-cols-2 lg:flex lg:flex-col gap-2.5 ${
+                  showCaptions ? "shrink-0" : "lg:flex-1 min-h-0"
+                }`}
+              >
+                <AgentVideoTile
+                  persona={persona}
+                  orbState={orbState}
+                  humanJoined={humanJoined}
+                  compact
+                  dense={showCaptions}
+                />
+                <HumanVideoTile
+                  camOn={camOn}
+                  camStream={camStream}
+                  prospectLabel={prospectLabel}
+                  userSpeaking={userSpeaking}
+                  compact
+                  dense={showCaptions}
+                />
+              </div>
+
+              {showCaptions && (
+                <RightCornerCaptionsPanel
+                  captions={captions}
+                  interimSpeech={interimSpeech}
+                  callStartedAt={callStartedAt}
+                  elapsedSeconds={elapsedSeconds}
+                  onToggleCaptions={onToggleCaptions}
+                />
+              )}
             </div>
           </div>
         )}

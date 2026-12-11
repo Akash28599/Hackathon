@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { UserPlus } from "lucide-react";
 import type { AgentPersona, OrbState } from "@/components/orb/MetaMateOrb";
@@ -45,6 +45,7 @@ export default function CallRoomPage() {
   const [camOn, setCamOn] = useState(false);
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [callStartedAt, setCallStartedAt] = useState<string | null>(null);
   const [prospectName, setProspectName] = useState("You");
   const [inputText, setInputText] = useState("");
   const [sending, setSending] = useState(false);
@@ -186,6 +187,7 @@ export default function CallRoomPage() {
           intent_score: number;
           current_page: string;
           prospect_name?: string;
+          started_at?: string;
         };
         setMode(callRec.mode);
         setLanguage(callRec.language || "en-NG");
@@ -193,6 +195,7 @@ export default function CallRoomPage() {
         setIntentScore(callRec.intent_score ?? 35);
         setCurrentPage(callRec.current_page || "/dashboard");
         if (callRec.prospect_name) setProspectName(callRec.prospect_name);
+        if (callRec.started_at) setCallStartedAt(callRec.started_at);
         const list = data.transcript ?? [];
         setTranscript(list);
         if (data.latest_frame_b64) setScreenB64(data.latest_frame_b64);
@@ -301,6 +304,7 @@ export default function CallRoomPage() {
             }
           }
           if (typeof st.language === "string") setLanguage(st.language);
+          if (typeof st.started_at === "string") setCallStartedAt(st.started_at);
           if (typeof st.intent_score === "number") setIntentScore(st.intent_score);
           if (typeof st.active_agent === "string") setPersona(st.active_agent as AgentPersona);
           if (typeof data.latest_frame_b64 === "string") setScreenB64(data.latest_frame_b64);
@@ -483,11 +487,6 @@ export default function CallRoomPage() {
     }
   }
 
-  const latestCaption = useMemo(
-    () => (transcript.length ? transcript[transcript.length - 1] : null),
-    [transcript]
-  );
-
   return (
     <div className="h-screen overflow-hidden bg-[#090910] bg-[radial-gradient(ellipse_at_top_left,_rgba(145,71,255,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(198,154,255,0.12),_transparent_55%)] text-white flex flex-col">
       <CallHeader
@@ -542,7 +541,10 @@ export default function CallRoomPage() {
           roiCard={roiCard}
           onCloseRoi={() => setRoiCard(null)}
           showCaptions={showCaptions}
-          latestCaption={latestCaption}
+          captions={transcript}
+          callStartedAt={callStartedAt}
+          elapsedSeconds={elapsedSeconds}
+          onToggleCaptions={() => setShowCaptions((v) => !v)}
           showTextInput={showTextInput}
           inputText={inputText}
           onInputChange={setInputText}
