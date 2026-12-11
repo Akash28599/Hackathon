@@ -31,9 +31,9 @@ export default function LandingPage() {
           }
         />
         <TrustedLogos />
-        <FeaturesSection />
-        <HowItWorksAndDashboard />
-        <IntegrationsAndTestimonials />
+        {/* <FeaturesSection /> */}
+        {/* <HowItWorksAndDashboard /> */}
+        {/* <IntegrationsAndTestimonials /> */}
         <PricingAndFooter
           onSelectPlan={(plan) =>
             openDemoModal(`Explore how MetaMate supports your ${plan} workspace goals live.`)
