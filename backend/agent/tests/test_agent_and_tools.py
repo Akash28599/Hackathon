@@ -717,6 +717,20 @@ async def test_interpreter_mode_english_prospect_stays_quiet_and_tts_warning() -
     turn_en = await sess_en.handle_prospect_message("Tell me about pricing")
     assert turn_en.get("quiet_mode") is True
 
+    # Switching to Hindi while human is already joined activates Interpreter Mode
+    await sess_en.executor.execute("set_language", {"code": "hi"})
+    assert sess_en.state.interpreter_mode is True
+    mid_switch = await sess_en.handle_prospect_message("मुझे प्राइसिंग बताइए")
+    assert mid_switch.get("interpreter") is True
+    assert mid_switch.get("audience") == "team"
+    await sess_en.executor.execute("set_language", {"code": "en-NG"})
+    assert sess_en.state.interpreter_mode is False
+
+    # Also auto-activates if prospect suddenly speaks Hindi while teammate is in quiet mode
+    auto_switch = await sess_en.handle_prospect_message("नमस्ते मुझे मदद चाहिए")
+    assert sess_en.state.interpreter_mode is True
+    assert auto_switch.get("interpreter") is True
+
     # 2. Missing Spitch key for Yoruba delivers captions only + single tts_unavailable warning
     yo_cfg = AgentConfig(
         mock_mode="auto",

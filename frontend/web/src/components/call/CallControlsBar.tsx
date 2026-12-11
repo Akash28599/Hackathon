@@ -57,7 +57,7 @@ export function CallControlsBar({
   const [humanMenuOpen, setHumanMenuOpen] = useState(false);
 
   return (
-    <footer className="h-16 shrink-0 px-4 flex items-center justify-center bg-transparent">
+    <footer className="h-14 shrink-0 px-4 flex items-center justify-center bg-transparent">
       <div className="rounded-full bg-[#151520]/95 border border-white/[0.14] px-3 py-1.5 flex items-center gap-1.5 sm:gap-2 shadow-[0_14px_40px_rgba(0,0,0,0.65)] backdrop-blur-xl">
         <button
           type="button"

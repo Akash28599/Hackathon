@@ -716,6 +716,29 @@ class DemoToolExecutor:
         self.state.prospect["language"] = norm
         payload = {"code": norm, "label": LANGUAGE_LABELS.get(norm, norm)}
         await self.bus.emit("language.switched", payload)
+        if self.state.active_agent == "human":
+            is_english = norm in {"en-IN", "en-NG", "en"}
+            if not is_english and not self.state.interpreter_mode:
+                self.state.interpreter_mode = True
+                await self.bus.emit(
+                    "interpreter.started",
+                    {
+                        "prospect_lang": norm,
+                        "team_lang": self.state.team_language,
+                        "member_name": str((self.state.owner or {}).get("name") or "Teammate"),
+                        "member_role": str((self.state.owner or {}).get("role") or "Sales"),
+                    },
+                )
+            elif is_english and self.state.interpreter_mode:
+                self.state.interpreter_mode = False
+                await self.bus.emit(
+                    "interpreter.toggled",
+                    {
+                        "enabled": False,
+                        "prospect_lang": norm,
+                        "team_lang": self.state.team_language,
+                    },
+                )
         return payload
 
     async def _set_voice(self, gender: str) -> dict[str, Any]:

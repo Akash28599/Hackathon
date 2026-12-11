@@ -416,6 +416,39 @@ class ConversationSession:
             )
         )
 
+        # If a teammate is already on the call and the prospect switches to a non-English language,
+        # auto-activate Interpreter Mode and translate this utterance right away.
+        if (
+            self.state.active_agent == "human"
+            and not self.state.interpreter_mode
+            and role_norm == "prospect"
+            and record_prospect_turn
+            and scripted is None
+            and not wake_ai
+        ):
+            detected_human_lang = detect_utterance_language(text, current_lang=self.state.language)
+            if detected_human_lang and detected_human_lang not in _ENGLISH_CODES:
+                self.state.language = detected_human_lang
+                self.state.prospect["language"] = detected_human_lang
+                await self.bus.emit(
+                    "language.switched",
+                    {
+                        "code": detected_human_lang,
+                        "label": LANGUAGE_LABELS.get(detected_human_lang, detected_human_lang),
+                        "auto_detected": True,
+                    },
+                )
+                self.state.interpreter_mode = True
+                await self.bus.emit(
+                    "interpreter.started",
+                    {
+                        "prospect_lang": detected_human_lang,
+                        "team_lang": self.state.team_language,
+                        "member_name": str((self.state.owner or {}).get("name") or "Teammate"),
+                        "member_role": str((self.state.owner or {}).get("role") or "Sales"),
+                    },
+                )
+
         # Interpreter mode: live two-way translation when a non-English prospect meets an English teammate
         if self.state.interpreter_mode and not wake_ai:
             return await self._interpret_turn(

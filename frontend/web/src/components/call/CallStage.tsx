@@ -82,10 +82,10 @@ function HumanVideoTile({
   );
 
   const sizeClass = !compact
-    ? "h-full min-h-[260px]"
+    ? "h-full min-h-[240px]"
     : dense
-      ? "h-28 sm:h-32 lg:h-[124px] xl:h-[140px] shrink-0"
-      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[150px]";
+      ? "h-24 sm:h-28 lg:h-[104px] xl:h-[132px] shrink-0"
+      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[140px]";
 
   return (
     <div
@@ -150,10 +150,10 @@ function AgentVideoTile({
       : "MetaMate (AI Video Agent)";
 
   const sizeClass = !compact
-    ? "h-full min-h-[260px]"
+    ? "h-full min-h-[240px]"
     : dense
-      ? "h-28 sm:h-32 lg:h-[148px] xl:h-[168px] shrink-0"
-      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[150px]";
+      ? "h-24 sm:h-28 lg:h-[120px] xl:h-[156px] shrink-0"
+      : "h-40 sm:h-44 lg:flex-1 lg:min-h-[140px]";
 
   return (
     <div
@@ -334,7 +334,7 @@ function RightCornerCaptionsPanel({
   return (
     <div
       data-testid="live-captions-panel"
-      className="flex-1 min-h-[130px] rounded-2xl bg-[#11111B]/95 border border-[#9147FF]/35 shadow-[0_0_24px_rgba(145,71,255,0.14)] flex flex-col overflow-hidden"
+      className="flex-1 min-h-[96px] rounded-2xl bg-[#11111B]/95 border border-[#9147FF]/35 shadow-[0_0_24px_rgba(145,71,255,0.14)] flex flex-col overflow-hidden"
     >
       <div className="px-3.5 py-2.5 border-b border-white/[0.07] flex items-center justify-between shrink-0">
         <div className="flex items-center gap-2">
