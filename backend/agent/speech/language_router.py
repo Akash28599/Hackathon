@@ -46,39 +46,60 @@ _YORUBA_CHARS_RE = re.compile(r"[ẹọṣẸỌṢńŃ]|gbọ́|káàrọ̀|bá
 _IGBO_CHARS_RE = re.compile(r"[ịụṅỊỤṄ]")
 _HAUSA_CHARS_RE = re.compile(r"[ɓɗƙƴƁƊƘƳ]")
 
+def _switch_to(lang: str, extra_prefix: str = "") -> str:
+    """A request to use ``lang``: "speak / switch to / continue in Yoruba", or "... in Yoruba"
+    ending the sentence. A language merely named mid-sentence ("support for Yoruba speakers",
+    "for Hausa customers") is not a switch.
+    """
+    prefixes = "in|to" + (f"|{extra_prefix}" if extra_prefix else "")
+    return (
+        r"(?:speak|reply|talk|continue|answer|respond|explain|switch(?:\s+to)?|change\s+to)"
+        rf"\s+(?:(?:in|to|with\s+me\s+in)\s+)?{lang}\b"
+        rf"|\b(?:{prefixes})\s+{lang}(?=\s*(?:please|abeg|biko|now|too)?\s*[.!?]*\s*$)"
+    )
+
+
 _LANGUAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "hi",
         re.compile(
-            r"\b(?:namaste|namaskar|kaise\s+hai|kya\s+hai|kitna\s+hai|batao|dikhao|samjhao|kripya|chahiye|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?)\s+hindi)\b",
+            r"\b(?:namaste|namaskar|kaise\s+hai|kya\s+hai|kitna\s+hai|batao|dikhao|samjhao|kripya|chahiye)\b"
+            rf"|{_switch_to('hindi')}",
             re.IGNORECASE,
         ),
     ),
     (
         "yo",
         re.compile(
-            r"\b(?:bawo\s+ni|e\s+kaaro|e\s+kaabo|se\s+o\s+le|mo\s+fe|fi\s+han\s+mi|jowo|odabo|o\s+se|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|n[ií])\s+yor[uù]b[aá])\b",
+            r"\b(?:bawo\s+ni|e\s+kaaro|e\s+kaabo|se\s+o\s+le|mo\s+fe|fi\s+han\s+mi|jowo|odabo|o\s+se|n[ií]\s+yor[uù]b[aá])\b"
+            rf"|{_switch_to('yor[uù]b[aá]')}",
             re.IGNORECASE,
         ),
     ),
     (
         "ig",
         re.compile(
-            r"\b(?:kedu|ndewo|biko|daalu|nnoo|imela|gosi\s+m|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|asụsụ)\s+igbo)\b",
+            r"\b(?:kedu|ndewo|biko|daalu|nnoo|imela|gosi\s+m|asụsụ\s+igbo)\b"
+            rf"|{_switch_to('igbo')}",
             re.IGNORECASE,
         ),
     ),
     (
         "ha",
         re.compile(
-            r"\b(?:sannu|ina\s+kwana|yaya\s+aiki|barka\s+da|nagode|nuna\s+mini|don\s+allah|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|a)\s+hausa)\b",
+            r"\b(?:sannu|ina\s+kwana|yaya\s+aiki|barka\s+da|nagode|nuna\s+mini|don\s+allah)\b"
+            rf"|{_switch_to('hausa', extra_prefix='a')}",
             re.IGNORECASE,
         ),
     ),
     (
         "pcm",
         re.compile(
-            r"\b(?:abeg|wetin|how\s+far|no\s+wahala|dey\s+work|na\s+how\s+much|make\s+i|make\s+we|wan\s+see|wan\s+check|sharp\s+sharp|una|dis\s+app|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?)\s+pidgin)\b",
+            # "How far" only as the Pidgin greeting, not "how far back does reporting go?"
+            r"\b(?:abeg|wetin|no\s+wahala|dey\s+work|na\s+how\s+much|make\s+i|make\s+we|wan\s+see"
+            r"|wan\s+check|sharp\s+sharp|una|dis\s+app)\b"
+            r"|\bhow\s+far\b(?=\s*(?:[,!?.]|$|o\b|boss\b|my\s+guy\b|bros?\b|sis\b))"
+            rf"|{_switch_to('pidgin')}",
             re.IGNORECASE,
         ),
     ),
@@ -102,10 +123,11 @@ def detect_utterance_language(text: str, *, current_lang: str = "en-IN") -> str 
     detected: str | None = None
     if _DEVANAGARI_RE.search(clean):
         detected = "hi"
+    elif _IGBO_CHARS_RE.search(clean):
+        # Before Yoruba: Igbo also writes ọ, but ị / ụ / ṅ are Igbo only.
+        detected = "ig"
     elif _YORUBA_CHARS_RE.search(clean):
         detected = "yo"
-    elif _IGBO_CHARS_RE.search(clean):
-        detected = "ig"
     elif _HAUSA_CHARS_RE.search(clean):
         detected = "ha"
     else:
@@ -145,10 +167,10 @@ def deepgram_tts_model_for(persona: str = "metamate", voice_gender: str = "femal
 
 
 def sarvam_speaker_for(persona: str = "metamate", voice_gender: str = "female") -> str:
-    """Return Sarvam AI Bulbul Hindi speaker matching requested gender."""
+    """Return a Sarvam Bulbul v3 Hindi speaker for the persona and gender (v1 voices are retired)."""
     if normalize_voice_gender(voice_gender) == "male":
-        return "arvind" if persona == "metamate" else "amol"
-    return "meera"
+        return "rahul" if persona == "metamate" else "aditya"
+    return "priya" if persona == "metamate" else "neha"
 
 
 def detect_voice_gender_preference(text: str, *, current_gender: str = "female") -> str | None:

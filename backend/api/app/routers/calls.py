@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -583,20 +582,26 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 )
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
+            elif msg_type == "prospect.speaking":
+                session.note_prospect_speaking()
             elif msg_type == "remote.click":
-                asyncio.create_task(
+                rt._spawn(
                     session.handle_remote_click(
                         int(msg.get("x", 0)),
                         int(msg.get("y", 0)),
                     )
                 )
             elif msg_type == "human.request":
-                await session.executor.execute(
-                    "request_human",
-                    {
-                        "role": str(msg.get("role", "sales")),
-                        "reason": str(msg.get("reason", "Prospect clicked Talk to a Human")),
-                    },
+                # Notifying a teammate can take seconds (webhooks, calendar): run it apart so
+                # this socket keeps handling barge-in cancels and clicks meanwhile.
+                rt._spawn(
+                    session.executor.execute(
+                        "request_human",
+                        {
+                            "role": str(msg.get("role", "sales")),
+                            "reason": str(msg.get("reason", "Prospect clicked Talk to a Human")),
+                        },
+                    )
                 )
     except WebSocketDisconnect:
         rt.call_sockets.get(call_id, set()).discard(websocket)

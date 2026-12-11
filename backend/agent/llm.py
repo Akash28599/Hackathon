@@ -941,18 +941,24 @@ class LLMRouter:
         loop_id = id(asyncio.get_running_loop())
 
         if self._anthropic_client is None or self._anthropic_loop_id != loop_id:
+            # The SDK default waits up to 10 minutes: a stalled request would leave the live
+            # call silent instead of falling back to the next provider.
+            limits: dict[str, Any] = {"timeout": 20.0, "max_retries": 1}
             if azure_key and azure_url:
                 foundry_cls = getattr(anthropic, "AsyncAnthropicFoundry", None)
                 if foundry_cls is not None:
-                    self._anthropic_client = foundry_cls(api_key=azure_key, base_url=azure_url)
+                    self._anthropic_client = foundry_cls(
+                        api_key=azure_key, base_url=azure_url, **limits
+                    )
                 else:
                     self._anthropic_client = anthropic.AsyncAnthropic(
                         api_key=azure_key,
                         base_url=azure_url,
                         default_headers={"api-key": azure_key},
+                        **limits,
                     )
             else:
-                self._anthropic_client = anthropic.AsyncAnthropic(api_key=direct_key)
+                self._anthropic_client = anthropic.AsyncAnthropic(api_key=direct_key, **limits)
             self._anthropic_loop_id = loop_id
 
         client = self._anthropic_client

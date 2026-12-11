@@ -178,12 +178,15 @@ def check_free_busy_and_maybe_book(
             .astimezone(lagos)
             .replace(minute=30, second=0, microsecond=0)
         )
+        # No calendar API: nothing is booked and no invite is sent. Offer a PROPOSED time
+        # that a teammate must confirm, never a "booked" slot (honest-selling rule).
         return {
             "mode": "mock",
             "is_free_now": False,
             "calendar_id": cal_id,
-            "booked_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
-            "invite_sent_to": prospect_email or "prospect",
+            "booked_slot": None,
+            "calendar_booked": False,
+            "proposed_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
         }
 
     try:
@@ -240,6 +243,7 @@ def check_free_busy_and_maybe_book(
             "is_free_now": False,
             "calendar_id": cal_id,
             "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+            "calendar_booked": True,  # a real Google Calendar event was created
             "event_link": created.get("htmlLink"),
         }
     except Exception as exc:
@@ -427,6 +431,7 @@ def check_team_calendars_and_route(
                         "is_free_now": False,
                         "calendar_id": chosen_cal,
                         "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+                        "calendar_booked": True,  # a real Google Calendar event was created
                         "event_link": created.get("htmlLink"),
                         "checked_candidates": checked,
                     }
@@ -466,14 +471,17 @@ def check_team_calendars_and_route(
     next_slot = (
         (now + timedelta(minutes=45)).astimezone(lagos).replace(minute=30, second=0, microsecond=0)
     )
+    # Roster only: no calendar event exists and no invite is sent, so this is a PROPOSED
+    # time for the teammate to confirm, not a booking.
     return {
         "member": fallback_member,
         "mode": "mock",
         "calendar_mode": "team_roster",
         "is_free_now": False,
         "calendar_id": _member_calendar_id(fallback_member, cfg),
-        "booked_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
-        "invite_sent_to": prospect_email or "prospect",
+        "booked_slot": None,
+        "calendar_booked": False,
+        "proposed_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
         "checked_candidates": checked,
     }
 

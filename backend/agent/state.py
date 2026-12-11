@@ -11,13 +11,23 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?<!\w)(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
+_PHONE_RE = re.compile(r"(?<![\w₦$₹])(?:\+?\d[\d\s\-().]{7,}\d)(?!\w)")
+_DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _mask_phone(match: re.Match[str]) -> str:
+    """Phone numbers have 10-15 digits; dates, booked times and Naira amounts stay readable."""
+    candidate = match.group(0)
+    digits = sum(ch.isdigit() for ch in candidate)
+    if digits < 10 or digits > 15 or _DATE_RE.search(candidate):
+        return candidate
+    return "[phone-redacted]"
 
 
 def mask_pii(text: str, extra_secrets: list[str] | None = None) -> str:
     """Mask email addresses, phone numbers, and any known credential strings."""
     masked = _EMAIL_RE.sub("[email-redacted]", text)
-    masked = _PHONE_RE.sub("[phone-redacted]", masked)
+    masked = _PHONE_RE.sub(_mask_phone, masked)
     if extra_secrets:
         for secret in extra_secrets:
             if secret and len(secret) >= 4:

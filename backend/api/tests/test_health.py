@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from typing import Any
 
 import httpx
@@ -174,6 +175,11 @@ async def test_health_endpoint_returns_503_when_disconnected(sample_settings: Se
     assert "secretpass" not in resp.text
 
 
+# Talks to the real Supabase database: opt-in only (METAMATE_LIVE_TESTS=1).
+@pytest.mark.skipif(
+    os.environ.get("METAMATE_LIVE_TESTS") != "1",
+    reason="live DB test; set METAMATE_LIVE_TESTS=1 to run",
+)
 async def test_live_supabase_health_endpoint() -> None:
     live_settings = Settings()
     if not live_settings.database_url.get_secret_value():

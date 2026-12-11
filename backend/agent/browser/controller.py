@@ -32,6 +32,14 @@ logger = logging.getLogger(__name__)
 FrameCallback = Callable[[str], Awaitable[None]]  # receives base64-encoded JPEG frame
 
 
+def _origin(url: str) -> str:
+    """scheme://host[:port] in lower case, or "" for non-http(s) URLs."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return f"{parsed.scheme}://{parsed.netloc}".lower()
+
+
 class BrowserController:
     """Controls a 1280x720 Chromium page, pre-logs into DEMO_APP_URL, and streams screencasts."""
 
@@ -119,13 +127,19 @@ class BrowserController:
         base = self.base_url.rstrip("/")
         if not base:
             return False
-        orbit_base = self.config.demo_app_url.rstrip("/")
-        is_orbit_sandbox = base == orbit_base
+        # DEMO_USER / DEMO_PASS belong to the DEMO_APP_URL sandbox only. They are typed solely
+        # when both the configured base AND the page actually loaded share that exact origin
+        # (scheme + host + port), so a redirect or an external site never receives them.
+        demo_origin = _origin(self.config.demo_app_url)
+        is_orbit_sandbox = bool(demo_origin) and _origin(base) == demo_origin
         try:
             if is_orbit_sandbox:
-                await self._page.goto(f"{base}/login", wait_until="domcontentloaded", timeout=8000)
+                login_url = f"{self.config.demo_app_url.rstrip('/')}/login"
+                await self._page.goto(login_url, wait_until="domcontentloaded", timeout=8000)
                 email_loc = self._page.get_by_test_id("login-email")
-                if await email_loc.is_visible(timeout=2000):
+                if _origin(self._page.url) == demo_origin and await email_loc.is_visible(
+                    timeout=2000
+                ):
                     await email_loc.fill(self.demo_user)
                     # Secret stays exclusively inside Playwright fill; never logged or sent to LLM.
                     await self._page.get_by_test_id("login-password").fill(self.demo_pass)
@@ -146,19 +160,10 @@ class BrowserController:
                     self.bot_blocked = True
                     logger.warning("Target site %s appears protected by anti-bot challenge", base)
                     return False
-                if self.demo_user and self.demo_pass:
-                    pwd_loc = self._page.locator('input[type="password"]:visible').first
-                    if await pwd_loc.is_visible(timeout=800):
-                        usr_loc = self._page.locator(
-                            'input[type="email"]:visible, input[type="text"]:visible'
-                        ).first
-                        if await usr_loc.is_visible(timeout=800):
-                            await usr_loc.fill(self.demo_user)
-                        await pwd_loc.fill(self.demo_pass)
-                        submit_loc = self._page.locator('button[type="submit"]:visible').first
-                        if await submit_loc.is_visible(timeout=800):
-                            await submit_loc.click(timeout=3500)
-                            await self._page.wait_for_load_state("domcontentloaded", timeout=3500)
+                # Other origins are browsed as public visitors: credentials are never auto-filled
+                # on them (the old generic password-field fill posted demo creds to third parties).
+                if self.demo_user or self.demo_pass:
+                    logger.info("Not auto-filling credentials on non-sandbox origin %s", base)
             await self._dismiss_banners()
             await self._page.wait_for_timeout(120)
             self.current_page = urlparse(self._page.url).path or "/"
@@ -354,13 +359,19 @@ class BrowserController:
                 const raw = document.elementFromPoint(px, py);
                 if (!raw) return null;
                 const el = raw.closest("button, a, input, select, textarea, [role='button'], [data-testid]") || raw;
-                const text = (el.innerText || el.value || el.getAttribute("placeholder") || "").trim().slice(0, 80);
-                const aria = (el.getAttribute("aria-label") || "").trim();
+                const tag = (el.tagName || "").toLowerCase();
+                const isField = ["input", "select", "textarea"].includes(tag);
+                // Never read el.value: a typed password / email must not reach labels, logs or the LLM.
+                const fieldLabel = isField
+                    ? ((el.labels && el.labels[0] && el.labels[0].innerText) || el.getAttribute("placeholder") || el.getAttribute("name") || "")
+                    : "";
+                const text = (isField ? fieldLabel : (el.innerText || "")).replace(/\\s+/g, " ").trim().slice(0, 80);
+                const aria = (el.getAttribute("aria-label") || "").trim().slice(0, 80);
+                const title = (el.getAttribute("title") || "").trim().slice(0, 80);
                 const testid = (el.getAttribute("data-testid") || "").trim();
                 const href = (el.getAttribute("href") || "").trim();
-                const tag = (el.tagName || "").toLowerCase();
                 const interactive = ["button", "a", "input", "select", "textarea"].includes(tag) || el.getAttribute("role") === "button" || Boolean(testid);
-                return {tag, text, aria, testid, href, interactive};
+                return {tag, text, aria, title, testid, href, interactive};
             }""",
             [cx, cy],
         )
@@ -369,12 +380,16 @@ class BrowserController:
         testid = ""
         interactive = False
         href = ""
+        aria = ""
+        title = ""
         if isinstance(hit, dict):
             tag = str(hit.get("tag") or "")
             testid = str(hit.get("testid") or "")
             href = str(hit.get("href") or "")
+            aria = str(hit.get("aria") or "")
+            title = str(hit.get("title") or "")
             interactive = bool(hit.get("interactive"))
-            label = str(hit.get("text") or hit.get("aria") or testid or "").strip()
+            label = str(hit.get("text") or aria or title or testid or "").strip()
 
         if href and href.startswith(("http://", "https://")) and not is_same_origin(href, self.base_url):
             return {
@@ -385,7 +400,13 @@ class BrowserController:
                 "current_page": prev_path,
             }
 
-        guard = check_action_allowed(f"{label} {testid}".strip(), safe=False, require_label=False)
+        # Guard every accessible name of the control, not just its visible text: icon-only
+        # buttons (title="Delete") and links (href="/logout") carry intent in these attributes.
+        guard = check_action_allowed(
+            " ".join(p for p in (label, aria, title, testid, href) if p),
+            safe=False,
+            require_label=False,
+        )
         if not guard.allowed:
             await self.capture_snapshot_b64()
             return {

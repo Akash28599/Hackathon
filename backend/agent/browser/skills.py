@@ -16,8 +16,31 @@ from .highlight import clear_highlight, highlight_locator, type_human_text
 
 StepEventHook = Callable[[dict[str, Any]], Awaitable[None]]
 FrameHook = Callable[[], Awaitable[Any]]
+# Speaks one step's line and returns how long it plays. It may also have a ``prefetch(text)``
+# method that starts synthesizing a later step's line while the current one is spoken.
 StepSpeakHook = Callable[[str], Awaitable[float]]
 CancelCheck = Callable[[], bool]
+
+# Longest a step waits for its line to finish playing before the next step starts.
+_MAX_STEP_SPEECH_WAIT_SEC = 10.0
+
+
+def _spoken_value(value: str) -> str:
+    """Say a typed amount the way a person would: 2400000 -> "2.4 million"."""
+    digits = value.replace(",", "").strip()
+    if not digits.isdigit() or len(digits) < 4:
+        return value
+    amount = int(digits)
+    if amount >= 1_000_000:
+        return f"{amount / 1_000_000:.2f}".rstrip("0").rstrip(".") + " million"
+    return f"{amount:,}"
+
+
+def _step_guidance(step: dict[str, Any], idx: int, spoken_idx: int, total: int) -> str:
+    """The spoken line for step ``idx`` (1-based) when it is the ``spoken_idx``-th line of ``total``."""
+    action = str(step.get("action", "click")).lower()
+    caption = str(step.get("say") or f"Step {idx}: {action}")
+    return _format_step_guidance(action, caption, str(step.get("value", "")), spoken_idx, total)
 
 
 def _format_step_guidance(action: str, caption: str, value: str, idx: int, total: int) -> str:
@@ -62,7 +85,7 @@ def _format_step_guidance(action: str, caption: str, value: str, idx: int, total
         and value.lower() not in spoken.lower()
         and len(value) <= 28
     ):
-        spoken = f"{spoken} — I'll enter {value} here"
+        spoken = f"{spoken} — I'll enter {_spoken_value(value)} here"
     return f"{spoken}."
 
 
@@ -171,7 +194,7 @@ async def _run_target_step(
         remaining = spoken_sec - (time.monotonic() - step_t0)
         if remaining > 0.15:
             kept_going = await _wait_with_cancel(
-                min(remaining, 4.2),
+                min(remaining, _MAX_STEP_SPEECH_WAIT_SEC),
                 is_cancelled=is_cancelled,
                 on_frame=on_frame,
             )
@@ -254,6 +277,33 @@ async def execute_feature_skill(
     current_path = urlparse(page.url).path or "/"
     multi_step_sync = len(steps) > 1 and on_step_speak is not None
     spoken_idx = 0
+    prefetch = getattr(on_step_speak, "prefetch", None) if multi_step_sync else None
+
+    def _prefetch_line(step_idx: int, as_spoken_idx: int, total: int) -> None:
+        """Start synthesizing step ``step_idx``'s line now so it is ready when its turn comes."""
+        if prefetch is None or not 1 <= step_idx <= len(steps):
+            return
+        upcoming = steps[step_idx - 1]
+        if str(upcoming.get("action", "click")).lower() == "goto":
+            return
+        prefetch(_step_guidance(upcoming, step_idx, as_spoken_idx, total))
+
+    if prefetch is not None:
+        # The first spoken line; a leading menu click is skipped when its page is already open.
+        lead = steps[0]
+        lead_testid = str(dict(lead.get("target") or {}).get("testid") or "")
+        lead_path = str(lead.get("expect_path") or "") or (
+            str(feature.get("page") or "") if lead_testid.startswith("nav-") else ""
+        )
+        first = (
+            2
+            if str(lead.get("action", "click")).lower() == "click"
+            and lead_testid.startswith("nav-")
+            and lead_path
+            and current_path == lead_path
+            else 1
+        )
+        _prefetch_line(first, 1, len(steps) - first + 1)
 
     for idx, step in enumerate(steps, start=1):
         if is_cancelled and is_cancelled():
@@ -314,9 +364,10 @@ async def execute_feature_skill(
             step_spoken_already = True
             spoken_idx += 1
             remaining_steps = len(steps) - _idx + 1
-            guidance = _format_step_guidance(
-                _action, _caption, _val, spoken_idx, spoken_idx + remaining_steps - 1
-            )
+            total = spoken_idx + remaining_steps - 1
+            guidance = _format_step_guidance(_action, _caption, _val, spoken_idx, total)
+            # Synthesize the next step's line while this one plays: no silent gap between steps.
+            _prefetch_line(_idx + 1, spoken_idx + 1, total)
             return await on_step_speak(guidance)
 
         succeeded = False

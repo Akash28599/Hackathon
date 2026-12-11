@@ -88,6 +88,40 @@ interface TeamOverview {
   integrations_mocked: Record<string, boolean>;
 }
 
+type HandoffItem = TeamOverview["handoffs"][number];
+
+/** Build a Handoff Queue card straight from a live handoff.requested payload (before refetch). */
+function handoffFromEvent(
+  callId: string,
+  d: Record<string, unknown>,
+  activeCalls: TeamOverview["active_calls"]
+): HandoffItem {
+  const call = activeCalls.find((c) => c.id === callId);
+  return {
+    id: typeof d.handoff_id === "string" ? d.handoff_id : `pending-${callId}-${String(d.ts || Date.now())}`,
+    call_id: callId,
+    role: String(d.role || "sales"),
+    team_member_id: typeof d.team_member_id === "string" ? d.team_member_id : null,
+    person_name: String(d.person || ""),
+    reason: String(d.reason || ""),
+    status: String(d.status || "notified"),
+    calendar_slot: typeof d.calendar_slot === "string" ? d.calendar_slot : null,
+    slack_card: (d.slack_card as Record<string, unknown>) || {},
+    requested_at: String(d.ts || new Date().toISOString()),
+    joined_at: null,
+    team_invite_code: typeof d.team_invite_code === "string" ? d.team_invite_code : undefined,
+    // A handoff event only fires on a live call, so the call is active
+    call: {
+      prospect_name: call?.prospect_name || "",
+      prospect_company: call?.prospect_company || "",
+      features_shown: call?.features_shown || [],
+      bant: {},
+      intent_score: call?.intent_score ?? 0,
+      status: "active",
+    },
+  };
+}
+
 interface WhisperMessage {
   id: string;
   call_id: string;
@@ -111,6 +145,7 @@ export default function TeamConsolePage() {
   const [selectedCallId, setSelectedCallId] = useState<string>("");
   const [commandToast, setCommandToast] = useState<string>("");
   const [ringEnabled, setRingEnabled] = useState(true);
+  const [suggestionError, setSuggestionError] = useState<string>("");
 
   function playIncomingRing() {
     if (!ringEnabled || typeof window === "undefined") return;
@@ -164,15 +199,22 @@ export default function TeamConsolePage() {
       }
       return next;
     });
-    if (!selectedCallId && res.active_calls.length > 0) {
-      setSelectedCallId(res.active_calls[0].id);
-    }
+    // Functional update: refresh() also runs from the WebSocket closure, where
+    // selectedCallId is stale; keep the current pick while that call is still live.
+    setSelectedCallId((cur) =>
+      cur && res.active_calls.some((c) => c.id === cur) ? cur : res.active_calls[0]?.id || ""
+    );
   }
 
   useEffect(() => {
-    void refresh();
-    const ws = new WebSocket(adminWsUrl("/ws/team"));
-    ws.onmessage = (evt) => {
+    void refresh().catch(() => undefined);
+    let disposed = false;
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let ws: WebSocket | null = null;
+    const refetchTimers = new Set<ReturnType<typeof setTimeout>>();
+
+    const handleMessage = (evt: MessageEvent) => {
       try {
         const msg = JSON.parse(evt.data as string) as {
           type: string;
@@ -218,15 +260,56 @@ export default function TeamConsolePage() {
         }
         if (msg.type === "handoff.requested") {
           playIncomingRing();
+          // Show the card from the event right away (the server persists the row before
+          // broadcasting and sends its id + join code), then reconcile with the server.
+          setData((prev) => {
+            if (!prev) return prev;
+            const card = handoffFromEvent(msg.call_id, msg.data || {}, prev.active_calls);
+            if (prev.handoffs.some((h) => h.id === card.id)) return prev;
+            return { ...prev, handoffs: [card, ...prev.handoffs] };
+          });
+          const t = setTimeout(() => {
+            refetchTimers.delete(t);
+            if (!disposed) void refresh().catch(() => undefined);
+          }, 1500);
+          refetchTimers.add(t);
         }
         if (msg.type === "handoff.requested" || msg.type === "call.started" || msg.type === "call.ended") {
-          void refresh();
+          void refresh().catch(() => undefined);
         }
       } catch {
         // ignore
       }
     };
-    return () => ws.close();
+
+    // Reconnect with backoff (same pattern as the call room) unless the page unmounted.
+    const connect = () => {
+      const sock = new WebSocket(adminWsUrl("/ws/team"));
+      ws = sock;
+      sock.onopen = () => {
+        // Catch up on anything missed while disconnected
+        if (retries > 0) void refresh().catch(() => undefined);
+        retries = 0;
+      };
+      sock.onmessage = handleMessage;
+      sock.onclose = () => {
+        if (ws === sock) ws = null;
+        if (disposed) return;
+        retryTimer = setTimeout(connect, Math.min(4000, 400 * 2 ** retries));
+        retries += 1;
+      };
+    };
+    connect();
+
+    return () => {
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      refetchTimers.forEach((t) => clearTimeout(t));
+      refetchTimers.clear();
+      const sock = ws;
+      ws = null;
+      sock?.close();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -249,10 +332,21 @@ export default function TeamConsolePage() {
   }
 
   async function reviewSuggestion(id: string, decision: "approved" | "rejected") {
-    await apiFetch(`/api/team/knowledge-suggestions/${id}/review`, {
-      method: "POST",
-      body: JSON.stringify({ decision }),
-    });
+    setSuggestionError("");
+    try {
+      await apiFetch(`/api/team/knowledge-suggestions/${id}/review`, {
+        method: "POST",
+        body: JSON.stringify({ decision }),
+      });
+    } catch {
+      // The API refuses to publish an empty / "needs review" answer into the FAQ
+      setSuggestionError(
+        decision === "approved"
+          ? "This suggestion has no real answer yet, so it can't be approved. Reject it instead."
+          : "Could not update this suggestion. Try again."
+      );
+      return;
+    }
     await refresh();
   }
 
@@ -405,7 +499,10 @@ export default function TeamConsolePage() {
                     </div>
                     {h.calendar_slot && (
                       <div className="text-amber-300">
-                        Calendar busy — booked next free slot: {h.calendar_slot}
+                        {/* Only "scheduled" means a real calendar event exists */}
+                        {h.status === "scheduled"
+                          ? `Calendar busy — booked next free slot: ${h.calendar_slot}`
+                          : `Busy — proposed time ${h.calendar_slot} (not booked; confirm with the prospect)`}
                       </div>
                     )}
                   </div>
@@ -416,6 +513,7 @@ export default function TeamConsolePage() {
                       <span className="text-xs text-zinc-400">Owner:</span>
                       <select
                         value={h.team_member_id || ""}
+                        disabled={h.id.startsWith("pending-")}
                         onChange={(e) => void assignOwner(h.id, e.target.value)}
                         className="rounded-lg bg-zinc-950 border border-zinc-800 px-2.5 py-1.5 text-xs text-zinc-200"
                       >
@@ -596,6 +694,7 @@ export default function TeamConsolePage() {
                 <Lightbulb className="h-4 w-4 text-amber-400" />
                 Knowledge Suggestions (Human Approval)
               </h2>
+              {suggestionError && <p className="text-xs text-rose-300">{suggestionError}</p>}
               {data?.knowledge_suggestions.map((s) => (
                 <div
                   key={s.id}

@@ -95,3 +95,51 @@ async def test_send_posts_to_webhook(monkeypatch: pytest.MonkeyPatch) -> None:
     res = await handoff.send_teams_notification(payload, config=cfg)
     assert res == {"delivered": True, "mode": "teams", "payload": payload}
     assert sent == {"url": "https://example.invalid/workflows/hook", "json": payload}
+
+
+def _offline_cfg() -> AgentConfig:
+    # mock_mode=on + blank webhooks/keys: no Slack/Teams/email/calendar traffic from tests
+    return AgentConfig(
+        mock_mode="on",
+        teams_webhook_url=SecretStr(""),
+        slack_webhook_url=SecretStr(""),
+        resend_api_key=SecretStr(""),
+    )
+
+
+@pytest.mark.asyncio
+async def test_busy_roster_slot_is_proposed_not_booked() -> None:
+    from agent.state import CallState, EventBus
+    from agent.tools.demo_tools import DemoToolExecutor
+
+    roster = [
+        {"id": "m1", "name": "Amaka Okafor", "role": "sales", "email": "a@orbit.test",
+         "is_available": False},
+    ]
+    route = await handoff.check_team_calendars_and_route_async(
+        role="sales", team_members=roster, routing_rules=None,
+        prospect_email="guest@lagos.example", reason="Discount", config=_offline_cfg(),
+    )
+    assert route["booked_slot"] is None and route["calendar_booked"] is False
+    assert route["proposed_slot"] and "invite_sent_to" not in route
+
+    state = CallState(call_id="busy-1", prospect={"name": "Tolu"})
+    events: list[tuple[str, dict[str, Any]]] = []
+
+    async def _cap(evt: str, payload: dict[str, Any]) -> None:
+        events.append((evt, payload["data"]))
+
+    bus = EventBus("busy-1")
+    bus.subscribe(_cap)
+    ex = DemoToolExecutor(
+        state=state, bus=bus, product_map={"features": []}, team_members=roster,
+        config=_offline_cfg(),
+    )
+    entry = await ex.execute("request_human", {"role": "sales", "reason": "15% discount"})
+    assert entry["status"] == "proposed" and entry["calendar_booked"] is False
+    msg = entry["message"].lower()
+    assert "proposed time" in msg and "booked" not in msg and "invite" not in msg
+    assert any(e == "handoff.requested" for e, _ in events)
+
+    step = await ex.execute("secure_next_step", {"type": "meeting"})
+    assert step["when"].startswith("Proposed ") and "to be confirmed" in step["when"]

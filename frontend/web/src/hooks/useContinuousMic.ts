@@ -84,12 +84,31 @@ function isLikelyAgentEcho(candidate: string, agentText: string): boolean {
   return false;
 }
 
+function normalizeForEcho(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[.,!?;:"'()[\]\-–—…]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Word for word part of what the agent just said: its echo, finalized after the audio stopped. */
+function isVerbatimAgentEcho(candidate: string, agentText: string): boolean {
+  const cand = normalizeForEcho(candidate);
+  if (cand.length < 12 || cand.split(" ").length < 3) return false;
+  return normalizeForEcho(agentText).includes(cand);
+}
+
 interface UseContinuousMicOptions {
   language: string;
   micActiveRef: MutableRefObject<boolean>;
   isAgentAudioPlaying: () => boolean;
+  /** Agent audio is playing or stopped only a moment ago. */
+  isAgentAudioRecent?: () => boolean;
   getLatestAgentText: () => string;
   onBargeIn: () => void;
+  /** The prospect started a new utterance (sent so the agent holds its guided tour). */
+  onUserSpeechStart?: () => void;
   onFinalUtterance: (text: string) => void;
   onPermissionBlocked: () => void;
   setOrbState: (state: OrbState) => void;
@@ -99,8 +118,10 @@ export function useContinuousMic({
   language,
   micActiveRef,
   isAgentAudioPlaying,
+  isAgentAudioRecent,
   getLatestAgentText,
   onBargeIn,
+  onUserSpeechStart,
   onFinalUtterance,
   onPermissionBlocked,
   setOrbState,
@@ -120,12 +141,17 @@ export function useContinuousMic({
   const interimStuckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualCloseRef = useRef(false);
+  // Spitch (Yoruba / Hausa / Igbo speech input) answered "unavailable": use streaming instead.
+  const spitchUnavailableRef = useRef(false);
+  const startStreamingRef = useRef<(lang?: string) => Promise<void>>(async () => {});
   const languageRef = useRef(language);
 
   const callbacksRef = useRef({
     isAgentAudioPlaying,
+    isAgentAudioRecent,
     getLatestAgentText,
     onBargeIn,
+    onUserSpeechStart,
     onFinalUtterance,
     onPermissionBlocked,
     setOrbState,
@@ -138,16 +164,20 @@ export function useContinuousMic({
   useEffect(() => {
     callbacksRef.current = {
       isAgentAudioPlaying,
+      isAgentAudioRecent,
       getLatestAgentText,
       onBargeIn,
+      onUserSpeechStart,
       onFinalUtterance,
       onPermissionBlocked,
       setOrbState,
     };
   }, [
     isAgentAudioPlaying,
+    isAgentAudioRecent,
     getLatestAgentText,
     onBargeIn,
+    onUserSpeechStart,
     onFinalUtterance,
     onPermissionBlocked,
     setOrbState,
@@ -377,16 +407,36 @@ export function useContinuousMic({
         speechDetected = false;
         if (hadSpeech && blobParts.length > 0 && micActiveRef.current) {
           const blob = new Blob(blobParts, { type: mimeType || "audio/webm" });
+          // Captured now: the clip may hold the agent's own voice if it was speaking.
+          const agentWasAudible = callbacksRef.current.isAgentAudioRecent?.() ?? false;
           setInterimSpeech("Transcribing...");
           void fetch(`${API_URL}/api/stt/transcribe?lang=${encodeURIComponent(targetLang)}`, {
             method: "POST",
             headers: { "Content-Type": mimeType || "audio/webm" },
             body: blob,
           })
-            .then((r) => (r.ok ? (r.json() as Promise<{ text?: string }>) : null))
+            .then((r) => (r.ok ? (r.json() as Promise<{ text?: string; engine?: string }>) : null))
             .then((res) => {
               setInterimSpeech("");
+              if (res?.engine === "unavailable") {
+                // No Yoruba/Hausa/Igbo recognizer configured: say so instead of going silent,
+                // and keep listening with the English/Pidgin recognizer.
+                spitchUnavailableRef.current = true;
+                setInterimSpeech(
+                  `${targetLang.toUpperCase()} voice input isn't set up yet: speak English or Pidgin, or type`
+                );
+                setTimeout(() => setInterimSpeech(""), 5000);
+                cleanupResources();
+                if (micActiveRef.current) void startStreamingRef.current(targetLang);
+                return;
+              }
               const text = (res?.text || "").trim();
+              if (
+                agentWasAudible &&
+                isVerbatimAgentEcho(text, callbacksRef.current.getLatestAgentText())
+              ) {
+                return;
+              }
               if (text && !NOISE_FILLERS.has(text.toLowerCase())) {
                 callbacksRef.current.onFinalUtterance(text);
               }
@@ -419,7 +469,10 @@ export function useContinuousMic({
           if (dev > peak) peak = dev;
         }
         const now = Date.now();
-        if (peak >= 10) {
+        // While the agent speaks, its own voice leaks into the mic: only a louder,
+        // close-to-the-mic voice counts as the prospect talking over it.
+        const speechPeak = callbacksRef.current.isAgentAudioPlaying() ? 32 : 10;
+        if (peak >= speechPeak) {
           if (!speechDetected) {
             speechDetected = true;
             callbacksRef.current.onBargeIn();
@@ -447,7 +500,7 @@ export function useContinuousMic({
       manualCloseRef.current = false;
       const targetLang = langOverride ?? languageRef.current;
       // Yoruba / Hausa / Igbo route through Spitch STT instead of unsupported Chrome SpeechRecognition
-      if (targetLang in { yo: true, ha: true, ig: true }) {
+      if (targetLang in { yo: true, ha: true, ig: true } && !spitchUnavailableRef.current) {
         if (typeof MediaRecorder !== "undefined") {
           await startSpitchChunkedMic(targetLang);
         } else {
@@ -584,6 +637,10 @@ export function useContinuousMic({
             if (cb.isAgentAudioPlaying() && isLikelyAgentEcho(piece, agentLower)) {
               return;
             }
+            // The echo of the agent's last words can be finalized just after its audio stopped.
+            if (cb.isAgentAudioRecent?.() && isVerbatimAgentEcho(piece, agentLower)) {
+              return;
+            }
             const words = piece.split(/\s+/).filter(Boolean);
             if (cb.isAgentAudioPlaying()) {
               // Require clear multi-word barge-in while agent speaks so brief echoes/noise never cut agent off.
@@ -595,6 +652,9 @@ export function useContinuousMic({
               cb.setOrbState("listening");
             } else {
               cb.setOrbState("listening");
+            }
+            if (utterancePartsRef.current.length === 0 && !latestInterimRef.current) {
+              cb.onUserSpeechStart?.();
             }
 
             if (msg.is_final) {
@@ -656,6 +716,10 @@ export function useContinuousMic({
     },
     [cleanupResources, flushUtteranceBuffer, micActiveRef, startSpitchChunkedMic, startWebSpeechFallback]
   );
+
+  useEffect(() => {
+    startStreamingRef.current = startStreamingMic;
+  }, [startStreamingMic]);
 
   const toggleMic = useCallback(() => {
     if (micActiveRef.current) {

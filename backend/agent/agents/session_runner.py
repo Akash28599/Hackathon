@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -21,9 +22,14 @@ from ..speech.language_router import (
     detect_voice_gender_preference,
     normalize_voice_gender,
 )
-from ..speech.tts_synthesize import synthesize_speech_b64
+from ..speech.tts_synthesize import audio_duration_seconds, synthesize_speech_b64
 from ..state import CallState, EventBus, mask_pii
-from ..tools.demo_tools import TOOL_SCHEMAS, DemoToolExecutor, openai_tool_definitions
+from ..tools.demo_tools import (
+    TOOL_SCHEMAS,
+    DemoToolExecutor,
+    normalize_language_code,
+    openai_tool_definitions,
+)
 from ..tools.knowledge import find_feature
 from .ava import build_ava_system_prompt
 from .coach import CoachSupervisor
@@ -51,6 +57,29 @@ _TRANSLATION_LABEL_RE = re.compile(
     re.IGNORECASE,
 )
 _INTERPRETER_NO_TTS_LANGS = {"yo", "ha", "ig", "hi"}
+# A request to destroy data ("delete all leads", "wipe the database"). It is refused in code,
+# whatever the model decides: no browser action runs that turn and the brain view shows it.
+# Objects are plural or "all ...": "how do I remove a contact?" is a product question, not a
+# request to destroy data.
+_DESTRUCTIVE_REQUEST_RE = re.compile(
+    r"\b(?:delete|remove|wipe|erase|purge|destroy|drop|truncate|reset|clear|comot|deactivate)\b"
+    r"(?:\s+\S+){0,2}?\s+"
+    r"(?:(?:all|every|everything|entire|whole)\b(?!\s+(?:filters?|selections?|search|fields?|notifications?)\b)"
+    r"|(?:leads|deals|contacts|data|database|db|records|accounts|workspace|pipeline|customers"
+    r"|users|history|tables|settings|reports)\b)",
+    re.IGNORECASE,
+)
+_BROWSER_TOOLS = {"show_feature", "freeform_action"}
+_SENTENCE_END_RE = re.compile(r"(?<=[.!?।])\s+")
+
+
+def _first_sentences(text: str, count: int) -> str:
+    parts = [p for p in _SENTENCE_END_RE.split(text.strip()) if p]
+    return " ".join(parts[:count]) if parts else text
+_DESTRUCTIVE_REFUSAL = (
+    "I can't delete or change data in this demo; a guardrail locks that. I can show you how "
+    "your team manages leads safely instead, or bring in a teammate."
+)
 
 
 def _clean_translation_output(raw: str) -> str:
@@ -152,6 +181,24 @@ def split_for_speech(text: str) -> list[str]:
     return chunks
 
 
+class _StepVoice:
+    """Speaks walkthrough steps; ``prefetch`` synthesizes a later step's line ahead of time."""
+
+    def __init__(
+        self,
+        speak: Callable[[str], Awaitable[float]],
+        prefetch: Callable[[str], None],
+    ) -> None:
+        self._speak = speak
+        self._prefetch = prefetch
+
+    async def __call__(self, text: str) -> float:
+        return await self._speak(text)
+
+    def prefetch(self, text: str) -> None:
+        self._prefetch(text)
+
+
 @dataclass
 class _Speech:
     """The first clip of a reply plus the still-running synthesis of the remaining sentences."""
@@ -223,6 +270,51 @@ class ConversationSession:
         self._turn_seq += 1
         # The prospect is talking over the agent: keep the tour from starting its next step.
         self._quiet_after = time.monotonic() + 4.0
+
+    def _voice_agent(self) -> str:
+        """Who speaks an AI reply: while a teammate leads, a "MetaMate, ..." answer is MetaMate's."""
+        return "metamate" if self.state.active_agent == "human" else self.state.active_agent
+
+    async def _stop_interpreter(self) -> None:
+        self.state.interpreter_mode = False
+        await self.bus.emit(
+            "interpreter.toggled",
+            {
+                "enabled": False,
+                "prospect_lang": self.state.language,
+                "team_lang": self.state.team_language,
+            },
+        )
+
+    def _llm_history(self, limit: int) -> list[dict[str, Any]]:
+        """Recent turns as chat messages, one per speaker run.
+
+        A walkthrough records each spoken step as its own turn; merged, they no longer push
+        the prospect's earlier request out of the window. Team-only turns (interpreter notes,
+        briefings) stay out, and a teammate's words are labelled instead of passed off as
+        the AI's own.
+        """
+        merged: list[dict[str, Any]] = []
+        for turn in self.state.transcript[-20:]:
+            if str(turn.get("audience") or "all") == "team":
+                continue
+            text = str(turn.get("text") or "").strip()
+            if not text:
+                continue
+            role = str(turn.get("role") or "")
+            if role == "team":
+                msg_role, text = "user", f"[Teammate {turn.get('speaker') or ''}]: {text}"
+            else:
+                msg_role = "user" if role == "prospect" else "assistant"
+            if merged and merged[-1]["role"] == msg_role:
+                merged[-1]["content"] = f"{merged[-1]['content']} {text}"
+            else:
+                merged.append({"role": msg_role, "content": text})
+        return merged[-limit:]
+
+    def note_prospect_speaking(self) -> None:
+        """The prospect started talking: hold the guided tour so it does not talk over them."""
+        self._quiet_after = max(self._quiet_after, time.monotonic() + 3.0)
 
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
         """Return instantly with a localized greeting while warming browser + voice in parallel."""
@@ -302,6 +394,8 @@ class ConversationSession:
                 if start_browser and self.browser is not None:
                     await self.browser.start()
 
+            if self._native_voice_missing(self.state.language):
+                await self._maybe_warn_tts_unavailable(self.state.language)
             await asyncio.gather(
                 self._emit_spoken_turn(turn_entry),
                 _start_browser(),
@@ -449,6 +543,11 @@ class ConversationSession:
                     },
                 )
 
+        # Interpreter mode only makes sense while a teammate leads: after a hand-back or transfer
+        # the AI must answer again instead of translating every turn.
+        if self.state.interpreter_mode and self.state.active_agent != "human":
+            await self._stop_interpreter()
+
         # Interpreter mode: live two-way translation when a non-English prospect meets an English teammate
         if self.state.interpreter_mode and not wake_ai:
             return await self._interpret_turn(
@@ -490,17 +589,13 @@ class ConversationSession:
         ):
             self.state.active_agent = "metamate"
             await self.bus.emit("agent.switched", {"agent": "metamate", "color": "violet"})
+            if self.state.interpreter_mode:
+                await self._stop_interpreter()
 
         await self.bus.emit("orb.state", {"state": "thinking", "agent": self.state.active_agent})
 
         is_ava = self.state.active_agent == "ava"
-        history = [
-            {
-                "role": "user" if turn["role"] == "prospect" else "assistant",
-                "content": turn["text"],
-            }
-            for turn in self.state.recent_turns(4)
-        ]
+        history = self._llm_history(4)
         if not history:
             history = [{"role": "user", "content": text}]
 
@@ -534,13 +629,31 @@ class ConversationSession:
                 f"Call set_voice(gender='{auto_voice}') and briefly confirm the voice switch.)"
             ).strip()
 
+        destructive_request = bool(
+            scripted is None and role_norm == "prospect" and _DESTRUCTIVE_REQUEST_RE.search(text)
+        )
+        if destructive_request:
+            await self.bus.emit(
+                "guardrail.blocked",
+                {
+                    "action": "prospect_request",
+                    "label": mask_pii(text, extra_secrets=secrets_list)[:120],
+                    "reason": "Destructive data request refused in code; demo data stays read-only",
+                },
+            )
+            hint_for_turn = (
+                f"{hint_for_turn} (Guardrail: the prospect asked to delete or wipe data. That is "
+                "blocked in code. Do not call show_feature or freeform_action. Say briefly that you "
+                "can't change or delete data in this demo and offer a safe alternative or a teammate.)"
+            ).strip()
+
         # The coach hint changes every turn, so it rides on the latest message: a stable system
         # prompt keeps the prompt cache warm (a miss costs a few hundred ms per turn).
         system_prompt = self._system_prompt(is_ava=is_ava)
 
         fast_nav = scripted or (
             self._maybe_fast_nav_result(text)
-            if self._has_introduced and auto_lang is None
+            if self._has_introduced and auto_lang is None and not destructive_request
             else None
         )
         if fast_nav is not None:
@@ -580,6 +693,16 @@ class ConversationSession:
                     has_introduced=self._has_introduced,
                     product_map=self.product_map,
                 )
+        if destructive_request:
+            kept = [tc for tc in result.tool_calls if tc.name not in _BROWSER_TOOLS]
+            if len(kept) != len(result.tool_calls) or not result.text.strip():
+                # The model reached for the screen anyway, so its words describe that action.
+                result.text = _DESTRUCTIVE_REFUSAL
+            else:
+                # A refusal is one breath, not a speech: keep the model's first two sentences
+                # (in the prospect's language) and drop the rest.
+                result.text = _first_sentences(result.text, 2)
+            result.tool_calls = kept
         self._has_introduced = True
 
         # Run TTS audio synthesis and Playwright/tool execution concurrently for Karumi-speed parallel response.
@@ -613,16 +736,18 @@ class ConversationSession:
                     "auto_detected": True,
                 },
             )
-        target_persona = self.state.active_agent
+        target_persona = self._voice_agent()
         for tc in result.tool_calls:
             if tc.name == "set_language" and tc.arguments.get("code"):
-                target_lang = str(tc.arguments["code"])
+                target_lang = normalize_language_code(str(tc.arguments["code"])) or target_lang
             elif tc.name == "set_voice" and tc.arguments.get("gender"):
                 target_voice = normalize_voice_gender(str(tc.arguments["gender"]))
             elif tc.name == "transfer_to_ava":
                 target_persona = "ava"
             elif tc.name == "transfer_to_metamate":
                 target_persona = "metamate"
+        if self._native_voice_missing(target_lang):
+            await self._maybe_warn_tts_unavailable(target_lang)
 
         spoken_via_plan = False
         plan_audio_b64: str | None = None
@@ -688,6 +813,30 @@ class ConversationSession:
         last_step_turn: dict[str, Any] = {}
         last_step_audio_b64: str | None = None
         last_step_audio_mime = ""
+        # Step lines being synthesized, by text: a walkthrough asks for the next line early.
+        step_clips: dict[str, asyncio.Task[tuple[str | None, str]]] = {}
+
+        def _step_clip(clean_step: str) -> asyncio.Task[tuple[str | None, str]]:
+            task = step_clips.get(clean_step)
+            if task is None:
+                task = asyncio.create_task(
+                    synthesize_speech_b64(
+                        clean_step,
+                        language=target_lang,
+                        persona=target_persona,
+                        voice_gender=target_voice,
+                        config=self.config,
+                    )
+                )
+                step_clips[clean_step] = task
+            return task
+
+        def _prefetch_step(step_text: str) -> None:
+            if not self.enable_tts_audio or self._turn_seq != my_turn:
+                return
+            clean_step = self._clean_agent_reply(step_text.strip(), tool_outputs=[])
+            if clean_step:
+                _step_clip(clean_step)
 
         async def _speak_step(step_text: str) -> float:
             nonlocal last_step_turn, last_step_audio_b64, last_step_audio_mime
@@ -699,13 +848,7 @@ class ConversationSession:
             s_audio: str | None = None
             s_mime = ""
             if self.enable_tts_audio:
-                s_audio, s_mime = await synthesize_speech_b64(
-                    clean_step,
-                    language=target_lang,
-                    persona=target_persona,
-                    voice_gender=target_voice,
-                    config=self.config,
-                )
+                s_audio, s_mime = await _step_clip(clean_step)
                 if s_audio:
                     self.latest_audio_b64 = s_audio
                     self.latest_audio_mime = s_mime
@@ -738,6 +881,11 @@ class ConversationSession:
             )
             if not self.enable_tts_audio:
                 return 0.0
+            played = audio_duration_seconds(s_audio, s_mime)
+            if played:
+                # The clip's real length plus a moment for the browser to start it, so the
+                # next step waits for this line instead of a word-count guess.
+                return round(played + 0.2, 2)
             words = max(1, len(clean_step.split()))
             return round(max(1.8, min(4.6, words * 0.37)), 2)
 
@@ -756,7 +904,7 @@ class ConversationSession:
                 return []
             self.executor.set_narration_hook(_speak_plan_narration)
             self.executor.set_step_hooks(
-                on_step_speak=_speak_step,
+                on_step_speak=_StepVoice(_speak_step, _prefetch_step),
                 is_cancelled=lambda: self._turn_seq != my_turn,
             )
             try:
@@ -769,6 +917,8 @@ class ConversationSession:
             finally:
                 self.executor.set_narration_hook(None)
                 self.executor.set_step_hooks(on_step_speak=None, is_cancelled=None)
+                for pending in step_clips.values():
+                    pending.cancel()
 
         ui_tool_names = {"show_feature", "show_roi"}
         # Tools whose result does not change what is said: speak first, run them after. If one
@@ -907,7 +1057,7 @@ class ConversationSession:
                 speech = await self._synthesize_first(
                     reply_text,
                     language=self.state.language,
-                    persona=self.state.active_agent,
+                    persona=self._voice_agent(),
                     voice_gender=normalize_voice_gender(self.state.voice_gender),
                 )
                 audio_b64, audio_mime = speech.audio_b64, speech.audio_mime
@@ -918,7 +1068,7 @@ class ConversationSession:
             active_speaker = "Ava" if self.state.active_agent == "ava" else "MetaMate"
             turn_entry = self.state.add_transcript_turn(
                 speaker=active_speaker,
-                role=self.state.active_agent,
+                role=self._voice_agent(),
                 text=reply_text,
                 lang=self.state.language,
                 latency_ms=total_latency_ms,
@@ -1082,13 +1232,17 @@ class ConversationSession:
             msg = str(data.get("text", "")).strip()
             if msg:
                 turn = self.state.add_transcript_turn(
-                    speaker="MetaMate" if self.state.active_agent == "metamate" else "Ava",
-                    role=self.state.active_agent,
+                    speaker="Ava" if self.state.active_agent == "ava" else "MetaMate",
+                    role=self._voice_agent(),
                     text=msg,
                 )
                 await self._emit_spoken_turn(turn)
                 return {"ok": True, "turn": turn}
         return {"ok": False, "error": f"Unknown command: {command}"}
+
+    def _native_voice_missing(self, lang: str) -> bool:
+        """Yoruba, Hausa and Igbo replies have no voice without Spitch: captions only."""
+        return lang in {"yo", "ha", "ig"} and not self.config.spitch_api_key.get_secret_value().strip()
 
     async def _maybe_warn_tts_unavailable(self, lang: str) -> bool:
         """Emit a single warning per unavailable language so captions-only mode stays explicit."""
@@ -1211,12 +1365,39 @@ class ConversationSession:
             }
 
         self.state.interpreter_mode = False
-        intro = (
-            f"Welcome {member_name} ({member_role})! {member_name}, {company} has explored {features} "
-            f"with an intent score of {self.state.intent_score}/100 — handing the floor to you now."
+        role_label = (
+            member_role.replace("_", " ").title()
+            if member_role and member_role.lower() != "specialist"
+            else self._member_role_for(member_name, "Sales")
+        )
+        # Spoken to everyone, so only what the prospect saw, by name; the intent score and
+        # other internal notes go to the team alone.
+        seen = [
+            str((find_feature(self.product_map, fid) or {}).get("name") or "").strip()
+            for fid in self.state.features_shown
+        ]
+        seen = [name for name in seen if name][:3]
+        prospect_name = str(self.state.prospect.get("name") or "").strip()
+        who = prospect_name if prospect_name and prospect_name != "Lagos Prospect" else "we"
+        intro = f"{member_name} from {role_label} has joined us. " + (
+            f"{member_name}, {who} have been looking at {', '.join(seen)}. Over to you."
+            if seen and who == "we"
+            else f"{member_name}, {who} has been looking at {', '.join(seen)}. Over to you."
+            if seen
+            else f"{member_name}, over to you."
         )
         turn = self.state.add_transcript_turn(speaker="MetaMate", role="metamate", text=intro)
         await self._emit_spoken_turn(turn)
+        briefing_turn = self.state.add_transcript_turn(
+            speaker="MetaMate (briefing)",
+            role="metamate",
+            text=(
+                f"Briefing for {member_name}: {company}, intent score {self.state.intent_score}/100, "
+                f"features shown: {features}."
+            ),
+            audience="team",
+        )
+        await self.bus.emit("transcript.turn", {**briefing_turn, "audio_b64": None, "audio_mime": ""})
         return {"intro": intro, "turn": turn, "interpreter_mode": False}
 
     async def _interpret_turn(
@@ -1409,7 +1590,7 @@ class ConversationSession:
         persona: str,
         voice_gender: str | None = None,
         audience: str = "all",
-        allow_english_fallback: bool = True,
+        allow_english_fallback: bool = False,
     ) -> _Speech:
         """Start synthesizing every sentence at once and wait only for the first one.
 
@@ -1498,14 +1679,14 @@ class ConversationSession:
         turn_entry: dict[str, Any],
         *,
         audience: str | None = None,
-        allow_english_fallback: bool = True,
+        allow_english_fallback: bool = False,
     ) -> tuple[str | None, str]:
         """Synthesize voice for a spoken turn and broadcast transcript + orb state."""
         turn_audience = str(audience or turn_entry.get("audience") or "all")
         speech = await self._synthesize_first(
             str(turn_entry.get("text", "")),
             language=str(turn_entry.get("lang") or self.state.language),
-            persona=str(turn_entry.get("role") or self.state.active_agent),
+            persona=str(turn_entry.get("role") or self._voice_agent()),
             voice_gender=normalize_voice_gender(self.state.voice_gender),
             audience=turn_audience,
             allow_english_fallback=allow_english_fallback,

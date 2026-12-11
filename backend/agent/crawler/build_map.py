@@ -7,7 +7,7 @@ import logging
 import re
 from typing import Any
 
-from ..browser.guardrail import check_action_allowed
+from ..browser.guardrail import check_action_allowed, needs_human_curation
 
 logger = logging.getLogger("metamate.crawler.build_map")
 
@@ -99,6 +99,7 @@ def build_product_map_from_crawl(
         if nav_id not in seen_ids and path not in covered_nav_paths:
             seen_ids.add(nav_id)
             covered_nav_paths.add(path)
+            # Word/stem guard: /logout, /account/delete, /billing ... never become nav features.
             guard = check_action_allowed(f"{nav_id} {title} {path}", safe=False)
             if guard.allowed:
                 nav_testid = f"nav-{path.strip('/').split('/')[0] or 'home'}"
@@ -127,6 +128,7 @@ def build_product_map_from_crawl(
             testid = str(btn.get("testid", "")).strip()
             if not label and not testid:
                 continue
+            # Logout / archive / delete / billing controls are dropped by the word-stem guard.
             guard = check_action_allowed(f"{label} {testid}", safe=False)
             if not guard.allowed:
                 continue
@@ -149,7 +151,9 @@ def build_product_map_from_crawl(
                         {"action": "goto", "target": {"path": path}, "say": f"Opening {title}"},
                         {"action": "click", "target": target, "say": f"Clicking {label or testid}"},
                     ],
-                    "safe": True,
+                    # Export/download controls stay listed but are NOT auto-safe: they run through
+                    # the guardrail on every step and are left out of auto tours until curated.
+                    "safe": not needs_human_curation(f"{label} {testid}"),
                 }
             )
 

@@ -279,10 +279,13 @@ function renderTurnSubBadge(turn: TranscriptTurn, humanJoined: string | null) {
   );
 }
 
-function getSpeakerMeta(role: string, speaker: string) {
+function getSpeakerMeta(role: string, speaker: string, localRole: "prospect" | "team" = "prospect") {
   const entry = SPEAKER_META[role] ?? SPEAKER_META.metamate;
+  // "You" only on the prospect's own screen; a teammate sees the prospect's name.
+  const label =
+    role === "prospect" && localRole === "team" ? speaker || "Prospect" : entry.label;
   return {
-    label: entry.label ?? (speaker || "Specialist"),
+    label: label ?? (speaker || "Specialist"),
     pill: entry.pill,
     border: entry.border,
   };
@@ -315,6 +318,7 @@ function RightCornerCaptionsPanel({
   elapsedSeconds,
   humanJoined,
   onToggleCaptions,
+  localRole = "prospect",
 }: {
   captions: TranscriptTurn[];
   interimSpeech: string;
@@ -322,6 +326,7 @@ function RightCornerCaptionsPanel({
   elapsedSeconds: number;
   humanJoined: string | null;
   onToggleCaptions: () => void;
+  localRole?: "prospect" | "team";
 }) {
   const endRef = useRef<HTMLDivElement | null>(null);
   const visibleTurns = captions.slice(-8);
@@ -365,7 +370,7 @@ function RightCornerCaptionsPanel({
           <>
             {visibleTurns.map((turn, idx) => {
               const isLatest = !interimSpeech && idx === visibleTurns.length - 1;
-              const style = getSpeakerMeta(turn.role, turn.speaker);
+              const style = getSpeakerMeta(turn.role, turn.speaker, localRole);
               const clock = formatCaptionTimestamp(turn.ts, callStartedAt, elapsedSeconds);
               return (
                 <div
@@ -420,17 +425,19 @@ function CaptionBar({
   interimSpeech,
   latestCaption,
   humanJoined,
+  localRole = "prospect",
 }: {
   interimSpeech: string;
   latestCaption: TranscriptTurn | null;
   humanJoined: string | null;
+  localRole?: "prospect" | "team";
 }) {
   if (!interimSpeech && !latestCaption) return null;
   const isUserTurn = Boolean(interimSpeech) || latestCaption?.role === "prospect";
   const speakerLabel = interimSpeech
     ? "You"
     : latestCaption
-      ? getSpeakerMeta(latestCaption.role, latestCaption.speaker).label
+      ? getSpeakerMeta(latestCaption.role, latestCaption.speaker, localRole).label
       : "MetaMate";
 
   return (
@@ -756,6 +763,7 @@ export function CallStage({
                   elapsedSeconds={elapsedSeconds}
                   humanJoined={humanJoined}
                   onToggleCaptions={onToggleCaptions}
+                  localRole={localRole}
                 />
               )}
             </div>
@@ -768,6 +776,7 @@ export function CallStage({
             interimSpeech={interimSpeech}
             latestCaption={latestCaption}
             humanJoined={humanJoined}
+            localRole={localRole}
           />
         )}
       </div>

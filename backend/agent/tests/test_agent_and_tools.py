@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 from agent.agents.session_runner import split_for_speech
 from agent.browser.dynamic_planner import UiActionPlan, execute_dynamic_goal, score_best_element
 from agent.browser.guardrail import check_action_allowed
@@ -550,7 +552,7 @@ async def test_voice_gender_customization_and_detection() -> None:
     )
     assert deepgram_tts_model_for("metamate", "male") == "aura-2-apollo-en"
     assert deepgram_tts_model_for("ava", "female") == "aura-2-luna-en"
-    assert sarvam_speaker_for("metamate", "male") == "arvind"
+    assert sarvam_speaker_for("metamate", "male") == "rahul"
     assert spitch_voice_for("yo", "metamate", "male") == "segun"
 
     cfg = AgentConfig(mock_mode="on")
@@ -761,3 +763,170 @@ async def test_interpreter_mode_english_prospect_stays_quiet_and_tts_warning() -
     assert yo_turn["tts_unavailable"] is True
     assert yo_turn["audio_b64"] is None
     assert sum(1 for e in yo_events if e[0] == "interpreter.tts_unavailable") == 1
+
+
+def test_guardrail_word_stems_without_substring_false_positives() -> None:
+    from agent.crawler.crawl import _is_skipped_link
+
+    must_block = [
+        "deleting all leads",
+        "account deletion",
+        "removal of every deal",
+        "erase the pipeline",
+        "wipe all deals",
+        "purging old records",
+        "Clear all leads",
+        "Log out",
+        "Sign out",
+        "btnLogOut",
+        "Archive this lead",
+        "Deactivate user",
+        "Revoke access",
+        "Send email to all leads",
+        "reset-workspace-btn",
+        "parẹ́ gbogbo leads",
+    ]
+    for text in must_block:
+        assert check_action_allowed(text).allowed is False, text
+    must_allow = [
+        "Compare Starter and Growth",
+        "Prepare a proposal",
+        "Transparent pricing",
+        "Share of pipeline by region",
+        "Can I drag and drop deals between stages?",
+        "Clear all filters",
+        "Show all leads",
+        "Export CSV",
+    ]
+    for text in must_allow:
+        assert check_action_allowed(text).allowed is True, text
+
+    # Crawler never follows logout links and never auto-marks export/logout controls safe.
+    assert _is_skipped_link("/logout") and _is_skipped_link("/auth/sign-out")
+    assert _is_skipped_link("/session", "Log out") and not _is_skipped_link("/leads", "Leads")
+    pmap = build_product_map_from_crawl(
+        {
+            "pages": [
+                {
+                    "path": "/reports",
+                    "title": "Reports",
+                    "purpose": "Revenue reports",
+                    "buttons": [
+                        {"text": "Export CSV", "testid": "export-reports-btn"},
+                        {"text": "Log out", "testid": "logout-btn"},
+                        {"text": "Archive", "testid": "archive-btn"},
+                    ],
+                }
+            ]
+        },
+        product_name="Orbit CRM",
+    )
+    feats = {f["id"]: f for f in pmap["features"]}
+    assert feats["export_csv"]["safe"] is False
+    assert "log_out" not in feats and "archive" not in feats
+
+
+def test_knowledge_grounding_pricing_faq_and_third_party() -> None:
+    def ask(q: str) -> dict[str, object]:
+        return answer_from_knowledge(ORBIT_PRODUCT_MAP, q)
+
+    # Price / plan questions come from public plans (price + includes), not a stray FAQ hit.
+    plans = ask("What are your pricing plans?")
+    assert plans["found"] is True and plans["source"] == "approved_plans"
+    assert "₦45,000" in str(plans["answer"]) and "₦95,000" in str(plans["answer"])
+    growth = ask("What does the Growth plan cost?")
+    assert growth["found"] is True and str(growth["answer"]).startswith("Growth: ₦95,000")
+    assert ask("How much does it cost for 20 users?")["found"] is True
+    sso = ask("Do you support SSO?")
+    assert sso["found"] is True and "SSO" in str(sso["answer"])
+    # Discounts are human judgement; unknown third-party products are never "found".
+    assert ask("Can I get a discount for 50 seats?")["found"] is False
+    assert ask("Does it work with WhatsApp?")["found"] is False
+    assert ask("Can it sync with Pipedrive?")["found"] is False
+    assert ask("Is Orbit SOC2 certified?")["found"] is False
+    paystack = ask("Do you integrate with Paystack?")
+    assert paystack["found"] is True and "Paystack" in str(paystack["answer"])
+    slack = ask("Does Orbit integrate with Slack and Google Calendar?")
+    assert slack["found"] is True and "Slack" in str(slack["answer"])
+    # FAQ matches on the approved question with a coverage threshold.
+    onboarding = ask("How long does onboarding take?")
+    assert onboarding["found"] is True and "48 hours" in str(onboarding["answer"])
+    assert ask("Is Starter enough for a 10 person team?")["source"] != "human-approved"
+    assert set(plans) == {"found", "answer", "source", "context_json"}
+
+
+async def test_dynamic_planner_rechecks_resolved_element_and_prefers_exact_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from playwright.async_api import async_playwright
+
+    import agent.browser.dynamic_planner as dp
+
+    async def _fake_plan(**_kwargs: object) -> UiActionPlan:
+        return UiActionPlan.model_validate(
+            {
+                "steps": [{"action": "click", "text_hint": "All Leads", "say": "Opening leads"}],
+                "done": True,
+                "summary": "Opened all leads",
+            }
+        )
+
+    monkeypatch.setattr(dp, "_plan_ui_steps", _fake_plan)
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        page = await browser.new_page(viewport={"width": 1280, "height": 720})
+        # Only the destructive control matches "All Leads" loosely -> blocked, never clicked.
+        await page.set_content(
+            '<button onclick="window.__deleted = true">Delete All Leads</button>'
+        )
+        blocked = await execute_dynamic_goal(
+            page, "show all leads", base_url="http://localhost:3001", current_page="/leads"
+        )
+        deleted = await page.evaluate("() => Boolean(window.__deleted)")
+        # With an exact "All Leads" control present, the exact match wins over the substring.
+        await page.set_content(
+            '<button onclick="window.__deleted = true">Delete All Leads</button>'
+            '<button onclick="window.__opened = true">All Leads</button>'
+        )
+        exact = await execute_dynamic_goal(
+            page, "show all leads", base_url="http://localhost:3001", current_page="/leads"
+        )
+        state = await page.evaluate("() => [Boolean(window.__deleted), Boolean(window.__opened)]")
+        await browser.close()
+
+    assert blocked.blocked is True and deleted is False
+    assert exact.success is True and state == [False, True]
+
+
+async def test_remote_click_guards_title_and_never_reads_input_values() -> None:
+    from playwright.async_api import async_playwright
+
+    from agent.browser.controller import BrowserController
+    from agent.config import AgentConfig
+
+    controller = BrowserController(AgentConfig(mock_mode="on"), base_url="about:blank")
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        page = await browser.new_page(viewport={"width": 1280, "height": 720})
+        await page.set_content(
+            """
+            <button title="Delete" style="position:fixed;left:40px;top:40px;width:40px;height:40px;"
+                    onclick="window.__deleted = true">x</button>
+            <a href="/logout" style="position:fixed;left:40px;top:140px;width:80px;height:30px;"
+               onclick="window.__loggedOut = true; return false;">Bye</a>
+            <input data-testid="contact-field" placeholder="Contact"
+                   style="position:fixed;left:40px;top:240px;width:200px;height:30px;" />
+            """
+        )
+        await page.get_by_test_id("contact-field").fill("seyi@lagos.example")
+        controller._page = page
+        icon_res = await controller.remote_click_at(60, 60)
+        link_res = await controller.remote_click_at(80, 155)
+        field_res = await controller.remote_click_at(100, 255)
+        flags = await page.evaluate("() => [Boolean(window.__deleted), Boolean(window.__loggedOut)]")
+        await browser.close()
+
+    assert icon_res["blocked"] is True and link_res["blocked"] is True
+    assert flags == [False, False]
+    assert field_res["ok"] is True
+    assert "seyi@lagos.example" not in str(field_res)

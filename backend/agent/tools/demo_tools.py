@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from urllib.parse import quote, urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ..browser.controller import BrowserController
 from ..config import AgentConfig, get_agent_config
@@ -71,10 +71,62 @@ class RequestHumanArgs(BaseModel):
     reason: str = Field(min_length=3)
 
 
+# Languages the call can actually run in (STT/TTS/reply). Anything else is rejected.
+SUPPORTED_LANGUAGE_CODES: tuple[str, ...] = ("en-IN", "en-NG", "pcm", "yo", "ha", "ig", "hi")
+_ENGLISH_CODES = ("en-IN", "en-NG")
+_LANGUAGE_ALIASES: dict[str, str] = {
+    "en-in": "en-IN",
+    "indian english": "en-IN",
+    "en-ng": "en-NG",
+    "nigerian english": "en-NG",
+    "pcm": "pcm",
+    "pidgin": "pcm",
+    "nigerian pidgin": "pcm",
+    "naija": "pcm",
+    "yo": "yo",
+    "yoruba": "yo",
+    "yorùbá": "yo",
+    "ha": "ha",
+    "hausa": "ha",
+    "ig": "ig",
+    "igbo": "ig",
+    "hi": "hi",
+    "hindi": "hi",
+}
+
+
+def normalize_language_code(code: str, current: str | None = None) -> str | None:
+    """Map "hi-IN", "Hindi", "Yoruba", "en-NG"... to a supported code; None if unsupported.
+
+    A bare "en"/"English" (or another English region) keeps the current English variant.
+    """
+    raw = " ".join(str(code or "").strip().lower().replace("_", "-").split())
+    if not raw:
+        return None
+    if raw in _LANGUAGE_ALIASES:
+        return _LANGUAGE_ALIASES[raw]
+    base = raw.split("-", 1)[0]
+    if base in {"en", "eng", "english"}:
+        return current if current in _ENGLISH_CODES else "en-IN"
+    if base in {"pcm", "yo", "ha", "ig", "hi"}:  # e.g. "hi-IN", "yo-NG"
+        return base
+    return None
+
+
 class SetLanguageArgs(BaseModel):
     code: str = Field(
         description="Language code: en-IN (Indian English, default), en-NG, pcm, yo, ha, ig, or hi"
     )
+
+    @field_validator("code")
+    @classmethod
+    def _supported_code(cls, value: str) -> str:
+        norm = normalize_language_code(value)
+        if norm is None:
+            raise ValueError(
+                f"unsupported language {value!r}; use one of {', '.join(SUPPORTED_LANGUAGE_CODES)}"
+            )
+        return norm
 
 
 class SetVoiceArgs(BaseModel):
@@ -232,10 +284,12 @@ class DemoToolExecutor:
                 avg_deal_value_ngn=int(args.get("avg_deal_value_ngn", 250000)),
             )
         if name == "transfer_to_ava":
+            await self._leave_human_mode()
             self.state.active_agent = "ava"
             await self.bus.emit("agent.switched", {"agent": "ava", "color": "teal"})
             return {"ok": True, "active_agent": "ava"}
         if name == "transfer_to_metamate":
+            await self._leave_human_mode()
             self.state.active_agent = "metamate"
             await self.bus.emit("agent.switched", {"agent": "metamate", "color": "violet"})
             return {"ok": True, "active_agent": "metamate"}
@@ -258,6 +312,19 @@ class DemoToolExecutor:
             return {"ok": True, "ended": True}
 
         return {"ok": False, "error": f"Unknown tool: {name}"}
+
+    async def _leave_human_mode(self) -> None:
+        """An AI agent taking the turn back ends Interpreter Mode (it only runs while a human leads)."""
+        if self.state.active_agent == "human" or self.state.interpreter_mode:
+            self.state.interpreter_mode = False
+            await self.bus.emit(
+                "interpreter.toggled",
+                {
+                    "enabled": False,
+                    "prospect_lang": self.state.language,
+                    "team_lang": self.state.team_language,
+                },
+            )
 
     async def _show_feature(self, feature_id: str) -> dict[str, Any]:
         feat = find_feature(self.product_map, feature_id)
@@ -656,11 +723,17 @@ class DemoToolExecutor:
             ),
         )
 
-        status = (
-            "notified"
-            if cal_result["is_free_now"]
-            else ("scheduled" if cal_result.get("booked_slot") else "calendar_unavailable")
-        )
+        # Only a real calendar event counts as booked; a roster/mock slot is just proposed.
+        booked_slot = cal_result.get("booked_slot") if cal_result.get("calendar_booked") else None
+        proposed_slot = None if booked_slot else cal_result.get("proposed_slot")
+        if cal_result["is_free_now"]:
+            status = "notified"
+        elif booked_slot:
+            status = "scheduled"
+        elif proposed_slot:
+            status = "proposed"
+        else:
+            status = "calendar_unavailable"
         checked_summary = ", ".join(
             f"{c.get('name')} ({'free' if c.get('available_now') else 'busy'})"
             for c in checked_candidates
@@ -675,14 +748,32 @@ class DemoToolExecutor:
                 if checked_summary
                 else f"Alerting {person_name} ({role}){via} to join our live call now."
             )
-        elif cal_result.get("booked_slot"):
+        elif booked_slot:
             msg = (
                 f"Checked {checked_summary} — everyone on {role} is in meetings right now, "
-                f"so I booked {person_name}'s next open slot at {cal_result['booked_slot']} and alerted the team."
+                f"so I booked {person_name}'s next open slot at {booked_slot} and alerted the team."
+            )
+        elif proposed_slot:
+            # Nothing was booked and no invite was sent: say so honestly.
+            busy_note = (
+                f"Checked {checked_summary} — everyone on {role} is busy right now. "
+                if checked_summary
+                else f"{person_name} is busy right now. "
+            )
+            msg = (
+                f"{busy_note}I've alerted {person_name}{via}; {proposed_slot} is a proposed time "
+                "that a teammate will confirm with you."
             )
         else:
-            channels = "Team Console, Teams and Slack" if teams_sent else "Team Console and Slack"
-            msg = f"Alerted {person_name} ({role}) via {channels} to join."
+            # Name only the channels that actually delivered (mock Slack is not "sent").
+            channels = ["Team Console"]
+            if teams_sent:
+                channels.append("Microsoft Teams")
+            if slack_res.get("delivered"):
+                channels.append("Slack")
+            if email_res.get("delivered"):
+                channels.append("email")
+            msg = f"Alerted {person_name} ({role}) via {', '.join(channels)} to join."
 
         handoff_entry = {
             "role": member.get("role", role),
@@ -690,7 +781,8 @@ class DemoToolExecutor:
             "person": person_name,
             "reason": reason,
             "status": status,
-            "calendar_slot": cal_result.get("booked_slot"),
+            "calendar_slot": booked_slot or proposed_slot,
+            "calendar_booked": bool(booked_slot),
             "calendar_mode": cal_result.get("calendar_mode", cal_result.get("mode", "mock")),
             "checked_candidates": checked_candidates,
             "email_delivered": bool(email_res.get("delivered")),
@@ -711,7 +803,15 @@ class DemoToolExecutor:
         return handoff_entry
 
     async def _set_language(self, code: str) -> dict[str, Any]:
-        norm = code.strip()
+        norm = normalize_language_code(code, current=self.state.language)
+        if norm is None:
+            # Unsupported language: keep the current one instead of breaking STT/TTS
+            return {
+                "ok": False,
+                "error": f"Unsupported language: {code.strip()[:40]}",
+                "supported": list(SUPPORTED_LANGUAGE_CODES),
+                "code": self.state.language,
+            }
         self.state.language = norm
         self.state.prospect["language"] = norm
         payload = {"code": norm, "label": LANGUAGE_LABELS.get(norm, norm)}
@@ -758,18 +858,30 @@ class DemoToolExecutor:
         )
         owner_name = owner.get("name", "Amaka Okafor")
         clean_details = details.strip()
+        # Only a slot with a real calendar event is "booked"; a proposed slot stays unconfirmed.
         booked_slot = next(
             (
                 h.get("calendar_slot")
                 for h in reversed(self.state.handoffs)
-                if h.get("calendar_slot")
+                if h.get("calendar_slot") and h.get("calendar_booked")
             ),
             None,
         )
+        proposed_slot = next(
+            (
+                h.get("calendar_slot")
+                for h in reversed(self.state.handoffs)
+                if h.get("calendar_slot") and not h.get("calendar_booked")
+            ),
+            None,
+        )
+        unbooked_label = (
+            clean_details
+            or (f"Proposed {proposed_slot} (to be confirmed by {owner_name})" if proposed_slot else "")
+            or "Pending owner confirmation"
+        )
         when_label = (
-            booked_slot or (clean_details if clean_details else "Pending owner confirmation")
-            if step_type == "meeting"
-            else "Immediate follow-up"
+            booked_slot or unbooked_label if step_type == "meeting" else "Immediate follow-up"
         )
         next_step = {
             "type": step_type,

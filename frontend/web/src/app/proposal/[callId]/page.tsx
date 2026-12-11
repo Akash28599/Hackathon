@@ -11,13 +11,13 @@ interface ProposalData {
   product: string;
   company: string;
   prospect_name: string;
-  prospect_role: string;
-  team_size: number;
-  use_case: string;
+  prospect_role?: string | null;
+  team_size?: number | null;
+  use_case?: string | null;
   features_seen: string[];
   recommended_plan: { name: string; public_price: string; includes: string[] };
   estimated_monthly_ngn: number;
-  roi_estimate: {
+  roi_estimate?: {
     hours_saved_per_week: number;
     estimated_monthly_value_ngn: number;
     note: string;
@@ -98,8 +98,9 @@ export default function ProposalPage() {
                 </div>
                 <h1 className="text-3xl font-bold text-slate-900 mt-1">{proposal.company}</h1>
                 <p className="text-sm text-slate-600 mt-1">
-                  Prepared for {proposal.prospect_name} ({proposal.prospect_role}) ·{" "}
-                  {proposal.team_size} seats
+                  Prepared for {proposal.prospect_name}
+                  {proposal.prospect_role ? ` (${proposal.prospect_role})` : ""}
+                  {proposal.team_size ? ` · ${proposal.team_size} seats` : ""}
                 </p>
               </div>
               <div className="text-right">
@@ -108,12 +109,14 @@ export default function ProposalPage() {
               </div>
             </header>
 
-            <section>
-              <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                Primary Business Goal
-              </h2>
-              <p className="text-base text-slate-800">{proposal.use_case}</p>
-            </section>
+            {proposal.use_case && (
+              <section>
+                <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
+                  Primary Business Goal
+                </h2>
+                <p className="text-base text-slate-800">{proposal.use_case}</p>
+              </section>
+            )}
 
             <section>
               <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-500 mb-2">
@@ -150,6 +153,7 @@ export default function ProposalPage() {
                 </ul>
               </div>
 
+              {proposal.roi_estimate?.estimated_monthly_value_ngn != null && (
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-5">
                 <div className="text-xs font-semibold text-emerald-700 uppercase">
                   Estimated Monthly Impact (NGN)
@@ -162,6 +166,7 @@ export default function ProposalPage() {
                 </div>
                 <p className="text-[11px] text-slate-500 mt-3">{proposal.roi_estimate?.note}</p>
               </div>
+              )}
             </section>
 
             <footer className="rounded-2xl bg-slate-900 text-white p-5 flex flex-wrap items-center justify-between gap-4">

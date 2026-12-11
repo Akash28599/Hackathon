@@ -12,7 +12,7 @@ from sqlmodel import col, desc, select
 from agent.tools.handoff import make_team_invite_code
 from app.auth import require_admin
 from app.models import Call, Handoff, KnowledgeSuggestion, ProductMap, RoutingRule, TeamMember
-from app.runtime import CallRuntimeManager
+from app.runtime import CallRuntimeManager, is_placeholder_answer
 
 router = APIRouter(tags=["team"], dependencies=[Depends(require_admin)])
 
@@ -231,8 +231,18 @@ async def review_knowledge_suggestion(
         if suggestion is None:
             raise HTTPException(status_code=404, detail="Suggestion not found")
 
+        if body.decision == "approved" and suggestion.status == "approved":
+            # Already published: approving twice must not append a duplicate FAQ entry
+            return {"ok": True, "id": suggestion_id, "status": "approved"}
+
         if body.edited_answer is not None:
-            suggestion.answer = body.edited_answer
+            suggestion.answer = body.edited_answer.strip()
+        if body.decision == "approved" and is_placeholder_answer(suggestion.answer):
+            # Never publish an empty or "[Needs human review]" answer to the approved FAQ
+            raise HTTPException(
+                status_code=400,
+                detail="Add a real answer (edited_answer) before approving this suggestion",
+            )
         suggestion.status = body.decision
         suggestion.reviewed_at = datetime.now(UTC)
 

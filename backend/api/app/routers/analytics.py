@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -271,21 +272,42 @@ async def export_proposal_pdf(call_id: str, request: Request) -> Response:
         if prop is None:
             raise HTTPException(status_code=404, detail="Proposal not found")
 
-    data = prop.proposal_json
-    features_html = "".join(f"<li>{f}</li>" for f in data.get("features_seen", []))
+    data = prop.proposal_json or {}
+
+    def esc(value: Any) -> str:
+        return html_lib.escape(str(value)) if value not in (None, "") else ""
+
+    features_html = "".join(f"<li>{esc(f)}</li>" for f in data.get("features_seen", []))
     plan = data.get("recommended_plan") or {}
     roi = data.get("roi_estimate") or {}
+    # Deal Desk omits facts the prospect never gave (role, team size, use case, ROI)
+    prepared_for = f"Prepared for <strong>{esc(data.get('prospect_name'))}</strong>"
+    if data.get("prospect_role"):
+        prepared_for += f" ({esc(data.get('prospect_role'))})"
+    if data.get("team_size"):
+        prepared_for += f" · Team size: {esc(data.get('team_size'))}"
+    use_case_html = (
+        f'<div class="box"><h3>Use Case</h3><p>{esc(data.get("use_case"))}</p></div>'
+        if data.get("use_case")
+        else ""
+    )
+    roi_html = (
+        f"<p>Estimated monthly value (ROI): ₦{int(roi.get('estimated_monthly_value_ngn') or 0):,}"
+        f" ({esc(roi.get('note'))})</p>"
+        if roi
+        else ""
+    )
     html = f"""<!doctype html>
 <html><head><meta charset="utf-8"><title>Orbit CRM Proposal</title>
 <style>body{{font-family:Arial,sans-serif;margin:40px;color:#111}}h1{{color:#6d28d9}}.box{{border:1px solid #ddd;border-radius:8px;padding:16px;margin:16px 0}}</style>
 </head><body>
-<h1>{data.get("product", "Orbit CRM")} — Tailored Proposal for {data.get("company")}</h1>
-<p>Prepared for <strong>{data.get("prospect_name")}</strong> ({data.get("prospect_role")}) · Team size: {data.get("team_size")}</p>
-<div class="box"><h3>Use Case</h3><p>{data.get("use_case")}</p></div>
+<h1>{esc(data.get("product") or "Orbit CRM")} — Tailored Proposal for {esc(data.get("company"))}</h1>
+<p>{prepared_for}</p>
+{use_case_html}
 <div class="box"><h3>Features Demonstrated</h3><ul>{features_html}</ul></div>
-<div class="box"><h3>Recommended Public Plan: {plan.get("name")}</h3><p>{plan.get("public_price")}</p>
-<p>Estimated monthly value (ROI): ₦{roi.get("estimated_monthly_value_ngn", 0):,} ({roi.get("note", "")})</p></div>
-<div class="box"><h3>Next Step & Owner</h3><p>Owner: {data.get("owner")}</p></div>
+<div class="box"><h3>Recommended Public Plan: {esc(plan.get("name"))}</h3><p>{esc(plan.get("public_price"))}</p>
+{roi_html}</div>
+<div class="box"><h3>Next Step & Owner</h3><p>Owner: {esc(data.get("owner"))}</p></div>
 </body></html>"""
 
     try:

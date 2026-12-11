@@ -117,11 +117,11 @@ export default function CallRoomPage() {
     audioBlocked,
     audioRef,
     latestVoiceRef,
-    stopPlaybackOnly,
     playVoice,
     playChunk,
     stopAgentSpeech,
     replayPendingVoice,
+    isAgentAudioRecent,
   } = useCallVoice({
     language,
     localRole: participantRole,
@@ -137,10 +137,9 @@ export default function CallRoomPage() {
       const clean = (textToSend ?? inputText).trim();
       if (!clean) return;
       const mySeq = ++turnSeqRef.current;
+      // No separate turn.cancel here: the new turn itself supersedes the running one on the
+      // server, and a cancel arriving after this message would cancel the new turn instead.
       stopAgentSpeech(abortControllerRef.current !== null);
-      if (wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: "turn.cancel" }));
-      }
       const controller = new AbortController();
       abortControllerRef.current = controller;
 
@@ -176,12 +175,34 @@ export default function CallRoomPage() {
     sendMessageRef.current = sendProspectMessage;
   }, [sendProspectMessage]);
 
+  // The prospect talks over the agent: silence it (including clips of this reply still on
+  // their way) and stop the walkthrough it is clicking through.
+  const handleBargeIn = useCallback(() => {
+    const wasSpeaking = Boolean(audioRef.current && !audioRef.current.paused);
+    stopAgentSpeech(false);
+    if (wasSpeaking && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "turn.cancel" }));
+    }
+  }, [audioRef, stopAgentSpeech]);
+
+  const lastSpeakingPingRef = useRef(0);
+  const notifyUserSpeaking = useCallback(() => {
+    const now = Date.now();
+    if (now - lastSpeakingPingRef.current < 1000) return;
+    lastSpeakingPingRef.current = now;
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "prospect.speaking" }));
+    }
+  }, []);
+
   const { micOn, userSpeaking, interimSpeech, toggleMic, restartForLanguage } = useContinuousMic({
     language: participantRole === "team" ? teamLanguage : language,
     micActiveRef,
     isAgentAudioPlaying: () => Boolean(audioRef.current && !audioRef.current.paused),
+    isAgentAudioRecent: () => isAgentAudioRecent(),
     getLatestAgentText: () => latestVoiceRef.current?.text ?? "",
-    onBargeIn: stopPlaybackOnly,
+    onBargeIn: handleBargeIn,
+    onUserSpeechStart: notifyUserSpeaking,
     onFinalUtterance: (spoken) => void sendMessageRef.current(spoken),
     onPermissionBlocked: () =>
       pushTrace("coach", "Microphone Blocked", "Allow microphone access in your browser."),
@@ -345,10 +366,11 @@ export default function CallRoomPage() {
 
   // Real-time WebSocket call room connection
   useEffect(() => {
-    const ws = new WebSocket(wsUrl(`/ws/call/${callId}`));
-    wsRef.current = ws;
+    let disposed = false;
+    let retries = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    ws.onmessage = (evt) => {
+    const handleMessage = (evt: MessageEvent) => {
       try {
         const msg = JSON.parse(evt.data as string) as {
           type: string;
@@ -523,7 +545,9 @@ export default function CallRoomPage() {
           pushTrace("switch", autoLabel, `Active language: ${String(data.label || code)}`);
           const sttBucket = (c: string) =>
             c === "yo" || c === "ha" || c === "ig" ? "spitch" : c === "hi" ? "hi" : c === "en-IN" ? "en-IN" : "multi";
-          if (data.auto_detected && sttBucket(prev) !== sttBucket(code)) {
+          // The prospect's speech recognizer follows their language (asked for or detected);
+          // a teammate keeps listening in their own language.
+          if (participantRole !== "team" && sttBucket(prev) !== sttBucket(code)) {
             restartForLanguageRef.current(code);
           }
         } else if (msg.type === "skill.repaired") {
@@ -579,7 +603,11 @@ export default function CallRoomPage() {
           setOrbState("handing_off");
           pushTrace("handoff", `Handoff -> ${person}`, String(data.reason || ""));
         } else if (msg.type === "call.ending") {
-          void endDemoCall();
+          // The agent wrapped up: the prospect's tab ends the call once, for everyone.
+          if (participantRole !== "team") void endDemoCall();
+        } else if (msg.type === "call.ended") {
+          // Ended here or on another tab: stop the mic and leave instead of a dead room.
+          leaveEndedCall();
         } else if (msg.type === "participant.joined" && data.role === "team") {
           setHumanJoined(String(data.name));
           setHandoffToast(`${String(data.name)} joined the live call`);
@@ -600,9 +628,30 @@ export default function CallRoomPage() {
       }
     };
 
+    const connect = () => {
+      const ws = new WebSocket(wsUrl(`/ws/call/${callId}`));
+      wsRef.current = ws;
+      ws.onopen = () => {
+        retries = 0;
+      };
+      ws.onmessage = handleMessage;
+      ws.onclose = () => {
+        if (wsRef.current === ws) wsRef.current = null;
+        if (disposed) return;
+        // A network blip or API restart must not leave the call silent: reconnect. The
+        // server's state.snapshot then restores captions, the screen and the latest reply.
+        retryTimer = setTimeout(connect, Math.min(4000, 400 * 2 ** retries));
+        retries += 1;
+      };
+    };
+    connect();
+
     return () => {
-      ws.close();
+      disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      const ws = wsRef.current;
       wsRef.current = null;
+      ws?.close();
     };
   }, [appendTranscriptTurn, callId, participantRole, playChunk, playVoice, pushTrace]);
 
@@ -708,16 +757,30 @@ export default function CallRoomPage() {
     }
   }
 
+  // Refs, not state: the socket handler that calls these was created on the first render.
+  const endingRef = useRef(false);
+  const leftRef = useRef(false);
+
+  function leaveEndedCall() {
+    if (leftRef.current) return;
+    leftRef.current = true;
+    stopAgentSpeech();
+    if (micActiveRef.current) toggleMic();
+    // Analytics is admin-only; prospects and teammates land on the prospect-facing proposal
+    router.push(getAdminToken() ? `/analytics/${callId}` : `/proposal/${callId}`);
+  }
+
   async function endDemoCall() {
-    if (ending) return;
+    if (endingRef.current || leftRef.current) return;
+    endingRef.current = true;
     setEnding(true);
     try {
       stopAgentSpeech();
-      if (micOn) toggleMic();
+      if (micActiveRef.current) toggleMic();
       await apiFetch(`/api/calls/${callId}/end`, { method: "POST" });
-      // Analytics is admin-only; prospects and teammates land on the prospect-facing proposal
-      router.push(getAdminToken() ? `/analytics/${callId}` : `/proposal/${callId}`);
+      leaveEndedCall();
     } catch {
+      endingRef.current = false;
       setEnding(false);
     }
   }

@@ -82,7 +82,7 @@ class _SarvamChunkedStream(tts.ChunkedStream):
                     "target_language_code": "hi-IN",
                     "speaker": self._sarvam.speaker,
                     "speech_sample_rate": self._sarvam.sample_rate,
-                    "model": "bulbul:v1",
+                    "model": "bulbul:v3",
                 },
             )
             resp.raise_for_status()
@@ -99,7 +99,7 @@ class SarvamTTS(tts.TTS[Any]):
         self,
         *,
         api_key: str,
-        speaker: str = "anant",
+        speaker: str = "priya",
         sample_rate: int = 24000,
     ) -> None:
         super().__init__(

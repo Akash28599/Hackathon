@@ -53,6 +53,8 @@ export function useCallVoice({
   // clips received for it, so an autoplay-blocked reply can be replayed in full.
   const activeTurnKeyRef = useRef("");
   const latestChunksRef = useRef<PendingVoice[]>([]);
+  // When the agent's audio last stopped: room echo of its last words can still reach the mic.
+  const lastAudioEndRef = useRef(0);
   const languageRef = useRef(language);
   const localRoleRef = useRef(localRole);
   const voiceGenderRef = useRef(voiceGender);
@@ -77,6 +79,7 @@ export function useCallVoice({
   const stopPlaybackOnly = useCallback(() => {
     audioQueueRef.current = [];
     if (audioRef.current) {
+      if (!audioRef.current.paused) lastAudioEndRef.current = Date.now();
       audioRef.current.pause();
       audioRef.current.currentTime = 0;
       audioRef.current = null;
@@ -89,6 +92,7 @@ export function useCallVoice({
   const startClipRef = useRef<(item: PendingVoice) => void>(() => {});
 
   const finishOrAdvance = useCallback(() => {
+    lastAudioEndRef.current = Date.now();
     const next = audioQueueRef.current.shift();
     if (next && voiceOnRef.current) {
       startClipRef.current(next);
@@ -207,10 +211,13 @@ export function useCallVoice({
         return;
       }
       const cleanText = (text ?? "").trim();
+      // Browsers have no Yoruba, Hausa or Igbo voice: an English one would read the text out.
+      const noBrowserVoice = ["yo", "ha", "ig"].includes(captionTurn?.lang ?? "");
       const effectiveCaptionsOnly =
         captionsOnly ||
         Boolean(captionTurn?.tts_unavailable) ||
-        (!audioB64 && (resolvedAudience === "team" || captionTurn?.role === "interpreter"));
+        (!audioB64 &&
+          (resolvedAudience === "team" || captionTurn?.role === "interpreter" || noBrowserVoice));
       const item: PendingVoice = {
         b64: effectiveCaptionsOnly ? null : audioB64,
         mime: audioMime,
@@ -278,6 +285,12 @@ export function useCallVoice({
     [startClip]
   );
 
+  /** True while agent audio plays and for a short tail after it stops. */
+  const isAgentAudioRecent = useCallback((tailMs: number = 1200): boolean => {
+    const playing = Boolean(audioRef.current && !audioRef.current.paused);
+    return playing || Date.now() - lastAudioEndRef.current < tailMs;
+  }, []);
+
   const stopAgentSpeech = useCallback(
     (abortInFlight: boolean = true) => {
       stopPlaybackOnly();
@@ -337,5 +350,6 @@ export function useCallVoice({
     playChunk,
     stopAgentSpeech,
     replayPendingVoice,
+    isAgentAudioRecent,
   };
 }

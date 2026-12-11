@@ -40,16 +40,20 @@ async def list_interactive_elements(page: Any, limit: int = 55) -> list[dict[str
                     const style = window.getComputedStyle(el);
                     if (style.visibility === 'hidden' || style.display === 'none') continue;
                     const aria = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim().slice(0, 90);
-                    const rawText = (el.innerText || aria || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim();
+                    const inputType = (el.getAttribute('type') || '').toLowerCase();
+                    const isInput = ['input', 'textarea', 'select'].includes(el.tagName.toLowerCase());
+                    // Form fields are named by their <label>/aria/placeholder/name, NEVER by el.value:
+                    // typed passwords, emails or phone numbers must not reach the LLM page summary.
+                    const fieldName = isInput
+                        ? ((el.labels && el.labels[0] && el.labels[0].innerText) || aria || el.getAttribute('placeholder') || el.getAttribute('name') || '')
+                        : '';
+                    const rawText = (isInput ? fieldName : (el.innerText || aria || '')).replace(/\\s+/g, ' ').trim();
                     const text = rawText.slice(0, 70);
                     const testid = el.getAttribute('data-testid') || '';
                     const href = el.getAttribute('href') || '';
                     const title = (el.getAttribute('title') || '').trim().slice(0, 70);
-                    const inputType = (el.getAttribute('type') || '').toLowerCase();
-                    const isInput = ['input', 'textarea', 'select'].includes(el.tagName.toLowerCase());
-                    const currentVal = (isInput && inputType !== 'password')
-                        ? String(el.value || '').trim().slice(0, 50)
-                        : '';
+                    // Only an empty/filled flag leaves the page (the planner needs it for required fields).
+                    const isFilled = isInput && String(el.value || '').trim().length > 0;
                     const isRequired = Boolean(el.required);
                     if (!text && !testid && !aria) continue;
                     visible.push({
@@ -62,7 +66,7 @@ async def list_interactive_elements(page: Any, limit: int = 55) -> list[dict[str
                         testid,
                         href,
                         inputType,
-                        value: currentVal,
+                        filled: isFilled,
                         required: isRequired,
                     });
                     if (visible.length >= maxItems) break;
@@ -87,8 +91,8 @@ def format_elements_summary(elements: list[dict[str, Any]]) -> str:
         if item.get("tag") in {"input", "textarea", "select"}:
             if item.get("required"):
                 meta_parts.append("required")
-            val = item.get("value")
-            meta_parts.append(f'value="{val or ""}"')
+            # Never the actual value (could be a password/PII): just whether the field is filled.
+            meta_parts.append("filled" if item.get("filled") else 'value=""')
         meta = f" [{' '.join(meta_parts)}]" if meta_parts else ""
         lines.append(f'[{item["index"]}] {item["tag"]} "{label}"{aria}{meta}{tid}')
     return "\n".join(lines)

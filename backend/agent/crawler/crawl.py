@@ -39,13 +39,25 @@ async def _fetch_sitemap_urls(origin: str, netloc: str, limit: int = 8) -> list[
             locs = re.findall(r"<loc>\s*(https?://[^<\s]+)\s*</loc>", resp.text)
             for u in locs:
                 parsed = urlparse(u)
-                if parsed.netloc == netloc and (parsed.path or "/") not in {"/login", "/logout"}:
+                if parsed.netloc == netloc and not _is_skipped_link(parsed.path or "/"):
                     found.append(f"{origin}{parsed.path or '/'}")
                     if len(found) >= limit:
                         break
     except Exception:
         return []
     return found
+
+
+# Links the crawler must never follow: visiting them ends the demo session (logout) or
+# re-opens the login form. Matches /logout, /log-out, /signout, /sign_out, /auth/logoff ...
+_SESSION_LINK_RE = re.compile(r"\b(?:log|sign)[\s_-]?(?:out|off)\b", re.IGNORECASE)
+
+
+def _is_skipped_link(path: str, text: str = "") -> bool:
+    """True for login/logout-style links (by path or visible link text) the crawler must skip."""
+    if path.rstrip("/") == "/login":
+        return True
+    return bool(_SESSION_LINK_RE.search(path.replace("/", " ")) or _SESSION_LINK_RE.search(text))
 
 
 def _looks_like_bot_block(title: str, body_text: str) -> bool:
@@ -109,7 +121,7 @@ async def crawl_product(
         while queue and len(pages) < max_pages:
             target_url = queue.popleft()
             norm = urlparse(target_url).path or "/"
-            if norm in visited or norm == "/login":
+            if norm in visited or _is_skipped_link(norm):
                 continue
             visited.add(norm)
 
@@ -183,7 +195,8 @@ async def crawl_product(
                 parsed = urlparse(abs_url)
                 if parsed.netloc == parsed_root.netloc:
                     p_path = parsed.path or "/"
-                    if p_path not in visited and p_path != "/login":
+                    link_text = str(link.get("text", ""))
+                    if p_path not in visited and not _is_skipped_link(p_path, link_text):
                         queue.append(f"{origin}{p_path}")
 
         await browser.close()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -140,12 +141,50 @@ def score_best_element(
     return matched
 
 
-def _resolve_target_locator(page: Any, step: UiActionStep, element: dict[str, Any] | None) -> Any:
+async def _locate_by_text(page: Any, text: str) -> Any:
+    """Prefer an exact accessible-name / text match before a substring match.
+
+    A loose get_by_text("All Leads") also matches "Delete All Leads"; exact matches go first and
+    any loose fallback is re-checked by the post-resolution guard in execute_dynamic_goal.
+    """
+    for exact_loc in (
+        page.get_by_role("button", name=text, exact=True),
+        page.get_by_role("link", name=text, exact=True),
+        page.get_by_text(text, exact=True),
+    ):
+        with contextlib.suppress(Exception):
+            if await exact_loc.count() > 0:
+                return exact_loc.first
+    return page.get_by_text(text, exact=False).first
+
+
+async def _describe_resolved_element(loc: Any) -> str:
+    """Accessible names of the element the locator actually resolved to (never input values)."""
+    try:
+        desc = await loc.evaluate(
+            """(el) => [
+                ['input', 'select', 'textarea'].includes(el.tagName.toLowerCase())
+                    ? (el.getAttribute('placeholder') || el.getAttribute('name') || '')
+                    : (el.innerText || ''),
+                el.getAttribute('aria-label') || '',
+                el.getAttribute('title') || '',
+                el.getAttribute('data-testid') || '',
+                el.getAttribute('href') || '',
+            ].map((s) => String(s).replace(/\\s+/g, ' ').trim().slice(0, 120)).filter(Boolean).join(' ')"""
+        )
+    except Exception:
+        return ""
+    return str(desc or "")
+
+
+async def _resolve_target_locator(
+    page: Any, step: UiActionStep, element: dict[str, Any] | None
+) -> Any:
     testid = step.testid or (str(element["testid"]) if element and element.get("testid") else "")
     if testid:
         return page.get_by_test_id(testid).first
     if step.text_hint:
-        return page.get_by_text(step.text_hint, exact=False).first
+        return await _locate_by_text(page, step.text_hint)
     aria = str(element["aria"]) if element and element.get("aria") else ""
     if aria and element:
         tag = str(element.get("tag", ""))
@@ -156,7 +195,7 @@ def _resolve_target_locator(page: Any, step: UiActionStep, element: dict[str, An
         return page.locator(f'[aria-label="{aria}"]').first
     label = str(element["text"]) if element and element.get("text") else ""
     if label:
-        return page.get_by_text(label, exact=False).first
+        return await _locate_by_text(page, label)
     raise ValueError("Dynamic UI step missing resolvable locator target")
 
 
@@ -319,7 +358,19 @@ async def execute_dynamic_goal(
     last_summary = ""
     last_action = ""
 
+    def _cancelled_result() -> SkillResult:
+        return SkillResult(
+            success=executed_steps > 0,
+            feature_id="freeform",
+            steps_run=executed_steps,
+            current_page=cur_path,
+            message="Stopped: the prospect interrupted.",
+        )
+
     for round_idx in range(1, max_rounds + 1):
+        # An interruption stops the whole plan, not just the current round's steps.
+        if is_cancelled and is_cancelled():
+            return _cancelled_result()
         elements = await list_interactive_elements(page)
         visible_text = await get_visible_page_text(page)
         by_index = {int(el["index"]): el for el in elements}
@@ -332,6 +383,8 @@ async def execute_dynamic_goal(
             llm_router=llm_router,
             history_notes=history_notes,
         )
+        if is_cancelled and is_cancelled():
+            return _cancelled_result()
         if not plan.steps:
             if executed_steps > 0:
                 break
@@ -449,8 +502,26 @@ async def execute_dynamic_goal(
                     await page.goto(target_url, wait_until="domcontentloaded", timeout=8000)
                     await page.wait_for_timeout(160)
                 else:
-                    loc = _resolve_target_locator(page, step, target_el)
+                    loc = await _resolve_target_locator(page, step, target_el)
                     await loc.wait_for(state="visible", timeout=4000)
+                    if step.action != "highlight":
+                        # Re-check the element the locator ACTUALLY resolved to, before any
+                        # highlight/click/fill: the plan said "All Leads" but a loose text match
+                        # can land on "Delete All Leads" or an icon-only title="Delete" button.
+                        resolved_desc = await _describe_resolved_element(loc)
+                        resolved_guard = check_action_allowed(
+                            resolved_desc, safe=False, require_label=step.action == "click"
+                        )
+                        if not resolved_guard.allowed:
+                            return SkillResult(
+                                success=False,
+                                feature_id="freeform",
+                                steps_run=executed_steps,
+                                current_page=cur_path,
+                                message=resolved_guard.reason,
+                                blocked=True,
+                                error=resolved_guard.reason,
+                            )
                     hold_ms = (
                         150 if multi_step_sync else (900 if step.action == "highlight" else 240)
                     )
@@ -592,7 +663,7 @@ async def resolve_broken_skill_step(
     safe_elements: list[dict[str, Any]] = []
     for el in elements:
         label = " ".join(
-            str(el.get(k) or "").strip() for k in ("text", "aria", "testid") if el.get(k)
+            str(el.get(k) or "").strip() for k in ("text", "aria", "title", "testid", "href") if el.get(k)
         )
         if check_action_allowed(label, safe=False, require_label=True).allowed:
             safe_elements.append(el)
