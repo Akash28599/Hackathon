@@ -17,7 +17,7 @@ import {
   X,
 } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
-import { apiFetch, wsUrl } from "@/lib/api";
+import { adminWsUrl, apiFetch } from "@/lib/api";
 
 interface TeamOverview {
   handoffs: Array<{
@@ -121,7 +121,7 @@ export default function TeamConsolePage() {
 
   useEffect(() => {
     void refresh();
-    const ws = new WebSocket(wsUrl("/ws/team"));
+    const ws = new WebSocket(adminWsUrl("/ws/team"));
     ws.onmessage = (evt) => {
       try {
         const msg = JSON.parse(evt.data as string) as {

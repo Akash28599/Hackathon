@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { KnowledgeGraph3D, type GraphNode } from "@/components/graph/KnowledgeGraph3D";
-import { apiFetch, wsUrl } from "@/lib/api";
+import { adminWsUrl, apiFetch } from "@/lib/api";
 
 interface EditableTeamMember {
   id?: string;
@@ -83,7 +83,7 @@ export default function SetupPage() {
     setCrawling(true);
     setLivePages([]);
     setCrawlStatus("Launching Scout headless browser...");
-    const ws = new WebSocket(wsUrl("/ws/setup/crawl"));
+    const ws = new WebSocket(adminWsUrl("/ws/setup/crawl"));
     ws.onopen = () => {
       ws.send(JSON.stringify({ url: crawlUrl, product_name: productName }));
     };

@@ -44,6 +44,7 @@ from app.models import (  # noqa: E402
     TranscriptTurn,
     UsageCost,
 )
+from app.report_email import send_admin_call_report  # noqa: E402
 from app.seed import ORBIT_PRODUCT_MAP  # noqa: E402
 
 logger = logging.getLogger("metamate.runtime")
@@ -534,6 +535,17 @@ class CallRuntimeManager:
         }
         await self.broadcast_call(call_id, payload)
         await self.broadcast_team(payload)
+        # Email the analytics to admins without delaying the prospect's end-of-call response
+        self._spawn(
+            send_admin_call_report(
+                self.settings,
+                call_id=call_id,
+                prospect=dict(state.prospect),
+                report=report_json,
+                started_at=state.started_at,
+                ended_at=ended_at,
+            )
+        )
         return {"report": report_json, "proposal": proposal_json}
 
     async def _reset_demo_sandbox(self) -> None:
