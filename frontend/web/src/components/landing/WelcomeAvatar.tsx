@@ -15,7 +15,8 @@ const VIDEO_SRC = "/videos/metamate-welcome.mp4";
 const CAPTIONS_SRC = "/videos/metamate-welcome.vtt";
 const POSTER_SRC = "/images/metamate-welcome-poster.jpg";
 
-const MEDIA_CLASS = "w-full h-full object-cover object-[50%_15%]";
+// Absolute, so the box keeps one size: the poster (portrait) and the video (16:9) differ.
+const MEDIA_CLASS = "absolute inset-0 w-full h-full object-cover object-[50%_15%]";
 
 export function WelcomeAvatar() {
   const videoRef = useRef<HTMLVideoElement>(null);

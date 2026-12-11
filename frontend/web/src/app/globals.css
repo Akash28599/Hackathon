@@ -24,15 +24,6 @@ body {
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
-/* Landing page: hide the browser scrollbar (scrolling still works) */
-html.mm-no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-html.mm-no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
 /* ---------- Landing brand system ----------
    Royal Purple #7138E8 · Midnight Navy #19172F · Champagne Gold #F5C928
    Lavender White #F8F6FF · Pure White #FFFFFF · Emerald Green #20B98A */
