@@ -7,6 +7,8 @@ __pycache__
 node_modules
 **/.next
 .env
+**/.env
+**/.env.*
 secrets
 *.log
 *.pyc
