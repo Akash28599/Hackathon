@@ -84,12 +84,11 @@ def normalize_stt_text(text: str) -> str:
 
 def deepgram_language_for_code(code: str) -> str:
     """Map MetaMate language code to Deepgram Nova-3 live streaming language code."""
-    if code == "en-IN":
-        return "en-IN"
     if code == "hi":
         return "hi"
-    # Nova-3 "multi" handles Nigerian English, Indian-accented English, and Pidgin code-switching cleanly.
-    if code in {"en-NG", "pcm"}:
+    # Nova-3 "multi" transcribes English and Hindi in one stream (code-switching included), so a
+    # customer who switches to Hindi mid-call is understood, and so is Nigerian English / Pidgin.
+    if code in {"en-IN", "en-NG", "pcm"}:
         return "multi"
     return "en"
 

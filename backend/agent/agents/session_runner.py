@@ -136,6 +136,14 @@ def _clean_translation_output(raw: str) -> str:
     return _TRANSLATION_LABEL_RE.sub("", clean).strip()
 
 
+def _is_plain_english(text: str) -> bool:
+    """English words only: no Devanagari or Nigerian-language letters, no Hindi/Pidgin phrasing."""
+    clean = text.strip()
+    if not clean or not clean.isascii():
+        return False
+    return detect_utterance_language(clean, current_lang="en-IN") in (None, "en-NG")
+
+
 def _interpreter_intro_text(member_name: str, member_role: str, lang: str) -> str:
     """Localized spoken intro when a teammate joins in Interpreter Mode."""
     role_clean = member_role.strip() or "Sales"
@@ -728,6 +736,28 @@ class ConversationSession:
         # Interpreter mode only makes sense while a teammate leads: after a hand-back or transfer
         # the AI must answer again instead of translating every turn.
         if self.state.interpreter_mode and self.state.active_agent != "human":
+            await self._stop_interpreter()
+
+        # The customer went back to English: everyone on the call understands them directly, so
+        # interpreting stops (it starts again by itself if they speak Hindi or another language).
+        if (
+            self.state.interpreter_mode
+            and role_norm == "prospect"
+            and record_prospect_turn
+            and scripted is None
+            and not wake_ai
+            and _is_plain_english(text)
+        ):
+            self.state.language = self.state.team_language
+            self.state.prospect["language"] = self.state.team_language
+            await self.bus.emit(
+                "language.switched",
+                {
+                    "code": self.state.team_language,
+                    "label": LANGUAGE_LABELS.get(self.state.team_language, "English"),
+                    "auto_detected": True,
+                },
+            )
             await self._stop_interpreter()
 
         # Interpreter mode: live two-way translation when a non-English prospect meets an English teammate
@@ -1723,6 +1753,19 @@ class ConversationSession:
         audio_mime = ""
         tts_unavail = False
 
+        if role_norm == "prospect" and self.enable_tts_audio and translated != clean_src:
+            # The teammate hears the customer's words in English, spoken by MetaMate.
+            audio_b64, audio_mime = await synthesize_speech_b64(
+                translated,
+                language=tgt,
+                persona="metamate",
+                voice_gender=normalize_voice_gender(self.state.voice_gender),
+                config=self.config,
+            )
+            if audio_b64:
+                self.latest_audio_b64 = audio_b64
+                self.latest_audio_mime = audio_mime
+                self.latest_audio_audience = "team"
         if role_norm == "team":
             if self.enable_tts_audio:
                 audio_b64, audio_mime = await synthesize_speech_b64(
@@ -1756,7 +1799,7 @@ class ConversationSession:
             extra_secrets=secrets_list,
         )
 
-        if role_norm == "team" and audio_b64:
+        if audio_b64:
             await self.bus.emit("orb.state", {"state": "speaking", "agent": self.state.active_agent})
         else:
             await self.bus.emit("orb.state", {"state": "idle", "agent": self.state.active_agent})
@@ -1765,8 +1808,8 @@ class ConversationSession:
             "transcript.turn",
             {
                 **trans_turn,
-                "audio_b64": audio_b64 if role_norm == "team" else None,
-                "audio_mime": audio_mime if role_norm == "team" else "",
+                "audio_b64": audio_b64,
+                "audio_mime": audio_mime if audio_b64 else "",
             },
         )
         await self.bus.emit(
