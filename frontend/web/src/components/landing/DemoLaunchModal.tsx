@@ -18,7 +18,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
   const [email, setEmail] = useState("");
   const [teamSize, setTeamSize] = useState("12");
   const [targetUrl, setTargetUrl] = useState("");
-  const [language, setLanguage] = useState("en-NG");
+  const [language, setLanguage] = useState("en-IN");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
 

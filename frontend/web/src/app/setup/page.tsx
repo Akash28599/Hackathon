@@ -166,7 +166,7 @@ export default function SetupPage() {
           prospect_name: "Demo Guest",
           prospect_company: productName || "Website Review",
           team_size: 10,
-          language: "en-NG",
+          language: "en-IN",
           target_url: crawlUrl.trim(),
           product_name: productName.trim(),
           start_browser: true,

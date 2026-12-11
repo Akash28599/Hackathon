@@ -82,18 +82,18 @@ _LANGUAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             re.IGNORECASE,
         ),
     ),
-    ("en-IN", re.compile(r"\b(?:indian\s+english|switch\s+to\s+en-in)\b", re.IGNORECASE)),
+    ("en-NG", re.compile(r"\b(?:nigerian\s+english|switch\s+to\s+en-ng)\b", re.IGNORECASE)),
     (
-        "en-NG",
+        "en-IN",
         re.compile(
-            r"\b(?:back\s+to\s+english|speak\s+english|in\s+english|nigerian\s+english)\b",
+            r"\b(?:back\s+to\s+english|speak\s+english|in\s+english|indian\s+english|switch\s+to\s+en-in)\b",
             re.IGNORECASE,
         ),
     ),
 )
 
 
-def detect_utterance_language(text: str, *, current_lang: str = "en-NG") -> str | None:
+def detect_utterance_language(text: str, *, current_lang: str = "en-IN") -> str | None:
     """Detect code-switching in an utterance without dropdown interaction; None if unchanged."""
     clean = text.strip()
     if not clean:
@@ -127,7 +127,7 @@ def build_speech_engines(
 ) -> tuple[Any, Any]:
     """Return (stt_plugin, tts_plugin) for the requested language and persona."""
     cfg = config or get_agent_config()
-    code = language if language in SUPPORTED_LANGUAGES else "en-NG"
+    code = language if language in SUPPORTED_LANGUAGES else "en-IN"
 
     if code in {"yo", "ha", "ig"}:
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()

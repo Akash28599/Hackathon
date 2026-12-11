@@ -25,7 +25,7 @@ export default function CallRoomPage() {
   const inviteCode = searchParams.get("code") || "";
 
   const [mode, setMode] = useState<"mock" | "livekit">("mock");
-  const [language, setLanguage] = useState("en-NG");
+  const [language, setLanguage] = useState("en-IN");
   const [persona, setPersona] = useState<AgentPersona>("metamate");
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [intentScore, setIntentScore] = useState(35);
@@ -42,7 +42,7 @@ export default function CallRoomPage() {
   const [showBrain, setShowBrain] = useState(false);
   const [showTextInput, setShowTextInput] = useState(false);
   const [interactiveControl, setInteractiveControl] = useState(false);
-  const [viewMode, setViewMode] = useState<"video" | "demo">("video");
+  const [viewMode, setViewMode] = useState<"video" | "demo">("demo");
   const [camOn, setCamOn] = useState(false);
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -101,6 +101,7 @@ export default function CallRoomPage() {
     latestVoiceRef,
     stopPlaybackOnly,
     playVoice,
+    playChunk,
     stopAgentSpeech,
     replayPendingVoice,
   } = useCallVoice({
@@ -200,7 +201,7 @@ export default function CallRoomPage() {
           started_at?: string;
         };
         setMode(callRec.mode);
-        setLanguage(callRec.language || "en-NG");
+        setLanguage(callRec.language || "en-IN");
         setPersona(callRec.active_agent || "metamate");
         setIntentScore(callRec.intent_score ?? 35);
         setCurrentPage(callRec.current_page || "/dashboard");
@@ -335,6 +336,13 @@ export default function CallRoomPage() {
           } else {
             appendTranscriptTurn(turn);
           }
+        } else if (msg.type === "voice.chunk") {
+          playChunk(
+            String(data.turn_key ?? ""),
+            typeof data.audio_b64 === "string" ? data.audio_b64 : null,
+            typeof data.audio_mime === "string" ? data.audio_mime : undefined,
+            typeof data.text === "string" ? data.text : ""
+          );
         } else if (msg.type === "orb.state") {
           setOrbState((data.state as OrbState) || "idle");
           if (data.agent) setPersona(data.agent as AgentPersona);
@@ -345,7 +353,7 @@ export default function CallRoomPage() {
           setTimeout(() => setOrbState("idle"), 1500);
           pushTrace("switch", "Agent Handoff", `Switched active speaker to ${agent}`);
         } else if (msg.type === "language.switched") {
-          const code = String(data.code || "en-NG");
+          const code = String(data.code || "en-IN");
           const prev = languageRef.current;
           setLanguage(code);
           const autoLabel = data.auto_detected ? "Auto-switched language" : "Language Switch";
@@ -428,7 +436,7 @@ export default function CallRoomPage() {
       ws.close();
       wsRef.current = null;
     };
-  }, [appendTranscriptTurn, callId, playVoice, pushTrace]);
+  }, [appendTranscriptTurn, callId, playChunk, playVoice, pushTrace]);
 
   // Live recording elapsed timer (00:00)
   useEffect(() => {

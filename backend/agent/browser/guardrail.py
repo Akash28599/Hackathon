@@ -22,7 +22,8 @@ BLOCKED_ACTION_KEYWORDS: tuple[str, ...] = (
     "checkout",
     "cancel subscription",
     "reset workspace",
-    "settings",
+    # Opening or explaining Settings is allowed; the billing, payment and reset
+    # controls on that page are still caught by the keywords above.
     "payout",
     "api key",
     "password",

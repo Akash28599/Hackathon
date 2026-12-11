@@ -9,6 +9,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+# Imported at load time on purpose: the import takes ~5 s on Windows, and doing it lazily inside
+# the first call froze the event loop (voice, screen frames, every call) during that turn.
+import anthropic
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
@@ -85,8 +88,8 @@ class MockLLM:
             ("ha", ("hausa", "sannu", "yaya", "barka", "ina kwana")),
             ("ig", ("igbo", "kedu", "ndewo", "biko", "daalu")),
             ("hi", ("hindi", "namaste", "नमस्ते", "kaise", "kya", "हिन्दी")),
-            ("en-IN", ("indian english",)),
-            ("en-NG", ("back to english", "in english", "speak english", "nigerian english")),
+            ("en-NG", ("nigerian english",)),
+            ("en-IN", ("back to english", "in english", "speak english", "indian english")),
         ]
         for code, markers in lang_triggers:
             if _contains_any(lower, markers) and code != language:
@@ -500,6 +503,20 @@ class MockLLM:
                 updates["team_size"] = int(size_match.group(1))
             if "yes" in lower or "record" in lower or "fine" in lower or "go ahead" in lower:
                 updates["recording_consent"] = True
+            name_match = re.search(
+                r"\b(?:my name is|i am|i'm|this is)\s+([A-Za-z][A-Za-z'-]+)",
+                user_text,
+                re.IGNORECASE,
+            )
+            if name_match and name_match.group(1).lower() not in {
+                "a",
+                "an",
+                "the",
+                "from",
+                "looking",
+                "interested",
+            }:
+                updates["name"] = name_match.group(1).capitalize()
             if updates:
                 tool_calls.append(
                     ToolCallRequest(
@@ -572,6 +589,18 @@ class MockLLM:
                     "सकता हूँ? कृपया अपना नाम, कंपनी और अपनी मुख्य आवश्यकता बताएं।"
                 ),
             )
+        elif any(tc.name == "update_prospect" and tc.arguments.get("name") for tc in tool_calls):
+            # The guided tour starts on its own right after this, so ask nothing.
+            name = next(str(tc.arguments["name"]) for tc in tool_calls if tc.arguments.get("name"))
+            reply = self._localized_demo_line(
+                language,
+                en=f"Nice to meet you, {name}!",
+                pcm=f"Nice one, {name}!",
+                yo=f"Ó dára láti pàdé yín, {name}!",
+                ha=f"Na ji daɗin saninka, {name}!",
+                ig=f"Ọ dị m ụtọ ịmata gị, {name}!",
+                hi=f"आपसे मिलकर खुशी हुई, {name}!",
+            )
         else:
             reply = self._localized_demo_line(
                 language,
@@ -593,8 +622,8 @@ class MockLLM:
             if any(word in item["q"].lower() for word in q_lower.split() if len(word) > 3):
                 return str(item["a"])
         return (
-            "Let me check our approved FAQ: Orbit CRM supports Naira (₦), Slack/Google Calendar, "
-            "and CSV exports. Let me know if you'd like a human teammate for deeper specifics."
+            "I don't know that — it isn't in my approved product information, and I don't want "
+            "to guess. I can bring in a teammate who can answer it accurately."
         )
 
     def _localized_demo_line(
@@ -711,7 +740,7 @@ class LLMRouter:
                 res = self.mock.generate_turn(
                     user_text=ctx.get("user_text", messages[-1]["content"] if messages else ""),
                     agent_role=ctx.get("agent_role", "metamate"),
-                    language=ctx.get("language", "en-NG"),
+                    language=ctx.get("language", "en-IN"),
                     prospect=ctx.get("prospect", {}),
                     has_introduced=ctx.get("has_introduced", True),
                     product_map=ctx.get("product_map", {}),
@@ -875,8 +904,6 @@ class LLMRouter:
         max_tokens: int = 512,
     ) -> LLMResult:
         import asyncio
-
-        import anthropic
 
         azure_key = self.config.azure_ai_api_key.get_secret_value().strip()
         azure_url = self.config.azure_ai_base_url.strip()

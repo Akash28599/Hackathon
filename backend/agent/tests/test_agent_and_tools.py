@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from agent.agents.session_runner import split_for_speech
 from agent.browser.dynamic_planner import UiActionPlan, execute_dynamic_goal, score_best_element
 from agent.browser.guardrail import check_action_allowed
 from agent.crawler.build_map import build_product_map_from_crawl
@@ -18,6 +19,40 @@ def test_guardrail_blocks_destructive_actions() -> None:
     assert d2.allowed is False
     d3 = check_action_allowed("Open Leads workspace", safe=True)
     assert d3.allowed is True
+
+
+def test_guardrail_allows_settings_but_not_billing_or_reset() -> None:
+    assert check_action_allowed("Open the Settings page", safe=False).allowed is True
+    assert check_action_allowed("Show the workspace settings", safe=False).allowed is True
+    assert check_action_allowed("Click Billing in settings", safe=False).allowed is False
+    assert check_action_allowed("Reset workspace from settings", safe=False).allowed is False
+
+
+def test_workspace_settings_feature_is_seeded() -> None:
+    feat = next(f for f in ORBIT_PRODUCT_MAP["features"] if f["id"] == "workspace_settings")
+    assert feat["safe"] is True
+    assert feat["steps"][0]["target"] == {"testid": "nav-settings"}
+    assert feat["steps"][0]["expect_path"] == "/settings"
+
+
+def test_split_for_speech_keeps_sentences_and_merges_fragments() -> None:
+    assert split_for_speech("Hi Ravi! Let me show you the dashboard. Sure.") == [
+        "Hi Ravi!",
+        "Let me show you the dashboard. Sure.",
+    ]
+    assert split_for_speech("नमस्ते रवि जी। यह डैशबोर्ड है।") == ["नमस्ते रवि जी।", "यह डैशबोर्ड है।"]
+    long_first = (
+        "The dashboard is your Revenue Dashboard, and it shows weekly revenue health at a "
+        "glance so you never chase spreadsheets. Let me open it."
+    )
+    assert split_for_speech(long_first) == [
+        "The dashboard is your Revenue Dashboard,",
+        "and it shows weekly revenue health at a glance",
+        "so you never chase spreadsheets.",
+        "Let me open it.",
+    ]
+    many = " ".join(f"Sentence number {i} is here." for i in range(9))
+    assert len(split_for_speech(many)) == 6  # capped; the tail is one clip
 
 
 def test_pii_masking_scrubs_emails_phones_and_secrets() -> None:
@@ -357,7 +392,8 @@ async def test_auto_code_switching_detection_and_session() -> None:
     assert detect_utterance_language("Biko show me leads") == "ig"
     assert detect_utterance_language("Sannu, nuna mini leads") == "ha"
     assert detect_utterance_language("नमस्ते, pricing क्या है?") == "hi"
-    assert detect_utterance_language("Back to English please", current_lang="pcm") == "en-NG"
+    assert detect_utterance_language("Back to English please", current_lang="pcm") == "en-IN"
+    assert detect_utterance_language("Speak Nigerian English", current_lang="en-IN") == "en-NG"
     # Neutral English questions mentioning language names must not falsely flip language
     assert detect_utterance_language("Do you support Yoruba and Hindi?") is None
 

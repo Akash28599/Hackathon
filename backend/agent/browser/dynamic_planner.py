@@ -211,7 +211,7 @@ async def _plan_ui_steps(
             "5. Use element_index from Visible Controls when present, or text_hint from Visible Screen Text for any chart/row/text highlight.\n"
             "6. If the needed control or data is on another Known Page, emit a single 'goto' step with done=false. If clicking opens a modal/form to fill next, stop after that click with done=false.\n"
             "7. If a modal/form is ALREADY open and the user says 'save it', 'submit', or 'save', verify every required input in Visible Controls: fill realistic demo values only for any required field whose value=\"\" is still empty, then emit a final click step on the Save/Submit button with done=true.\n"
-            "8. If the goal asks for a destructive or restricted action (delete, remove, billing, payment, settings, API key), include that target so the code guardrail blocks it cleanly."
+            "8. If the goal asks for a destructive or restricted action (delete, remove, billing, payment, reset workspace, API key, password), include that target so the code guardrail blocks it cleanly. Opening the Settings page and explaining its workspace defaults is allowed."
         )
         user_prompt = (
             f"User Goal: {goal}\n"
