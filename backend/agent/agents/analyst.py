@@ -98,6 +98,28 @@ async def generate_call_report(
     user_turns = sum(1 for t in state.transcript if t.get("role") == "prospect")
     agent_turns = sum(1 for t in state.transcript if t.get("role") in {"metamate", "ava"})
     team_turns = sum(1 for t in state.transcript if t.get("role") == "team")
+    interpreter_turns = [t for t in state.transcript if t.get("role") == "interpreter"]
+    translated_turns_count = len(interpreter_turns)
+    interpreter_langs: list[str] = []
+    for t in interpreter_turns:
+        for code in (t.get("source_lang"), t.get("lang")):
+            if isinstance(code, str) and code and code not in interpreter_langs:
+                interpreter_langs.append(code)
+    interp_latencies = [
+        float(t["latency_ms"])
+        for t in interpreter_turns
+        if isinstance(t.get("latency_ms"), (int, float)) and float(t["latency_ms"]) >= 0
+    ]
+    avg_interp_latency_ms = (
+        round(sum(interp_latencies) / len(interp_latencies), 1) if interp_latencies else 0.0
+    )
+    interpreter_summary = {
+        "enabled": bool(state.interpreter_mode or translated_turns_count > 0),
+        "translated_turns": translated_turns_count,
+        "languages": interpreter_langs,
+        "avg_translation_latency_ms": avg_interp_latency_ms,
+        "human_commitments": list(state.human_commitments),
+    }
     key_topics: list[str] = []
     for f in features:
         key_topics.append(f"Demonstrated {f.replace('_', ' ')}")
@@ -116,6 +138,10 @@ async def generate_call_report(
     for h in state.handoffs:
         action_items.append(
             f"Specialist {h.get('person', owner_name)} ({h.get('role', 'sales')}) follow-up: {h.get('reason', '')}"
+        )
+    for c in state.human_commitments:
+        action_items.append(
+            f"Human commitment by {c.get('person', owner_name)}: {c.get('text', '')}"
         )
     if not action_items:
         action_items.append(f"Send tailored summary & proposal for {company}")
@@ -136,8 +162,10 @@ async def generate_call_report(
             "user_turns": user_turns,
             "agent_turns": agent_turns,
             "team_turns": team_turns,
+            "interpreter_turns": translated_turns_count,
             "total_turns": len(state.transcript),
         },
+        "interpreter": interpreter_summary,
         "questions": questions,
         "confusion_points": state.confusion_flags,
         "objections": state.objections,

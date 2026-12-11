@@ -63,11 +63,15 @@ class CallState(BaseModel):
     owner: dict[str, Any] | None = None
     current_page: str = "/dashboard"
     language: str = "en-IN"
+    voice_gender: str = "female"
+    team_language: str = "en-NG"
+    interpreter_mode: bool = False
     active_agent: str = "metamate"
     recording_consent: bool = False
     unsure_count: int = 0
     coach_hint: str = ""
     team_invite_code: str = ""
+    human_commitments: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, Any] = Field(
         default_factory=lambda: {
             "prompt_tokens": 0,
@@ -88,20 +92,40 @@ class CallState(BaseModel):
         text: str,
         lang: str | None = None,
         latency_ms: float | None = None,
+        audience: str = "all",
+        original_text: str | None = None,
+        source_lang: str | None = None,
+        source_speaker: str | None = None,
+        source_role: str | None = None,
+        tts_unavailable: bool = False,
+        record_usage_latency: bool = True,
         extra_secrets: list[str] | None = None,
     ) -> dict[str, Any]:
         """Append a PII-masked transcript turn."""
         clean_text = mask_pii(text, extra_secrets=extra_secrets)
+        clean_audience = audience if audience in {"all", "prospect", "team"} else "all"
         entry: dict[str, Any] = {
             "speaker": speaker,
             "role": role,
             "text": clean_text,
             "ts": datetime.now(UTC).isoformat(),
             "lang": lang or self.language,
+            "audience": clean_audience,
         }
+        if original_text is not None:
+            entry["original_text"] = mask_pii(original_text, extra_secrets=extra_secrets)
+        if source_lang is not None:
+            entry["source_lang"] = source_lang
+        if source_speaker is not None:
+            entry["source_speaker"] = source_speaker
+        if source_role is not None:
+            entry["source_role"] = source_role
+        if tts_unavailable:
+            entry["tts_unavailable"] = True
         if latency_ms is not None:
             entry["latency_ms"] = round(latency_ms, 1)
-            self.usage.setdefault("latencies_ms", []).append(round(latency_ms, 1))
+            if record_usage_latency:
+                self.usage.setdefault("latencies_ms", []).append(round(latency_ms, 1))
         self.transcript.append(entry)
         return entry
 

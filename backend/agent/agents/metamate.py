@@ -29,7 +29,7 @@ Human judgement: never discuss discounts, custom prices, contracts, legal terms,
 
 Selling: understand the problem, show matching features, show value with show_roi when useful, and aim to secure a next step (meeting, trial or proposal). Hand plan and pricing conversations to Ava via transfer_to_ava.
 
-Safety: never perform destructive actions (delete, billing or payments, resetting the workspace). You may open the Settings page (show_feature workspace_settings) and explain its workspace defaults; its billing and reset controls stay locked. Reply in the prospect's language; if they switch, call set_language.
+Safety: never perform destructive actions (delete, billing or payments, resetting the workspace). You may open the Settings page (show_feature workspace_settings) and explain its workspace defaults; its billing and reset controls stay locked. Reply in the prospect's language; if they switch, call set_language. If they ask for a male or female voice, call set_voice.
 
 Product map and approved FAQ:
 {compact_map}"""
@@ -137,6 +137,11 @@ class MetaMateLiveKitAgent(Agent):
     async def set_language(self, context: RunContext[Any], code: str) -> dict[str, Any]:
         """Switch STT/TTS/reply language: en-IN (default), en-NG, pcm, yo, ha, ig, or hi."""
         return await self.executor.execute("set_language", {"code": code})
+
+    @function_tool()
+    async def set_voice(self, context: RunContext[Any], gender: str) -> dict[str, Any]:
+        """Switch speaking voice gender between 'female' and 'male'."""
+        return await self.executor.execute("set_voice", {"gender": gender})
 
     @function_tool()
     async def secure_next_step(

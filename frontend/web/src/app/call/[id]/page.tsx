@@ -9,10 +9,17 @@ import { CallHeader } from "@/components/call/CallHeader";
 import { CallStage } from "@/components/call/CallStage";
 import { BrainViewPanel } from "@/components/call/BrainViewPanel";
 import { CallControlsBar } from "@/components/call/CallControlsBar";
-import type { BrainTraceItem, RoiOverlay, TranscriptTurn } from "@/components/call/types";
-import { useCallVoice } from "@/hooks/useCallVoice";
+import {
+  shortLangCode,
+  type BrainTraceItem,
+  type InterpreterCaptionState,
+  type RoiOverlay,
+  type TranscriptTurn,
+} from "@/components/call/types";
+import { isAudienceAllowed, useCallVoice } from "@/hooks/useCallVoice";
 import { useContinuousMic } from "@/hooks/useContinuousMic";
 import { apiFetch, LANGUAGES, wsUrl } from "@/lib/api";
+import { getAdminToken } from "@/lib/auth";
 
 export default function CallRoomPage() {
   const params = useParams<{ id: string }>();
@@ -26,6 +33,12 @@ export default function CallRoomPage() {
 
   const [mode, setMode] = useState<"mock" | "livekit">("mock");
   const [language, setLanguage] = useState("en-IN");
+  const [voiceGender, setVoiceGender] = useState<"female" | "male">("female");
+  const [teamLanguage, setTeamLanguage] = useState("en-NG");
+  const [interpreterMode, setInterpreterMode] = useState(false);
+  const [ttsUnavailableLang, setTtsUnavailableLang] = useState<string | null>(null);
+  const [latestInterpreterCaption, setLatestInterpreterCaption] =
+    useState<InterpreterCaptionState | null>(null);
   const [persona, setPersona] = useState<AgentPersona>("metamate");
   const [orbState, setOrbState] = useState<OrbState>("idle");
   const [intentScore, setIntentScore] = useState(35);
@@ -37,6 +50,7 @@ export default function CallRoomPage() {
   const [brainTraces, setBrainTraces] = useState<BrainTraceItem[]>([]);
   const [roiCard, setRoiCard] = useState<RoiOverlay | null>(null);
   const [handoffToast, setHandoffToast] = useState<string | null>(null);
+  const [handoffMeetUrl, setHandoffMeetUrl] = useState<string | null>(null);
   const [humanJoined, setHumanJoined] = useState<string | null>(null);
   const [showCaptions, setShowCaptions] = useState(true);
   const [showBrain, setShowBrain] = useState(false);
@@ -87,11 +101,15 @@ export default function CallRoomPage() {
     []
   );
 
-  const appendTranscriptTurn = useCallback((turn: TranscriptTurn) => {
-    setTranscript((prev) =>
-      prev.some((t) => t.ts === turn.ts && t.text === turn.text) ? prev : [...prev, turn]
-    );
-  }, []);
+  const appendTranscriptTurn = useCallback(
+    (turn: TranscriptTurn) => {
+      if (!isAudienceAllowed(participantRole, turn.audience)) return;
+      setTranscript((prev) =>
+        prev.some((t) => t.ts === turn.ts && t.text === turn.text) ? prev : [...prev, turn]
+      );
+    },
+    [participantRole]
+  );
 
   const {
     voiceOn,
@@ -106,6 +124,8 @@ export default function CallRoomPage() {
     replayPendingVoice,
   } = useCallVoice({
     language,
+    localRole: participantRole,
+    voiceGender,
     micActiveRef,
     abortControllerRef,
     setOrbState,
@@ -133,8 +153,8 @@ export default function CallRoomPage() {
           signal: controller.signal,
           body: JSON.stringify({
             text: clean,
-            speaker_name: humanJoined || participantRole === "team" ? memberName : undefined,
-            speaker_role: humanJoined ? "team" : "prospect",
+            speaker_name: participantRole === "team" ? memberName : undefined,
+            speaker_role: participantRole,
           }),
         });
       } catch {
@@ -157,7 +177,7 @@ export default function CallRoomPage() {
   }, [sendProspectMessage]);
 
   const { micOn, userSpeaking, interimSpeech, toggleMic, restartForLanguage } = useContinuousMic({
-    language,
+    language: participantRole === "team" ? teamLanguage : language,
     micActiveRef,
     isAgentAudioPlaying: () => Boolean(audioRef.current && !audioRef.current.paused),
     getLatestAgentText: () => latestVoiceRef.current?.text ?? "",
@@ -194,6 +214,9 @@ export default function CallRoomPage() {
         const callRec = data.call as {
           mode: "mock" | "livekit";
           language: string;
+          voice_gender?: "female" | "male";
+          team_language?: string;
+          interpreter_mode?: boolean;
           active_agent: AgentPersona;
           intent_score: number;
           current_page: string;
@@ -202,20 +225,61 @@ export default function CallRoomPage() {
         };
         setMode(callRec.mode);
         setLanguage(callRec.language || "en-IN");
+        if (callRec.voice_gender === "male" || callRec.voice_gender === "female") {
+          setVoiceGender(callRec.voice_gender);
+        }
+        if (callRec.team_language) setTeamLanguage(callRec.team_language);
+        if (typeof callRec.interpreter_mode === "boolean") {
+          setInterpreterMode(callRec.interpreter_mode);
+        }
         setPersona(callRec.active_agent || "metamate");
         setIntentScore(callRec.intent_score ?? 35);
         setCurrentPage(callRec.current_page || "/dashboard");
         if (callRec.prospect_name) setProspectName(callRec.prospect_name);
         if (callRec.started_at) setCallStartedAt(callRec.started_at);
-        const list = data.transcript ?? [];
+        const list = (data.transcript ?? []).filter((t) =>
+          isAudienceAllowed(participantRole, t.audience)
+        );
         setTranscript(list);
+        if (participantRole === "team") {
+          const lastTeamInterp = [...list]
+            .reverse()
+            .find((t) => t.role === "interpreter" && t.audience === "team");
+          if (lastTeamInterp) {
+            setLatestInterpreterCaption({
+              translated: lastTeamInterp.text,
+              original: lastTeamInterp.original_text || "",
+              srcLang: lastTeamInterp.source_lang || callRec.language || "hi",
+              tgtLang: lastTeamInterp.lang || callRec.team_language || "en-NG",
+              speaker: lastTeamInterp.source_speaker || "Prospect",
+              ts: lastTeamInterp.ts,
+              ttsUnavailable: Boolean(lastTeamInterp.tts_unavailable),
+            });
+          }
+        }
         if (data.latest_frame_b64) setScreenB64(data.latest_frame_b64);
+        const latestAudioAud =
+          typeof (data as { latest_audio_audience?: unknown }).latest_audio_audience === "string"
+            ? ((data as { latest_audio_audience?: string }).latest_audio_audience as string)
+            : undefined;
         const lastAgent = [...list]
           .reverse()
-          .find((t) => t.role === "metamate" || t.role === "ava");
-        if (lastAgent) {
+          .find((t) => t.role === "metamate" || t.role === "ava" || t.role === "interpreter");
+        if (
+          lastAgent &&
+          isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience)
+        ) {
           const turnKey = `${lastAgent.ts || ""}:${lastAgent.text}`;
-          playVoice(data.latest_audio_b64, data.latest_audio_mime, lastAgent.text, turnKey);
+          playVoice(
+            data.latest_audio_b64,
+            data.latest_audio_mime,
+            lastAgent.text,
+            turnKey,
+            false,
+            lastAgent,
+            latestAudioAud ?? lastAgent.audience,
+            Boolean(lastAgent.tts_unavailable)
+          );
         }
       })
       .catch(() => {});
@@ -298,31 +362,83 @@ export default function CallRoomPage() {
         const data = msg.data ?? {};
         if (msg.type === "state.snapshot") {
           const st = (data.state as Record<string, unknown>) ?? {};
+          if (typeof st.language === "string") setLanguage(st.language);
+          if (st.voice_gender === "male" || st.voice_gender === "female") {
+            setVoiceGender(st.voice_gender);
+          }
+          if (typeof st.team_language === "string") setTeamLanguage(st.team_language);
+          if (typeof st.interpreter_mode === "boolean") setInterpreterMode(st.interpreter_mode);
           if (Array.isArray(st.transcript)) {
-            const list = st.transcript as TranscriptTurn[];
+            const list = (st.transcript as TranscriptTurn[]).filter((t) =>
+              isAudienceAllowed(participantRole, t.audience)
+            );
             setTranscript(list);
+            if (participantRole === "team") {
+              const lastTeamInterp = [...list]
+                .reverse()
+                .find((t) => t.role === "interpreter" && t.audience === "team");
+              if (lastTeamInterp) {
+                setLatestInterpreterCaption({
+                  translated: lastTeamInterp.text,
+                  original: lastTeamInterp.original_text || "",
+                  srcLang:
+                    lastTeamInterp.source_lang ||
+                    (typeof st.language === "string" ? st.language : "hi"),
+                  tgtLang: lastTeamInterp.lang || "en-NG",
+                  speaker: lastTeamInterp.source_speaker || "Prospect",
+                  ts: lastTeamInterp.ts,
+                  ttsUnavailable: Boolean(lastTeamInterp.tts_unavailable),
+                });
+              }
+            }
+            const latestAudioAud =
+              typeof data.latest_audio_audience === "string"
+                ? data.latest_audio_audience
+                : undefined;
             const lastAgent = [...list]
               .reverse()
-              .find((t) => t.role === "metamate" || t.role === "ava");
-            if (lastAgent) {
+              .find((t) => t.role === "metamate" || t.role === "ava" || t.role === "interpreter");
+            if (
+              lastAgent &&
+              isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience)
+            ) {
               const turnKey = `${lastAgent.ts || ""}:${lastAgent.text}`;
               playVoice(
                 typeof data.latest_audio_b64 === "string" ? data.latest_audio_b64 : undefined,
                 typeof data.latest_audio_mime === "string" ? data.latest_audio_mime : undefined,
                 lastAgent.text,
-                turnKey
+                turnKey,
+                false,
+                lastAgent,
+                latestAudioAud ?? lastAgent.audience,
+                Boolean(lastAgent.tts_unavailable)
               );
             }
           }
-          if (typeof st.language === "string") setLanguage(st.language);
           if (typeof st.started_at === "string") setCallStartedAt(st.started_at);
           if (typeof st.intent_score === "number") setIntentScore(st.intent_score);
           if (typeof st.active_agent === "string") setPersona(st.active_agent as AgentPersona);
           if (typeof data.latest_frame_b64 === "string") setScreenB64(data.latest_frame_b64);
         } else if (msg.type === "transcript.turn") {
           const turn = data as unknown as TranscriptTurn;
-          if (typeof turn.latency_ms === "number") setLastLatencyMs(turn.latency_ms);
-          if (turn.role === "metamate" || turn.role === "ava") {
+          if (!isAudienceAllowed(participantRole, turn.audience)) {
+            return;
+          }
+          if (typeof turn.latency_ms === "number" && turn.role !== "interpreter") {
+            setLastLatencyMs(turn.latency_ms);
+          }
+          if (participantRole === "team" && turn.role === "interpreter" && turn.audience === "team") {
+            setLatestInterpreterCaption({
+              translated: turn.text,
+              original: turn.original_text || "",
+              srcLang: turn.source_lang || languageRef.current,
+              tgtLang: turn.lang || "en-NG",
+              speaker: turn.source_speaker || "Prospect",
+              ts: turn.ts,
+              ttsUnavailable: Boolean(turn.tts_unavailable),
+            });
+          }
+          if (turn.role === "metamate" || turn.role === "ava" || turn.role === "interpreter") {
             const turnKey = `${turn.ts || ""}:${turn.text}`;
             // Queue audio and caption together so step-by-step captions appear only as voice speaks them.
             playVoice(
@@ -331,18 +447,65 @@ export default function CallRoomPage() {
               turn.text,
               turnKey,
               Boolean(turn.step_sync),
-              turn
+              turn,
+              turn.audience,
+              Boolean(turn.tts_unavailable)
             );
           } else {
             appendTranscriptTurn(turn);
           }
         } else if (msg.type === "voice.chunk") {
+          const chunkAud = typeof data.audience === "string" ? data.audience : "all";
+          if (!isAudienceAllowed(participantRole, chunkAud)) return;
           playChunk(
             String(data.turn_key ?? ""),
             typeof data.audio_b64 === "string" ? data.audio_b64 : null,
             typeof data.audio_mime === "string" ? data.audio_mime : undefined,
-            typeof data.text === "string" ? data.text : ""
+            typeof data.text === "string" ? data.text : "",
+            chunkAud
           );
+        } else if (msg.type === "voice.switched") {
+          const g = String(data.gender || "female").toLowerCase() === "male" ? "male" : "female";
+          setVoiceGender(g);
+          pushTrace("switch", "Voice Switch", `Active voice: ${String(data.label || g)}`);
+        } else if (msg.type === "interpreter.started") {
+          setInterpreterMode(true);
+          if (typeof data.team_lang === "string") setTeamLanguage(data.team_lang);
+          const pair = `${shortLangCode(String(data.prospect_lang || languageRef.current))}→${shortLangCode(String(data.team_lang || "en"))}`;
+          pushTrace("interpreter", `Interpreter ${pair}`, "Two-way live translation enabled");
+        } else if (msg.type === "interpreter.toggled") {
+          const enabled = Boolean(data.enabled);
+          setInterpreterMode(enabled);
+          pushTrace(
+            "interpreter",
+            enabled ? "Interpreter On" : "Interpreter Off",
+            enabled ? "Translating prospect & teammate turns" : "Direct quiet mode active"
+          );
+        } else if (msg.type === "interpreter.tts_unavailable") {
+          const langLabel = String(data.label || data.language || "Language");
+          setTtsUnavailableLang(langLabel);
+          pushTrace("interpreter", "Interpreter Captions Only", `${langLabel} · beta / captions only`);
+        } else if (msg.type === "interpreter.turn") {
+          const srcCode = shortLangCode(String(data.src || ""));
+          const tgtCode = shortLangCode(String(data.tgt || ""));
+          const secs =
+            typeof data.latency_ms === "number" ? ` ${(data.latency_ms / 1000).toFixed(1)}s` : "";
+          pushTrace(
+            "interpreter",
+            `Interpreter ${srcCode}→${tgtCode}${secs}`,
+            `${String(data.speaker || "")}: ${String(data.translated || "").slice(0, 80)}`
+          );
+          if (participantRole === "team" && data.to === "team") {
+            setLatestInterpreterCaption({
+              translated: String(data.translated || ""),
+              original: String(data.original || ""),
+              srcLang: String(data.src || languageRef.current),
+              tgtLang: String(data.tgt || "en-NG"),
+              speaker: String(data.speaker || "Prospect"),
+              ts: new Date().toISOString(),
+              ttsUnavailable: Boolean(data.tts_unavailable),
+            });
+          }
         } else if (msg.type === "orb.state") {
           setOrbState((data.state as OrbState) || "idle");
           if (data.agent) setPersona(data.agent as AgentPersona);
@@ -400,6 +563,11 @@ export default function CallRoomPage() {
           const slot = data.calendar_slot as string | undefined;
           const status = String(data.status || "");
           const msgSummary = typeof data.message === "string" ? data.message : "";
+          setHandoffMeetUrl(
+            typeof data.meet_url === "string" && data.meet_url.startsWith("https://meet.google.com/")
+              ? data.meet_url
+              : null
+          );
           setHandoffToast(
             msgSummary ||
               (slot
@@ -436,7 +604,7 @@ export default function CallRoomPage() {
       ws.close();
       wsRef.current = null;
     };
-  }, [appendTranscriptTurn, callId, playChunk, playVoice, pushTrace]);
+  }, [appendTranscriptTurn, callId, participantRole, playChunk, playVoice, pushTrace]);
 
   // Live recording elapsed timer (00:00)
   useEffect(() => {
@@ -489,7 +657,24 @@ export default function CallRoomPage() {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "language.set", code }));
     }
-    restartForLanguage(code);
+    if (participantRole !== "team") {
+      restartForLanguage(code);
+    }
+  }
+
+  function switchVoice(gender: "female" | "male") {
+    setVoiceGender(gender);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "voice.set", gender }));
+    }
+  }
+
+  function toggleInterpreter() {
+    const next = !interpreterMode;
+    setInterpreterMode(next);
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "interpreter.toggle", enabled: next }));
+    }
   }
 
   async function sendRemoteClick(x: number, y: number) {
@@ -530,16 +715,20 @@ export default function CallRoomPage() {
       stopAgentSpeech();
       if (micOn) toggleMic();
       await apiFetch(`/api/calls/${callId}/end`, { method: "POST" });
-      router.push(`/analytics/${callId}`);
+      // Analytics is admin-only; prospects and teammates land on the prospect-facing proposal
+      router.push(getAdminToken() ? `/analytics/${callId}` : `/proposal/${callId}`);
     } catch {
       setEnding(false);
     }
   }
 
+  const prospectLabel = participantRole === "team" ? memberName : prospectName || "You";
+
   return (
     <div className="h-screen overflow-hidden bg-[#090910] bg-[radial-gradient(ellipse_at_top_left,_rgba(145,71,255,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(198,154,255,0.12),_transparent_55%)] text-white flex flex-col">
       <CallHeader
         persona={persona}
+        participantRole={participantRole}
         humanJoined={humanJoined}
         elapsedSeconds={elapsedSeconds}
         audioBlocked={audioBlocked}
@@ -547,6 +736,10 @@ export default function CallRoomPage() {
         onEnableAudio={replayPendingVoice}
         language={language}
         onSwitchLanguage={switchLanguage}
+        voiceGender={voiceGender}
+        onSwitchVoice={switchVoice}
+        interpreterMode={interpreterMode}
+        onToggleInterpreter={toggleInterpreter}
         showBrain={showBrain}
         onToggleBrain={() => setShowBrain((v) => !v)}
       />
@@ -557,13 +750,28 @@ export default function CallRoomPage() {
             <UserPlus className="h-4 w-4 text-teal-300" />
             {handoffToast}
           </span>
-          <button
-            type="button"
-            onClick={() => setHandoffToast(null)}
-            className="text-teal-300 hover:text-white"
-          >
-            Dismiss
-          </button>
+          <span className="flex items-center gap-3 shrink-0">
+            {handoffMeetUrl && (
+              <a
+                href={handoffMeetUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded-md bg-teal-500/25 border border-teal-400/40 text-teal-100 hover:bg-teal-500/40 font-semibold"
+              >
+                Open Google Meet
+              </a>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setHandoffToast(null);
+                setHandoffMeetUrl(null);
+              }}
+              className="text-teal-300 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </span>
         </div>
       )}
 
@@ -578,8 +786,13 @@ export default function CallRoomPage() {
           userSpeaking={userSpeaking}
           persona={persona}
           orbState={orbState}
-          prospectLabel={participantRole === "team" ? memberName : prospectName || "You"}
+          prospectLabel={prospectLabel}
           humanJoined={humanJoined}
+          localRole={participantRole}
+          interpreterMode={interpreterMode}
+          latestInterpreterCaption={latestInterpreterCaption}
+          ttsUnavailableLang={ttsUnavailableLang}
+          onToggleInterpreter={toggleInterpreter}
           viewMode={viewMode}
           onLkConnected={() => setLkConnected(true)}
           onParticipants={setRemotePeers}

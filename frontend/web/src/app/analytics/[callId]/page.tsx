@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { AlertTriangle, CheckCircle2, Copy, FileText, Mail, MessageCircle, MessageSquare, UserCheck } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Copy, FileText, Languages, Mail, MessageCircle, MessageSquare, UserCheck } from "lucide-react";
 import { AppNav } from "@/components/AppNav";
 import { apiFetch } from "@/lib/api";
 import { buildWhatsAppRecapUrl } from "@/lib/whatsapp";
@@ -34,6 +34,13 @@ interface CallReportResponse {
     confusion_points: Array<{ ts?: string; reason: string; quote: string }>;
     objections: Array<{ type: string; text: string; resolved: boolean }>;
     handoffs: Array<{ ts?: string; role: string; person: string; reason: string }>;
+    interpreter?: {
+      enabled: boolean;
+      translated_turns: number;
+      languages: string[];
+      avg_translation_latency_ms: number;
+      human_commitments: Array<{ ts?: string; text: string; person: string }>;
+    };
     features_shown: string[];
     bant: Record<string, string>;
     intent_score: number;
@@ -280,6 +287,42 @@ export default function CallReportPage() {
                     })}
                   </div>
                 )}
+
+                {rep.interpreter &&
+                  (rep.interpreter.translated_turns > 0 ||
+                    rep.interpreter.human_commitments.length > 0) && (
+                    <div className="space-y-2 pt-2 border-t border-zinc-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-medium text-indigo-300 flex items-center gap-1.5">
+                          <Languages className="h-3.5 w-3.5" />
+                          Live Interpreter & Human Commitments
+                        </div>
+                        <span className="text-[11px] text-zinc-400">
+                          {rep.interpreter.translated_turns} translated turns ·{" "}
+                          {rep.interpreter.languages.join(", ") || "—"} · avg{" "}
+                          {rep.interpreter.avg_translation_latency_ms} ms
+                        </span>
+                      </div>
+                      {rep.interpreter.human_commitments.map((hc, i) => {
+                        const offset = formatOffset(data?.call.started_at, hc.ts);
+                        return (
+                          <div
+                            key={i}
+                            className="rounded-xl bg-indigo-500/10 border border-indigo-500/30 p-3 text-xs text-indigo-100 flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <strong>{hc.person} (Human commitment):</strong> {hc.text}
+                            </div>
+                            {offset && (
+                              <span className="font-mono text-[11px] text-indigo-300 shrink-0">
+                                {offset}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
               </div>
 
               {/* Transcript */}

@@ -402,7 +402,8 @@ async def test_auto_code_switching_detection_and_session() -> None:
     events: list[tuple[str, dict[str, object]]] = []
 
     async def _cap(evt: str, payload: dict[str, object]) -> None:
-        events.append((evt, payload))
+        inner = payload.get("data")
+        events.append((evt, inner if isinstance(inner, dict) else payload))
 
     bus.subscribe(_cap)
     sess = ConversationSession(
@@ -529,3 +530,220 @@ async def test_remote_co_browsing_click_and_guardrail() -> None:
     assert bad_res["blocked"] is True
     assert bad_attr is None
     assert any(evt == "guardrail.blocked" for evt, _ in events)
+
+
+async def test_voice_gender_customization_and_detection() -> None:
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.speech.language_router import (
+        deepgram_tts_model_for,
+        detect_voice_gender_preference,
+        sarvam_speaker_for,
+    )
+    from agent.speech.spitch_plugin import spitch_voice_for
+    from agent.state import CallState, EventBus
+
+    assert detect_voice_gender_preference("Can you use a male voice?") == "male"
+    assert (
+        detect_voice_gender_preference("Switch back to female voice", current_gender="male")
+        == "female"
+    )
+    assert deepgram_tts_model_for("metamate", "male") == "aura-2-apollo-en"
+    assert deepgram_tts_model_for("ava", "female") == "aura-2-luna-en"
+    assert sarvam_speaker_for("metamate", "male") == "arvind"
+    assert spitch_voice_for("yo", "metamate", "male") == "segun"
+
+    cfg = AgentConfig(mock_mode="on")
+    bus = EventBus("voice-pref-1")
+    events: list[tuple[str, dict[str, object]]] = []
+
+    async def _cap(evt: str, payload: dict[str, object]) -> None:
+        inner = payload.get("data")
+        events.append((evt, inner if isinstance(inner, dict) else payload))
+
+    bus.subscribe(_cap)
+    sess = ConversationSession(
+        state=CallState(call_id="voice-pref-1"),
+        bus=bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+    await sess.handle_prospect_message("Switch to a male voice please")
+    assert sess.state.voice_gender == "male"
+    assert any(evt == "voice.switched" and payload.get("gender") == "male" for evt, payload in events)
+
+
+async def test_interpreter_mode_hindi_team_join_and_commitments() -> None:
+    from pydantic import SecretStr
+
+    from agent.agents.analyst import generate_call_report
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.speech.tts_synthesize import synthesize_speech_b64
+    from agent.state import CallState, EventBus
+
+    cfg = AgentConfig(mock_mode="on")
+    bus = EventBus("interp-hi-1")
+    events: list[tuple[str, dict[str, object]]] = []
+
+    async def _cap(evt: str, payload: dict[str, object]) -> None:
+        inner = payload.get("data")
+        events.append((evt, inner if isinstance(inner, dict) else payload))
+
+    bus.subscribe(_cap)
+    sess = ConversationSession(
+        state=CallState(call_id="interp-hi-1", language="hi"),
+        bus=bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+
+    intro_res = await sess.announce_human_joined("Rahul", "Sales")
+    assert intro_res["interpreter_mode"] is True
+    assert sess.state.interpreter_mode is True
+    assert any(
+        evt == "interpreter.started"
+        and payload.get("prospect_lang") == "hi"
+        and payload.get("team_lang") == "en-NG"
+        for evt, payload in events
+    )
+    assert any(
+        evt == "transcript.turn" and payload.get("audience") == "prospect" and payload.get("lang") == "hi"
+        for evt, payload in events
+    )
+    assert any(
+        evt == "transcript.turn" and payload.get("audience") == "team" and not payload.get("audio_b64")
+        for evt, payload in events
+    )
+
+    events.clear()
+    prospect_res = await sess.handle_prospect_message(
+        "नमस्ते, इसकी कीमत कितनी है?",
+        speaker_name="Rohan",
+        speaker_role="prospect",
+    )
+    assert prospect_res["interpreter"] is True
+    assert prospect_res["audience"] == "team"
+    assert prospect_res["translated"].startswith("[EN] ")
+    prospect_interp_turns = [
+        payload
+        for evt, payload in events
+        if evt == "transcript.turn" and payload.get("role") == "interpreter"
+    ]
+    assert len(prospect_interp_turns) == 1
+    assert prospect_interp_turns[0]["audience"] == "team"
+    assert prospect_interp_turns[0].get("audio_b64") is None
+    assert any(
+        evt == "interpreter.turn" and payload.get("src") == "hi" and payload.get("to") == "team"
+        for evt, payload in events
+    )
+
+    events.clear()
+    team_res = await sess.handle_prospect_message(
+        "We can approve a 10% discount on annual plans today.",
+        speaker_name="Rahul",
+        speaker_role="team",
+    )
+    assert team_res["interpreter"] is True
+    assert team_res["audience"] == "prospect"
+    team_interp_turns = [
+        payload
+        for evt, payload in events
+        if evt == "transcript.turn" and payload.get("role") == "interpreter"
+    ]
+    assert len(team_interp_turns) == 1
+    assert team_interp_turns[0]["audience"] == "prospect"
+    assert team_interp_turns[0]["lang"] == "hi"
+    assert any(
+        evt == "human.commitment"
+        and payload.get("person") == "Rahul"
+        and "10% discount" in str(payload.get("text", ""))
+        for evt, payload in events
+    )
+
+    # Wake phrase still reaches MetaMate directly during interpreter mode
+    wake_res = await sess.handle_prospect_message(
+        "MetaMate, show leads",
+        speaker_name="Rahul",
+        speaker_role="team",
+    )
+    assert wake_res.get("interpreter") is not True
+
+    report = await generate_call_report(sess.state, ORBIT_PRODUCT_MAP)
+    interp_rep = report["interpreter"]
+    assert interp_rep["translated_turns"] == 2
+    assert "hi" in interp_rep["languages"]
+    assert "en-NG" in interp_rep["languages"]
+    assert interp_rep["avg_translation_latency_ms"] >= 0.0
+    assert len(interp_rep["human_commitments"]) == 1
+    assert interp_rep["human_commitments"][0]["person"] == "Rahul"
+
+    # Guardrail: unavailable Spitch TTS in Yoruba must not fall back to Deepgram English TTS
+    auto_cfg = AgentConfig(
+        mock_mode="auto",
+        spitch_api_key=SecretStr(""),
+        deepgram_api_key=SecretStr("dummy-key"),
+    )
+    no_audio, no_mime = await synthesize_speech_b64(
+        "Ẹ káàrọ̀",
+        language="yo",
+        config=auto_cfg,
+        allow_english_fallback=False,
+    )
+    assert no_audio is None and no_mime == ""
+
+
+async def test_interpreter_mode_english_prospect_stays_quiet_and_tts_warning() -> None:
+    from pydantic import SecretStr
+
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.state import CallState, EventBus
+
+    # 1. English-speaking prospect + team join stays in quiet mode (interpreter_mode False)
+    cfg = AgentConfig(mock_mode="on")
+    sess_en = ConversationSession(
+        state=CallState(call_id="interp-en-1", language="en-NG"),
+        bus=EventBus("interp-en-1"),
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+    intro_en = await sess_en.announce_human_joined("Amaka", "Sales")
+    assert intro_en["interpreter_mode"] is False
+    assert sess_en.state.interpreter_mode is False
+    turn_en = await sess_en.handle_prospect_message("Tell me about pricing")
+    assert turn_en.get("quiet_mode") is True
+
+    # 2. Missing Spitch key for Yoruba delivers captions only + single tts_unavailable warning
+    yo_cfg = AgentConfig(
+        mock_mode="auto",
+        spitch_api_key=SecretStr(""),
+        deepgram_api_key=SecretStr("dummy-dg-key"),
+    )
+    yo_bus = EventBus("interp-yo-1")
+    yo_events: list[tuple[str, dict[str, object]]] = []
+
+    async def _cap_yo(evt: str, payload: dict[str, object]) -> None:
+        inner = payload.get("data")
+        yo_events.append((evt, inner if isinstance(inner, dict) else payload))
+
+    yo_bus.subscribe(_cap_yo)
+    sess_yo = ConversationSession(
+        state=CallState(call_id="interp-yo-1", language="yo"),
+        bus=yo_bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=yo_cfg,
+        enable_tts_audio=True,
+    )
+    await sess_yo.announce_human_joined("Rahul", "Sales")
+    warnings = [e for e in yo_events if e[0] == "interpreter.tts_unavailable"]
+    assert len(warnings) == 1
+    assert warnings[0][1]["language"] == "yo"
+    # Second turn still suppresses duplicate warning while keeping captions-only flag
+    yo_turn = await sess_yo._interpret_turn("Welcome to Orbit CRM", role_norm="team", speaker="Rahul")
+    assert yo_turn["tts_unavailable"] is True
+    assert yo_turn["audio_b64"] is None
+    assert sum(1 for e in yo_events if e[0] == "interpreter.tts_unavailable") == 1

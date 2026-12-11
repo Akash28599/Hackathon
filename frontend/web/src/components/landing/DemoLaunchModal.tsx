@@ -16,9 +16,10 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
   const [email, setEmail] = useState("");
-  const [teamSize, setTeamSize] = useState("12");
+  const [teamSize, setTeamSize] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [language, setLanguage] = useState("en-IN");
+  const [voiceGender, setVoiceGender] = useState<"female" | "male">("female");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
 
@@ -26,6 +27,12 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
 
   async function startDemo(e: React.FormEvent) {
     e.preventDefault();
+    const cleanName = name.trim();
+    const cleanCompany = company.trim();
+    if (!cleanName || !cleanCompany) {
+      setError("Please enter your name and company so MetaMate can tailor the demo.");
+      return;
+    }
     setStarting(true);
     setError("");
     try {
@@ -37,12 +44,12 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
       }>("/api/calls", {
         method: "POST",
         body: JSON.stringify({
-          prospect_name: name || "Lagos Prospect",
-          company,
-          prospect_company: company || "Victoria Island Demo Co",
-          prospect_email: email,
-          team_size: Number(teamSize) || 12,
+          prospect_name: cleanName,
+          prospect_company: cleanCompany,
+          prospect_email: email.trim(),
+          team_size: Number(teamSize) || null,
           language,
+          voice_gender: voiceGender,
           target_url: targetUrl.trim(),
           start_browser: true,
         }),
@@ -95,10 +102,14 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
         <form onSubmit={startDemo} className="space-y-4 mt-5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#A5A2B5] mb-1">
-                Your Name (optional)
+              <label htmlFor="demo-name" className="block text-xs font-medium text-[#A5A2B5] mb-1">
+                Your Name
               </label>
               <input
+                id="demo-name"
+                data-testid="demo-name"
+                required
+                autoComplete="name"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="e.g. Tunde Bakare"
@@ -106,10 +117,14 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#A5A2B5] mb-1">
-                Company (optional)
+              <label htmlFor="demo-company" className="block text-xs font-medium text-[#A5A2B5] mb-1">
+                Company
               </label>
               <input
+                id="demo-company"
+                data-testid="demo-company"
+                required
+                autoComplete="organization"
                 value={company}
                 onChange={(e) => setCompany(e.target.value)}
                 placeholder="e.g. Eko Logistics"
@@ -125,6 +140,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
               </label>
               <input
                 type="email"
+                autoComplete="email"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="tunde@ekologistics.example"
@@ -138,6 +154,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 min={1}
                 max={500}
                 value={teamSize}
+                placeholder="e.g. 12"
                 onChange={(e) => setTeamSize(e.target.value)}
                 className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:border-[#9147FF] focus:outline-none"
               />
@@ -181,6 +198,27 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                       beta
                     </span>
                   )}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#A5A2B5] mb-1.5">AI Agent Voice</label>
+            <div className="grid grid-cols-2 gap-2">
+              {(["female", "male"] as const).map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  data-testid={`launch-voice-${g}`}
+                  onClick={() => setVoiceGender(g)}
+                  className={`px-3 py-2 rounded-xl border text-xs font-medium text-left transition ${
+                    voiceGender === g
+                      ? "bg-[#9147FF]/25 border-[#9147FF] text-white"
+                      : "bg-[#171722] border-white/10 text-[#A5A2B5] hover:border-white/25"
+                  }`}
+                >
+                  {g === "female" ? "Female Voice" : "Male Voice"}
                 </button>
               ))}
             </div>

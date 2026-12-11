@@ -5,15 +5,16 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
 from agent.tools.handoff import make_team_invite_code
+from app.auth import require_admin
 from app.models import Call, Handoff, KnowledgeSuggestion, ProductMap, RoutingRule, TeamMember
 from app.runtime import CallRuntimeManager
 
-router = APIRouter(tags=["team"])
+router = APIRouter(tags=["team"], dependencies=[Depends(require_admin)])
 
 
 class AssignOwnerRequest(BaseModel):
@@ -106,6 +107,22 @@ async def team_overview(request: Request) -> dict[str, Any]:
                 "active_agent": c.active_agent,
                 "language": c.language,
                 "features_shown": c.features_shown_json,
+                "interpreter_mode": (
+                    rt.sessions[c.id].state.interpreter_mode if c.id in rt.sessions else False
+                ),
+                "team_language": (
+                    rt.sessions[c.id].state.team_language if c.id in rt.sessions else "en-NG"
+                ),
+                "latest_interpreter": next(
+                    (
+                        t
+                        for t in reversed(rt.sessions[c.id].state.transcript)
+                        if t.get("role") == "interpreter" and t.get("audience") == "team"
+                    ),
+                    None,
+                )
+                if c.id in rt.sessions
+                else None,
             }
             for c in calls
             if c.status == "active"

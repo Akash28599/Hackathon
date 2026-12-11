@@ -119,20 +119,70 @@ def detect_utterance_language(text: str, *, current_lang: str = "en-IN") -> str 
     return detected
 
 
+_MALE_VOICE_RE = re.compile(
+    r"\b(?:male|man|boy|guy|gentleman|masculine)\s+voice\b"
+    r"|\bvoice\s+(?:to|in|as)\s+(?:a\s+)?(?:male|man|guy)\b"
+    r"|\b(?:sound|speak|talk)\s+(?:like\s+a|in\s+a|with\s+a)\s+(?:male|man|guy)\b",
+    re.IGNORECASE,
+)
+_FEMALE_VOICE_RE = re.compile(
+    r"\b(?:female|woman|girl|lady|feminine)\s+voice\b"
+    r"|\bvoice\s+(?:to|in|as)\s+(?:a\s+)?(?:female|woman|girl|lady)\b"
+    r"|\b(?:sound|speak|talk)\s+(?:like\s+a|in\s+a|with\s+a)\s+(?:female|woman|girl|lady)\b",
+    re.IGNORECASE,
+)
+
+
+def normalize_voice_gender(gender: str | None) -> str:
+    return "male" if str(gender or "").strip().lower() == "male" else "female"
+
+
+def deepgram_tts_model_for(persona: str = "metamate", voice_gender: str = "female") -> str:
+    """Return verified Deepgram Aura-2 voice model matching persona and gender."""
+    if normalize_voice_gender(voice_gender) == "male":
+        return "aura-2-apollo-en" if persona == "metamate" else "aura-2-arcas-en"
+    return "aura-2-andromeda-en" if persona == "metamate" else "aura-2-luna-en"
+
+
+def sarvam_speaker_for(persona: str = "metamate", voice_gender: str = "female") -> str:
+    """Return Sarvam AI Bulbul Hindi speaker matching requested gender."""
+    if normalize_voice_gender(voice_gender) == "male":
+        return "arvind" if persona == "metamate" else "amol"
+    return "meera"
+
+
+def detect_voice_gender_preference(text: str, *, current_gender: str = "female") -> str | None:
+    """Detect user request to switch agent speaking voice gender; None if unchanged."""
+    clean = text.strip()
+    if not clean:
+        return None
+    curr = normalize_voice_gender(current_gender)
+    requested: str | None = None
+    if _FEMALE_VOICE_RE.search(clean):
+        requested = "female"
+    elif _MALE_VOICE_RE.search(clean):
+        requested = "male"
+    if not requested or requested == curr:
+        return None
+    return requested
+
+
 def build_speech_engines(
     language: str,
     *,
     agent_persona: str = "metamate",
+    voice_gender: str = "female",
     config: AgentConfig | None = None,
 ) -> tuple[Any, Any]:
-    """Return (stt_plugin, tts_plugin) for the requested language and persona."""
+    """Return (stt_plugin, tts_plugin) for the requested language, persona, and gender."""
     cfg = config or get_agent_config()
     code = language if language in SUPPORTED_LANGUAGES else "en-IN"
+    gender = normalize_voice_gender(voice_gender)
 
     if code in {"yo", "ha", "ig"}:
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()
         if spitch_key:
-            voice = spitch_voice_for(code, agent_persona)
+            voice = spitch_voice_for(code, agent_persona, voice_gender=gender)
             return SpitchSTT(api_key=spitch_key, language=code), SpitchTTS(
                 api_key=spitch_key, language=code, voice=voice
             )
@@ -143,7 +193,7 @@ def build_speech_engines(
     if code == "hi":
         sarvam_key = cfg.sarvam_api_key.get_secret_value().strip()
         if sarvam_key:
-            speaker = "anant" if agent_persona == "metamate" else "meera"
+            speaker = sarvam_speaker_for(agent_persona, gender)
             return SarvamSTT(api_key=sarvam_key), SarvamTTS(api_key=sarvam_key, speaker=speaker)
         logger.warning("SARVAM_API_KEY missing for Hindi; falling back to default speech/captions")
 
@@ -205,7 +255,7 @@ def build_speech_engines(
         try:
             from livekit.plugins import deepgram
 
-            voice_model = "aura-2-andromeda-en" if agent_persona == "metamate" else "aura-2-luna-en"
+            voice_model = deepgram_tts_model_for(agent_persona, gender)
             tts_plugin = deepgram.TTS(model=voice_model, api_key=dg_key)
         except Exception as exc:
             logger.warning("Deepgram TTS init failed (%s)", type(exc).__name__)

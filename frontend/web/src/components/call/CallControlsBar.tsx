@@ -127,7 +127,8 @@ export function CallControlsBar({
         <button
           type="button"
           onClick={onToggleCaptions}
-          title="Toggle Captions"
+          title={showCaptions ? "Hide Live Captions" : "Show Live Captions"}
+          aria-pressed={showCaptions}
           className={`p-2 rounded-full transition ${
             showCaptions
               ? "bg-white/[0.16] text-white"

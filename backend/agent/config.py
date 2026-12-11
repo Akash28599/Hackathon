@@ -78,6 +78,8 @@ class AgentConfig(BaseSettings):
 
     # Handoff & integrations
     slack_webhook_url: SecretStr = SecretStr("")
+    # Teams channel "Workflows" webhook (Post to a channel when a webhook request is received)
+    teams_webhook_url: SecretStr = SecretStr("")
     google_service_account_file: str = "./secrets/google-service-account.json"
     google_calendar_ids: str = ""
     resend_api_key: SecretStr = SecretStr("")
@@ -93,6 +95,8 @@ class AgentConfig(BaseSettings):
     mock_mode: MockMode = "auto"
     api_url: str = "http://localhost:8000"
     web_url: str = "http://localhost:3000"
+    admin_email: str = ""
+    admin_password: SecretStr = SecretStr("")
     app_timezone: str = "Asia/Kolkata"
     prospect_timezone: str = "Africa/Lagos"
     default_currency: str = "NGN"
@@ -143,6 +147,8 @@ class AgentConfig(BaseSettings):
                 target_logger.warning("SARVAM_API_KEY missing – Hindi speech mocked")
             if not _has_secret(self.slack_webhook_url):
                 target_logger.warning("SLACK_WEBHOOK_URL missing – using mock Slack cards")
+            if not _has_secret(self.teams_webhook_url):
+                target_logger.warning("TEAMS_WEBHOOK_URL missing – using mock Teams alerts")
 
 
 @lru_cache

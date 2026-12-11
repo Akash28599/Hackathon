@@ -16,6 +16,7 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
 from .config import AgentConfig, estimate_cost_usd, get_agent_config
+from .speech.language_router import detect_voice_gender_preference
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,25 @@ class MockLLM:
                 )
                 language = code
                 break
+
+        # 1b. Voice gender switch detection ("male voice" / "female voice")
+        voice_pref = detect_voice_gender_preference(user_text, current_gender=str(prospect.get("voice_gender", "female")))
+        if voice_pref is not None:
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-voice-1",
+                    name="set_voice",
+                    arguments={"gender": voice_pref},
+                )
+            )
+            if len(lower.split()) <= 8 and not _contains_any(
+                lower, ("lead", "deal", "report", "dashboard", "price", "pricing", "human", "roi")
+            ):
+                reply = (
+                    f"Done — I've switched to a {voice_pref} voice. "
+                    "What would you like me to show you in Orbit CRM next?"
+                )
+                return self._finish(reply, tool_calls, t0)
 
         # 2. Destructive / guardrail triggers (handled explicitly before action)
         if _contains_any(
@@ -737,14 +757,24 @@ class LLMRouter:
         for provider in providers:
             if provider == "mock":
                 ctx = mock_context or {}
-                res = self.mock.generate_turn(
-                    user_text=ctx.get("user_text", messages[-1]["content"] if messages else ""),
-                    agent_role=ctx.get("agent_role", "metamate"),
-                    language=ctx.get("language", "en-IN"),
-                    prospect=ctx.get("prospect", {}),
-                    has_introduced=ctx.get("has_introduced", True),
-                    product_map=ctx.get("product_map", {}),
-                )
+                if ctx.get("mode") == "interpreter" or system_prompt.startswith(
+                    "You are a professional interpreter."
+                ):
+                    orig = str(
+                        ctx.get("user_text") or (messages[-1]["content"] if messages else "")
+                    ).strip()
+                    tgt = str(ctx.get("tgt") or "en").strip()
+                    tag = "EN" if tgt.lower().startswith("en") else tgt.upper()
+                    res = self.mock._finish(f"[{tag}] {orig}" if orig else "", [], time.perf_counter())
+                else:
+                    res = self.mock.generate_turn(
+                        user_text=ctx.get("user_text", messages[-1]["content"] if messages else ""),
+                        agent_role=ctx.get("agent_role", "metamate"),
+                        language=ctx.get("language", "en-IN"),
+                        prospect=ctx.get("prospect", {}),
+                        has_introduced=ctx.get("has_introduced", True),
+                        product_map=ctx.get("product_map", {}),
+                    )
                 res.fallback_from = first_failed_from
                 res.rate_limited = saw_rate_limit
                 return res

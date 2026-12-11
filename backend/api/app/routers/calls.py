@@ -8,7 +8,7 @@ from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
@@ -18,6 +18,7 @@ from agent.crawler.build_map import (
 )
 from agent.crawler.crawl import crawl_product
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
+from app.auth import require_admin
 from app.models import (
     Call,
     CallEvent,
@@ -40,6 +41,7 @@ class CreateCallRequest(BaseModel):
     prospect_email: str = ""
     team_size: int | None = None
     language: str = "en-IN"
+    voice_gender: str = "female"
     start_browser: bool = True
     target_url: str = ""
     product_name: str = ""
@@ -143,6 +145,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         start_browser=body.start_browser,
         setup_context=setup_ctx,
         target_url=target_url,
+        voice_gender=body.voice_gender,
         participants=[
             {
                 "identity": prospect_identity,
@@ -161,11 +164,12 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         "livekit_url": rt.settings.livekit_url,
         "prospect_identity": prospect_identity,
         "language": call_row.language,
+        "voice_gender": body.voice_gender,
         "greeting": greeting,
     }
 
 
-@router.get("/api/calls")
+@router.get("/api/calls", dependencies=[Depends(require_admin)])
 async def list_calls(request: Request) -> dict[str, Any]:
     rt = _rt(request)
     async with rt.db.session() as db_sess:
@@ -210,6 +214,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
                 "status": "active",
                 "mode": meta["mode"],
                 "language": st.language,
+                "voice_gender": st.voice_gender,
+                "team_language": st.team_language,
+                "interpreter_mode": st.interpreter_mode,
                 "prospect_name": str(st.prospect.get("name", "")),
                 "prospect_company": str(st.prospect.get("company", "")),
                 "prospect_role": str(st.prospect.get("role", "")),
@@ -230,6 +237,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "latest_frame_b64": latest_frame,
             "latest_audio_b64": session.latest_audio_b64,
             "latest_audio_mime": session.latest_audio_mime,
+            "latest_audio_audience": session.latest_audio_audience,
             "has_report": False,
             "has_proposal": False,
         }
@@ -295,6 +303,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "status": call_row.status,
             "mode": call_row.mode,
             "language": session.state.language if session else call_row.language,
+            "voice_gender": session.state.voice_gender if session else "female",
+            "team_language": session.state.team_language if session else "en-NG",
+            "interpreter_mode": session.state.interpreter_mode if session else False,
             "prospect_name": call_row.prospect_name,
             "prospect_company": call_row.prospect_company,
             "prospect_role": call_row.prospect_role,
@@ -347,6 +358,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
         "latest_frame_b64": latest_frame,
         "latest_audio_b64": session.latest_audio_b64 if session else None,
         "latest_audio_mime": session.latest_audio_mime if session else "",
+        "latest_audio_audience": session.latest_audio_audience if session else "all",
         "has_report": report is not None,
         "has_proposal": proposal is not None,
     }
@@ -530,6 +542,7 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                     else None,
                     "latest_audio_b64": session.latest_audio_b64,
                     "latest_audio_mime": session.latest_audio_mime,
+                    "latest_audio_audience": session.latest_audio_audience,
                 },
             }
         )
@@ -552,6 +565,20 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
             elif msg_type == "language.set":
                 code = str(msg.get("code", "en-IN"))
                 await session.executor.execute("set_language", {"code": code})
+            elif msg_type == "voice.set":
+                gender = str(msg.get("gender", "female"))
+                await session.executor.execute("set_voice", {"gender": gender})
+            elif msg_type == "interpreter.toggle":
+                enabled = bool(msg.get("enabled", not session.state.interpreter_mode))
+                session.state.interpreter_mode = enabled
+                await session.bus.emit(
+                    "interpreter.toggled",
+                    {
+                        "enabled": enabled,
+                        "prospect_lang": session.state.language,
+                        "team_lang": session.state.team_language,
+                    },
+                )
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
             elif msg_type == "remote.click":

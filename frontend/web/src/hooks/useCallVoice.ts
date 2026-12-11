@@ -4,16 +4,28 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import type { OrbState } from "@/components/orb/MetaMateOrb";
 import type { TranscriptTurn } from "@/components/call/types";
 
+export function isAudienceAllowed(
+  localRole: "prospect" | "team",
+  audience?: string
+): boolean {
+  const target = audience || "all";
+  if (target === "all") return true;
+  return localRole === "team" ? target === "team" : target === "prospect";
+}
+
 interface PendingVoice {
   b64?: string | null;
   mime?: string;
   text: string;
   key?: string;
   captionTurn?: TranscriptTurn;
+  captionsOnly?: boolean;
 }
 
 interface UseCallVoiceOptions {
   language: string;
+  localRole?: "prospect" | "team";
+  voiceGender?: "female" | "male";
   micActiveRef: MutableRefObject<boolean>;
   abortControllerRef: MutableRefObject<AbortController | null>;
   setOrbState: (state: OrbState) => void;
@@ -22,6 +34,8 @@ interface UseCallVoiceOptions {
 
 export function useCallVoice({
   language,
+  localRole = "prospect",
+  voiceGender = "female",
   micActiveRef,
   abortControllerRef,
   setOrbState,
@@ -40,11 +54,21 @@ export function useCallVoice({
   const activeTurnKeyRef = useRef("");
   const latestChunksRef = useRef<PendingVoice[]>([]);
   const languageRef = useRef(language);
+  const localRoleRef = useRef(localRole);
+  const voiceGenderRef = useRef(voiceGender);
   const revealCaptionRef = useRef(onRevealCaption);
 
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
+
+  useEffect(() => {
+    localRoleRef.current = localRole;
+  }, [localRole]);
+
+  useEffect(() => {
+    voiceGenderRef.current = voiceGender;
+  }, [voiceGender]);
 
   useEffect(() => {
     revealCaptionRef.current = onRevealCaption;
@@ -83,6 +107,21 @@ export function useCallVoice({
         const code = languageRef.current;
         utt.lang =
           code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
+        if (typeof window.speechSynthesis.getVoices === "function") {
+          const voices = window.speechSynthesis.getVoices();
+          const wantMale = voiceGenderRef.current === "male";
+          const femaleHints = ["female", "zira", "hazel", "samantha", "aria", "jenny", "heera", "kalpana", "google uk english female"];
+          const maleHints = ["male", "david", "mark", "daniel", "guy", "rishi", "prabhat", "google uk english male"];
+          const matchLang = voices.filter((v) =>
+            v.lang.toLowerCase().startsWith(utt.lang.slice(0, 2).toLowerCase())
+          );
+          const pool = matchLang.length > 0 ? matchLang : voices;
+          const hints = wantMale ? maleHints : femaleHints;
+          const picked = pool.find((v) =>
+            hints.some((h) => v.name.toLowerCase().includes(h))
+          );
+          if (picked) utt.voice = picked;
+        }
         utt.onend = () => finishOrAdvance();
         utt.onerror = () => finishOrAdvance();
         window.speechSynthesis.speak(utt);
@@ -100,7 +139,14 @@ export function useCallVoice({
       if (item.captionTurn) {
         revealCaptionRef.current?.(item.captionTurn);
       }
-      if (!voiceOnRef.current) return;
+      if (!voiceOnRef.current || item.captionsOnly) {
+        if (audioQueueRef.current.length > 0) {
+          finishOrAdvance();
+        } else {
+          setOrbState(micActiveRef.current ? "listening" : "idle");
+        }
+        return;
+      }
       setOrbState("speaking");
 
       if (item.b64 && item.mime) {
@@ -152,18 +198,31 @@ export function useCallVoice({
       text?: string,
       turnKey?: string,
       queueStep: boolean = false,
-      captionTurn?: TranscriptTurn
+      captionTurn?: TranscriptTurn,
+      audience?: string,
+      captionsOnly: boolean = false
     ) => {
+      const resolvedAudience = audience ?? captionTurn?.audience ?? "all";
+      if (!isAudienceAllowed(localRoleRef.current, resolvedAudience)) {
+        return;
+      }
       const cleanText = (text ?? "").trim();
+      const effectiveCaptionsOnly =
+        captionsOnly ||
+        Boolean(captionTurn?.tts_unavailable) ||
+        (!audioB64 && (resolvedAudience === "team" || captionTurn?.role === "interpreter"));
       const item: PendingVoice = {
-        b64: audioB64,
+        b64: effectiveCaptionsOnly ? null : audioB64,
         mime: audioMime,
         text: cleanText,
         key: turnKey,
         captionTurn,
+        captionsOnly: effectiveCaptionsOnly,
       };
-      latestVoiceRef.current = item;
-      if (!voiceOnRef.current) {
+      if (!effectiveCaptionsOnly) {
+        latestVoiceRef.current = item;
+      }
+      if (!voiceOnRef.current || effectiveCaptionsOnly) {
         if (captionTurn) revealCaptionRef.current?.(captionTurn);
         return;
       }
@@ -193,7 +252,14 @@ export function useCallVoice({
 
   /** Play a later sentence of the current reply after the clips before it. */
   const playChunk = useCallback(
-    (turnKey: string, audioB64?: string | null, audioMime?: string, text?: string) => {
+    (
+      turnKey: string,
+      audioB64?: string | null,
+      audioMime?: string,
+      text?: string,
+      audience?: string
+    ) => {
+      if (!isAudienceAllowed(localRoleRef.current, audience)) return;
       if (!turnKey || activeTurnKeyRef.current !== turnKey) return;
       const item: PendingVoice = { b64: audioB64, mime: audioMime, text: (text ?? "").trim() };
       latestChunksRef.current.push(item);

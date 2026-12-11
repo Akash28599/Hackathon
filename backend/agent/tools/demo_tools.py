@@ -7,7 +7,7 @@ import logging
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 from pydantic import BaseModel, Field
 
@@ -15,15 +15,17 @@ from ..browser.controller import BrowserController
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
-from ..speech.language_router import LANGUAGE_LABELS
+from ..speech.language_router import LANGUAGE_LABELS, normalize_voice_gender
 from ..state import CallState, EventBus
 from .handoff import (
     build_slack_card,
+    build_teams_card,
     check_team_calendars_and_route_async,
     make_team_invite_code,
     select_team_member,
     send_email_notification,
     send_slack_notification,
+    send_teams_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
 
@@ -75,6 +77,12 @@ class SetLanguageArgs(BaseModel):
     )
 
 
+class SetVoiceArgs(BaseModel):
+    gender: Literal["female", "male"] = Field(
+        description="Requested speaking voice gender: 'female' or 'male'"
+    )
+
+
 class ExploreWebsiteArgs(BaseModel):
     url: str = Field(
         description="Domain or URL to open, study, and demo live (e.g. https://munchitnigeria.ng or munchitnigeria.ng)"
@@ -95,6 +103,7 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_roi": ShowRoiArgs,
     "request_human": RequestHumanArgs,
     "set_language": SetLanguageArgs,
+    "set_voice": SetVoiceArgs,
     "secure_next_step": SecureNextStepArgs,
 }
 
@@ -131,6 +140,11 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
             "set_language",
             "Switch STT/TTS/reply language (en-IN default, en-NG, pcm, yo, ha, ig, hi)",
             SetLanguageArgs,
+        ),
+        _schema(
+            "set_voice",
+            "Switch agent speaking voice gender between 'female' and 'male'",
+            SetVoiceArgs,
         ),
         _schema(
             "secure_next_step",
@@ -232,6 +246,8 @@ class DemoToolExecutor:
             )
         if name == "set_language":
             return await self._set_language(str(args.get("code", "en-IN")))
+        if name == "set_voice":
+            return await self._set_voice(str(args.get("gender", "female")))
         if name == "secure_next_step":
             return await self._secure_next_step(
                 str(args.get("type", "meeting")),
@@ -605,7 +621,7 @@ class DemoToolExecutor:
         self.state.team_invite_code = invite_code
         join_url = (
             f"{self.config.web_url.rstrip('/')}/call/{self.state.call_id}"
-            f"?role=team&member={member.get('name', 'Team')}&code={invite_code}"
+            f"?role=team&member={quote(str(member.get('name', 'Team')))}&code={invite_code}"
         )
         card = build_slack_card(
             call_id=self.state.call_id,
@@ -617,8 +633,18 @@ class DemoToolExecutor:
             join_url=join_url,
             checked_candidates=checked_candidates,
         )
-        slack_res, email_res = await _asyncio.gather(
+        teams_card = build_teams_card(
+            member=member,
+            prospect=self.state.prospect,
+            features_shown=self.state.features_shown,
+            reason=reason,
+            intent_score=self.state.intent_score,
+            join_url=join_url,
+            checked_candidates=checked_candidates,
+        )
+        slack_res, teams_res, email_res = await _asyncio.gather(
             send_slack_notification(card, config=self.config),
+            send_teams_notification(teams_card, config=self.config),
             send_email_notification(
                 to_email=str(member.get("email", "")),
                 member_name=str(member.get("name", "Specialist")),
@@ -640,12 +666,14 @@ class DemoToolExecutor:
             for c in checked_candidates
         )
         person_name = str(member.get("name", "Amaka Okafor"))
+        teams_sent = bool(teams_res.get("delivered"))
+        via = " on Microsoft Teams" if teams_sent else ""
         if cal_result["is_free_now"]:
             msg = (
                 f"Checked {checked_summary} — {person_name} is free right now, "
-                f"so I am ringing them and sending their live call invite now."
+                f"so I am alerting them{via} with a link to join our live call now."
                 if checked_summary
-                else f"Calling {person_name} ({role}) to join our live call now."
+                else f"Alerting {person_name} ({role}){via} to join our live call now."
             )
         elif cal_result.get("booked_slot"):
             msg = (
@@ -653,7 +681,8 @@ class DemoToolExecutor:
                 f"so I booked {person_name}'s next open slot at {cal_result['booked_slot']} and alerted the team."
             )
         else:
-            msg = f"Alerted {person_name} ({role}) via Team Console and Slack to join."
+            channels = "Team Console, Teams and Slack" if teams_sent else "Team Console and Slack"
+            msg = f"Alerted {person_name} ({role}) via {channels} to join."
 
         handoff_entry = {
             "role": member.get("role", role),
@@ -666,6 +695,8 @@ class DemoToolExecutor:
             "checked_candidates": checked_candidates,
             "email_delivered": bool(email_res.get("delivered")),
             "slack_card": slack_res.get("payload"),
+            "teams_delivered": teams_sent,
+            "teams_mode": teams_res.get("mode"),
             "message": msg,
             "ts": datetime.now(UTC).isoformat(),
         }
@@ -685,6 +716,17 @@ class DemoToolExecutor:
         self.state.prospect["language"] = norm
         payload = {"code": norm, "label": LANGUAGE_LABELS.get(norm, norm)}
         await self.bus.emit("language.switched", payload)
+        return payload
+
+    async def _set_voice(self, gender: str) -> dict[str, Any]:
+        norm = normalize_voice_gender(gender)
+        self.state.voice_gender = norm
+        self.state.prospect["voice_gender"] = norm
+        payload = {
+            "gender": norm,
+            "label": "Male Voice" if norm == "male" else "Female Voice",
+        }
+        await self.bus.emit("voice.switched", payload)
         return payload
 
     async def _secure_next_step(self, step_type: str, details: str) -> dict[str, Any]:

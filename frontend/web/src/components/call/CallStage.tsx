@@ -1,13 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import { Captions, MoreHorizontal, MousePointerClick, Send, Volume2 } from "lucide-react";
+import { Captions, Languages, MoreHorizontal, MousePointerClick, Send, Volume2 } from "lucide-react";
 import {
   LiveKitRoomBridge,
   type LiveKitParticipantSummary,
 } from "@/components/call/LiveKitRoomBridge";
 import type { AgentPersona, OrbState } from "@/components/orb/MetaMateOrb";
-import type { RoiOverlay, TranscriptTurn } from "@/components/call/types";
+import {
+  formatInterpreterPairBadge,
+  fullLangName,
+  type InterpreterCaptionState,
+  type RoiOverlay,
+  type TranscriptTurn,
+} from "@/components/call/types";
 
 interface CallStageProps {
   mode: "mock" | "livekit";
@@ -21,6 +27,11 @@ interface CallStageProps {
   orbState: OrbState;
   prospectLabel: string;
   humanJoined: string | null;
+  localRole?: "prospect" | "team";
+  interpreterMode?: boolean;
+  latestInterpreterCaption?: InterpreterCaptionState | null;
+  ttsUnavailableLang?: string | null;
+  onToggleInterpreter?: () => void;
   viewMode: "video" | "demo";
   onLkConnected: () => void;
   onParticipants: (peers: LiveKitParticipantSummary[]) => void;
@@ -229,12 +240,44 @@ const SPEAKER_META: Record<
     pill: "bg-sky-500/20 border-sky-400/35 text-sky-200",
     border: "border-sky-500/25",
   },
+  interpreter: {
+    label: "Interpreter",
+    pill: "bg-indigo-500/20 border-indigo-400/40 text-indigo-200",
+    border: "border-indigo-400/35",
+  },
   metamate: {
     label: "MetaMate",
     pill: "bg-[#9147FF]/25 border-[#9147FF]/45 text-[#E9C8FF]",
     border: "border-[#9147FF]/30",
   },
 };
+
+function renderTurnSubBadge(turn: TranscriptTurn, humanJoined: string | null) {
+  const showTranslatedFrom = Boolean(turn.source_lang && turn.audience === "prospect");
+  const showLangPair = turn.role === "interpreter" && turn.audience === "team" && turn.source_lang;
+  if (!showTranslatedFrom && !showLangPair && !turn.tts_unavailable) return null;
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+      {showTranslatedFrom && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/35 text-[10px] font-medium text-indigo-200">
+          <Languages className="h-2.5 w-2.5" />
+          Translated from {fullLangName(turn.source_lang)} ·{" "}
+          {turn.source_speaker || humanJoined || "Teammate"} ({turn.source_role || "Sales"})
+        </span>
+      )}
+      {showLangPair && (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-400/35 text-[10px] font-semibold text-indigo-200">
+          {formatInterpreterPairBadge(turn.source_lang, turn.lang)}
+        </span>
+      )}
+      {turn.tts_unavailable && (
+        <span className="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-medium text-amber-200">
+          beta / captions only
+        </span>
+      )}
+    </div>
+  );
+}
 
 function getSpeakerMeta(role: string, speaker: string) {
   const entry = SPEAKER_META[role] ?? SPEAKER_META.metamate;
@@ -270,12 +313,14 @@ function RightCornerCaptionsPanel({
   interimSpeech,
   callStartedAt,
   elapsedSeconds,
+  humanJoined,
   onToggleCaptions,
 }: {
   captions: TranscriptTurn[];
   interimSpeech: string;
   callStartedAt: string | null;
   elapsedSeconds: number;
+  humanJoined: string | null;
   onToggleCaptions: () => void;
 }) {
   const endRef = useRef<HTMLDivElement | null>(null);
@@ -342,6 +387,7 @@ function RightCornerCaptionsPanel({
                   <p className="text-xs sm:text-[13px] text-white/95 leading-relaxed break-words">
                     {turn.text}
                   </p>
+                  {renderTurnSubBadge(turn, humanJoined)}
                 </div>
               );
             })}
@@ -373,9 +419,11 @@ function RightCornerCaptionsPanel({
 function CaptionBar({
   interimSpeech,
   latestCaption,
+  humanJoined,
 }: {
   interimSpeech: string;
   latestCaption: TranscriptTurn | null;
+  humanJoined: string | null;
 }) {
   if (!interimSpeech && !latestCaption) return null;
   const isUserTurn = Boolean(interimSpeech) || latestCaption?.role === "prospect";
@@ -395,16 +443,21 @@ function CaptionBar({
             {interimSpeech}
           </p>
         ) : latestCaption ? (
-          <p className="text-xs sm:text-sm text-white/95 leading-snug">
-            <span
-              className={`font-semibold mr-1.5 ${
-                isUserTurn ? "text-emerald-300" : "text-[#C69AFF]"
-              }`}
-            >
-              {speakerLabel}:
-            </span>
-            {latestCaption.text}
-          </p>
+          <div>
+            <p className="text-xs sm:text-sm text-white/95 leading-snug">
+              <span
+                className={`font-semibold mr-1.5 ${
+                  isUserTurn ? "text-emerald-300" : "text-[#C69AFF]"
+                }`}
+              >
+                {speakerLabel}:
+              </span>
+              {latestCaption.text}
+            </p>
+            <div className="flex justify-center">
+              {renderTurnSubBadge(latestCaption, humanJoined)}
+            </div>
+          </div>
         ) : null}
       </div>
     </div>
@@ -423,6 +476,11 @@ export function CallStage({
   orbState,
   prospectLabel,
   humanJoined,
+  localRole = "prospect",
+  interpreterMode = false,
+  latestInterpreterCaption = null,
+  ttsUnavailableLang = null,
+  onToggleInterpreter,
   viewMode,
   onLkConnected,
   onParticipants,
@@ -508,6 +566,66 @@ export function CallStage({
           }}
         />
       )}
+
+      {/* Team Interpreter Caption Card (only for team view) */}
+      {localRole === "team" &&
+        (interpreterMode || latestInterpreterCaption || ttsUnavailableLang) && (
+          <div
+            data-testid="team-interpreter-card"
+            className="rounded-2xl bg-[#11111B]/95 border border-indigo-400/40 px-4 py-3 shadow-[0_0_24px_rgba(99,102,241,0.16)] flex flex-col gap-1.5 shrink-0"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-200">
+                  <Languages className="h-3.5 w-3.5 text-indigo-300" />
+                  Interpreter
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-[11px] font-semibold text-indigo-100">
+                  {latestInterpreterCaption
+                    ? formatInterpreterPairBadge(
+                        latestInterpreterCaption.srcLang,
+                        latestInterpreterCaption.tgtLang
+                      )
+                    : "Live → EN"}
+                </span>
+                {(ttsUnavailableLang || latestInterpreterCaption?.ttsUnavailable) && (
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/35 text-[10px] font-medium text-amber-200">
+                    beta / captions only
+                  </span>
+                )}
+              </div>
+              {onToggleInterpreter && (
+                <button
+                  type="button"
+                  onClick={onToggleInterpreter}
+                  className={`px-2.5 py-0.5 rounded-full border text-[10px] font-medium transition ${
+                    interpreterMode
+                      ? "bg-indigo-500/25 border-indigo-400/50 text-indigo-100"
+                      : "bg-white/[0.05] border-white/10 text-zinc-400 hover:text-white"
+                  }`}
+                >
+                  {interpreterMode ? "Interpreter: On" : "Interpreter: Off"}
+                </button>
+              )}
+            </div>
+            {latestInterpreterCaption ? (
+              <div>
+                <p className="text-base sm:text-lg font-semibold text-white leading-snug">
+                  {latestInterpreterCaption.translated}
+                </p>
+                {latestInterpreterCaption.original && (
+                  <p className="text-xs text-zinc-400 mt-0.5">
+                    {latestInterpreterCaption.original}
+                  </p>
+                )}
+              </div>
+            ) : (
+              <p className="text-xs text-zinc-400">
+                Listening to prospect — live English translation appears here while you reply in English.
+              </p>
+            )}
+          </div>
+        )}
 
       {/* Main Studio Frame */}
       <div className="relative flex-1 min-h-0 rounded-3xl bg-[#0D0D15] border border-white/[0.14] p-3.5 sm:p-4 shadow-[0_24px_80px_rgba(0,0,0,0.65)] overflow-hidden flex flex-col">
@@ -636,6 +754,7 @@ export function CallStage({
                   interimSpeech={interimSpeech}
                   callStartedAt={callStartedAt}
                   elapsedSeconds={elapsedSeconds}
+                  humanJoined={humanJoined}
                   onToggleCaptions={onToggleCaptions}
                 />
               )}
@@ -645,7 +764,11 @@ export function CallStage({
 
         {/* State 1 Two-Speaker Captions (User speaking + Agent replying) */}
         {showCaptions && !showProductStage && (
-          <CaptionBar interimSpeech={interimSpeech} latestCaption={latestCaption} />
+          <CaptionBar
+            interimSpeech={interimSpeech}
+            latestCaption={latestCaption}
+            humanJoined={humanJoined}
+          />
         )}
       </div>
 

@@ -42,9 +42,23 @@ server = AgentServer()
 
 
 async def _fetch_active_setup(api_url: str) -> dict[str, Any]:
+    cfg = get_agent_config()
+    base = api_url.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.get(f"{api_url.rstrip('/')}/api/setup")
+            headers: dict[str, str] = {}
+            admin_email = cfg.admin_email.strip()
+            admin_pass = cfg.admin_password.get_secret_value()
+            if admin_email and admin_pass:
+                login_resp = await client.post(
+                    f"{base}/api/admin/login",
+                    json={"email": admin_email, "password": admin_pass},
+                )
+                if login_resp.status_code == 200:
+                    tok = str(login_resp.json().get("token") or "")
+                    if tok:
+                        headers["Authorization"] = f"Bearer {tok}"
+            resp = await client.get(f"{base}/api/setup", headers=headers)
             if resp.status_code == 200:
                 return dict(resp.json())
     except Exception as exc:
@@ -160,7 +174,7 @@ async def entrypoint(ctx: JobContext) -> None:
             pass
 
     stt_engine, tts_engine = build_speech_engines(
-        state.language, agent_persona="metamate", config=cfg
+        state.language, agent_persona="metamate", voice_gender=state.voice_gender, config=cfg
     )
     llm_engine = _build_livekit_llm("fast")
 

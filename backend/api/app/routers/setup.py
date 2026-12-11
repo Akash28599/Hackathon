@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, delete, desc, select
 
@@ -15,11 +15,12 @@ from agent.crawler.build_map import (
     enrich_product_map_descriptions,
 )
 from agent.crawler.crawl import crawl_product
+from app.auth import require_admin
 from app.models import Product, ProductMap, RoutingRule, TeamMember
 from app.runtime import CallRuntimeManager
 from app.seed import ORBIT_PRODUCT_MAP
 
-router = APIRouter(tags=["setup"])
+router = APIRouter(tags=["setup"], dependencies=[Depends(require_admin)])
 
 
 class UpdateProductMapRequest(BaseModel):

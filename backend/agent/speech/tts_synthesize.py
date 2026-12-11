@@ -10,6 +10,11 @@ import re
 import httpx
 
 from ..config import AgentConfig, get_agent_config
+from .language_router import (
+    deepgram_tts_model_for,
+    normalize_voice_gender,
+    sarvam_speaker_for,
+)
 from .spitch_plugin import get_async_spitch_client, spitch_voice_for
 
 logger = logging.getLogger(__name__)
@@ -48,11 +53,14 @@ async def synthesize_speech_b64(
     *,
     language: str = "en-IN",
     persona: str = "metamate",
+    voice_gender: str = "female",
     config: AgentConfig | None = None,
+    allow_english_fallback: bool = True,
 ) -> tuple[str | None, str]:
     """Synthesize spoken audio as (base64_audio, mime_type) for browser playback."""
     cfg = config or get_agent_config()
     clean_text = text.strip()
+    gender = normalize_voice_gender(voice_gender)
     if not clean_text or cfg.mock_mode == "on":
         return None, ""
 
@@ -61,7 +69,7 @@ async def synthesize_speech_b64(
         spitch_key = cfg.spitch_api_key.get_secret_value().strip()
         if spitch_key:
             try:
-                voice = spitch_voice_for(language, persona)
+                voice = spitch_voice_for(language, persona, voice_gender=gender)
                 spitch_client = get_async_spitch_client(spitch_key)
                 resp = await spitch_client.speech.generate(
                     text=clean_text,
@@ -73,6 +81,8 @@ async def synthesize_speech_b64(
                 return base64.b64encode(audio_bytes).decode("ascii"), "audio/mpeg"
             except Exception as exc:
                 logger.warning("Spitch TTS failed (%s)", type(exc).__name__)
+        if not allow_english_fallback:
+            return None, ""
 
     # 2. Hindi via Sarvam AI
     if language == "hi":
@@ -89,7 +99,7 @@ async def synthesize_speech_b64(
                     json={
                         "inputs": [clean_text],
                         "target_language_code": "hi-IN",
-                        "speaker": "anant" if persona == "metamate" else "meera",
+                        "speaker": sarvam_speaker_for(persona, gender),
                         "speech_sample_rate": 24000,
                         "model": "bulbul:v1",
                     },
@@ -100,11 +110,13 @@ async def synthesize_speech_b64(
                     return str(audios[0]), "audio/wav"
             except Exception as exc:
                 logger.warning("Sarvam TTS failed (%s)", type(exc).__name__)
+        if not allow_english_fallback:
+            return None, ""
 
     # 3. Deepgram Aura-2 TTS (English / Pidgin / general fallback; retry once on stale keep-alive socket)
     dg_key = cfg.deepgram_api_key.get_secret_value().strip()
     if dg_key:
-        model = "aura-2-andromeda-en" if persona == "metamate" else "aura-2-luna-en"
+        model = deepgram_tts_model_for(persona, gender)
         spoken_text = _format_for_tts(clean_text, language)
         for attempt in range(2):
             try:

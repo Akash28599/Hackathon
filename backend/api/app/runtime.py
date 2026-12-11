@@ -26,6 +26,7 @@ from agent.agents.session_runner import ConversationSession  # noqa: E402
 from agent.browser.controller import BrowserController  # noqa: E402
 from agent.config import AgentConfig  # noqa: E402
 from agent.llm import LLMRouter  # noqa: E402
+from agent.speech.language_router import normalize_voice_gender  # noqa: E402
 from agent.state import CallState, EventBus, mask_pii  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DatabaseManager  # noqa: E402
@@ -44,6 +45,7 @@ from app.models import (  # noqa: E402
     TranscriptTurn,
     UsageCost,
 )
+from app.report_email import send_admin_call_report  # noqa: E402
 from app.seed import ORBIT_PRODUCT_MAP  # noqa: E402
 
 logger = logging.getLogger("metamate.runtime")
@@ -175,6 +177,7 @@ class CallRuntimeManager:
             tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None
         ) = None,
         target_url: str = "",
+        voice_gender: str = "female",
         participants: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Initialize ConversationSession + BrowserController and return initial greeting."""
@@ -190,11 +193,13 @@ class CallRuntimeManager:
             "started_at": call_row.started_at.isoformat(),
             "participants": list(participants or []),
         }
+        clean_voice = normalize_voice_gender(voice_gender)
         state = CallState(
             call_id=call_row.id,
             room_name=call_row.room_name,
             started_at=call_row.started_at,
             language=call_row.language,
+            voice_gender=clean_voice,
             prospect={
                 "name": call_row.prospect_name,
                 "company": call_row.prospect_company,
@@ -202,6 +207,7 @@ class CallRuntimeManager:
                 "email": call_row.prospect_email,
                 "team_size": call_row.team_size,
                 "language": call_row.language,
+                "voice_gender": clean_voice,
             },
         )
         bus = EventBus(call_row.id)
@@ -230,6 +236,11 @@ class CallRuntimeManager:
                 "coach.confusion",
                 "next_step.secured",
                 "agent.switched",
+                "interpreter.started",
+                "interpreter.turn",
+                "interpreter.tts_unavailable",
+                "interpreter.toggled",
+                "human.commitment",
             }:
                 await self.broadcast_team(payload)
             self._spawn(
@@ -291,7 +302,17 @@ class CallRuntimeManager:
     ) -> None:
         try:
             async with self.db.session() as db_sess:
-                clean_data = {k: v for k, v in data.items() if k not in {"audio_b64", "audio_mime"}}
+                secrets = [self.agent_config.demo_pass.get_secret_value()]
+                clean_data = {
+                    k: (
+                        mask_pii(v, extra_secrets=secrets)
+                        if isinstance(v, str)
+                        and k in {"text", "original", "original_text", "translated"}
+                        else v
+                    )
+                    for k, v in data.items()
+                    if k not in {"audio_b64", "audio_mime"}
+                }
                 db_sess.add(CallEvent(call_id=call_id, event_type=event_type, data_json=clean_data))
 
                 if event_type == "transcript.turn":
@@ -300,7 +321,7 @@ class CallRuntimeManager:
                             call_id=call_id,
                             speaker=str(data.get("speaker", "")),
                             role=str(data.get("role", "prospect")),
-                            text=mask_pii(str(data.get("text", ""))),
+                            text=mask_pii(str(data.get("text", "")), extra_secrets=secrets),
                             lang=str(data.get("lang", state.language)),
                             latency_ms=data.get("latency_ms"),
                         )
@@ -383,6 +404,18 @@ class CallRuntimeManager:
                     .scalars()
                     .all()
                 )
+                commit_events = (
+                    (
+                        await db_sess.execute(
+                            select(CallEvent)
+                            .where(col(CallEvent.call_id) == call_id)
+                            .where(col(CallEvent.event_type) == "human.commitment")
+                            .order_by(col(CallEvent.ts))
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
             if call_row is None:
                 raise KeyError(f"Call {call_id} not found")
             state = CallState(
@@ -403,6 +436,14 @@ class CallRuntimeManager:
                 features_shown=list(call_row.features_shown_json),
                 buying_signals=list(call_row.buying_signals_json),
                 next_step=call_row.next_step_json,
+                human_commitments=[
+                    {
+                        "ts": ev.ts.isoformat(),
+                        "text": str((ev.data_json or {}).get("text", "")),
+                        "person": str((ev.data_json or {}).get("person", "")),
+                    }
+                    for ev in commit_events
+                ],
                 transcript=[
                     {
                         "speaker": t.speaker,
@@ -410,6 +451,7 @@ class CallRuntimeManager:
                         "text": t.text,
                         "ts": t.ts.isoformat(),
                         "lang": t.lang,
+                        "latency_ms": t.latency_ms,
                     }
                     for t in turns
                 ],
@@ -534,6 +576,17 @@ class CallRuntimeManager:
         }
         await self.broadcast_call(call_id, payload)
         await self.broadcast_team(payload)
+        # Email the analytics to admins without delaying the prospect's end-of-call response
+        self._spawn(
+            send_admin_call_report(
+                self.settings,
+                call_id=call_id,
+                prospect=dict(state.prospect),
+                report=report_json,
+                started_at=state.started_at,
+                ended_at=ended_at,
+            )
+        )
         return {"report": report_json, "proposal": proposal_json}
 
     async def _reset_demo_sandbox(self) -> None:
