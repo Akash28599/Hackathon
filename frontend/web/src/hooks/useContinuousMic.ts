@@ -299,6 +299,7 @@ export function useContinuousMic({
     recognitionRef.current = rec;
 
     rec.onresult = (event) => {
+      if (!micActiveRef.current || recognitionRef.current !== rec) return;
       lastAudioSentRef.current = Date.now();
       let finalChunk = "";
       let interimChunk = "";
@@ -325,14 +326,17 @@ export function useContinuousMic({
         return;
       }
 
-      if (candidate.length >= 3) {
-        cb.onBargeIn();
+      // Background noise comes out as single stray words: only real speech cuts the agent off.
+      const candWords = candidate.split(/\s+/).filter(Boolean).length;
+      if (candidate.length >= 3 && (candWords >= 2 || !cb.isAgentAudioPlaying())) {
+        if (cb.isAgentAudioPlaying()) cb.onBargeIn();
         cb.setOrbState("listening");
       }
 
       setInterimSpeech(interimChunk.trim());
       const cleanFinal = finalChunk.trim();
-      if (cleanFinal && !NOISE_FILLERS.has(cleanFinal.toLowerCase())) {
+      const loneWordOverAgent = cb.isAgentAudioPlaying() && candWords < 2;
+      if (cleanFinal && !loneWordOverAgent && !NOISE_FILLERS.has(cleanFinal.toLowerCase())) {
         setInterimSpeech("");
         cb.onFinalUtterance(cleanFinal);
       }
@@ -441,6 +445,7 @@ export function useContinuousMic({
             .then((r) => (r.ok ? (r.json() as Promise<{ text?: string; engine?: string }>) : null))
             .then((res) => {
               setInterimSpeech("");
+              if (!micActiveRef.current) return;
               if (res?.engine === "unavailable") {
                 // No Yoruba/Hausa/Igbo recognizer configured: say so instead of going silent,
                 // and keep listening with the English/Pidgin recognizer.
@@ -684,6 +689,10 @@ export function useContinuousMic({
               return;
             }
             const words = piece.split(/\s+/).filter(Boolean);
+            const strayNoise =
+              words.length === 1 &&
+              (NOISE_FILLERS.has(words[0].toLowerCase().replace(/[^a-z]/g, "")) || conf < 0.75);
+            if (strayNoise) return;
             if (cb.isAgentAudioPlaying()) {
               // Require clear multi-word barge-in while agent speaks so brief echoes/noise never cut agent off.
               const intentionalBargeIn =
