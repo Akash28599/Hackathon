@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import clear_highlight, highlight_locator, type_human_text
+from .scroll import scroll_to_element
 
 StepEventHook = Callable[[dict[str, Any]], Awaitable[None]]
 FrameHook = Callable[[], Awaitable[Any]]
@@ -22,7 +23,11 @@ StepSpeakHook = Callable[[str], Awaitable[float]]
 CancelCheck = Callable[[], bool]
 
 # Longest a step waits for its line to finish playing before the next step starts.
-_MAX_STEP_SPEECH_WAIT_SEC = 10.0
+_MAX_STEP_SPEECH_WAIT_SEC = 15.0
+# `point` scrolls to a section, highlights it and explains it: it never clicks or types. A
+# section that is not on the page (hidden, removed) is skipped instead of ending the walk.
+_POINT_FIND_TIMEOUT_MS = 1500
+_POINT_SCROLL_SETTLE_MS = 600
 
 
 def _spoken_value(value: str) -> str:
@@ -46,6 +51,9 @@ def _step_guidance(step: dict[str, Any], idx: int, spoken_idx: int, total: int) 
 def _format_step_guidance(action: str, caption: str, value: str, idx: int, total: int) -> str:
     """Convert any step caption into natural, human-paced spoken guidance for the customer."""
     clean = caption.strip().rstrip(".")
+    if action == "point":
+        # Section lines already carry their own lead-in ("Further down, ...").
+        return clean if clean[-1:] in ("!", "?", "…") else f"{clean}."
     prefix = "First, " if idx == 1 else ("Finally, " if idx == total else "Next, ")
     lower = clean.lower()
     if lower.startswith(("first", "next", "then", "now", "finally", "start", "here", "let")):
@@ -100,6 +108,7 @@ class SkillResult(BaseModel):
     repaired: bool = False
     healed_steps: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
+    cancelled: bool = False  # stopped part-way because the prospect interrupted
 
 
 def _resolve_locator(page: Any, target: dict[str, Any]) -> Any:
@@ -157,8 +166,13 @@ async def _run_target_step(
     """Resolve locator, highlight, synchronize voice, perform interaction, and verify DOM transition."""
     loc = _resolve_locator(page, target)
     await loc.wait_for(state="visible", timeout=wait_timeout)
+    if action == "point":
+        # Centre the section so the viewer sees it, not just its heading at the very edge.
+        await loc.evaluate("el => el.scrollIntoView({ behavior: 'smooth', block: 'center' })")
+        await page.wait_for_timeout(_POINT_SCROLL_SETTLE_MS)
     hold_before = 150 if multi_step_sync else (340 if steps_count > 1 else 220)
-    await highlight_locator(page, loc, caption, accent_hex=accent_hex, hold_ms=hold_before)
+    label = str(step.get("label") or caption)
+    await highlight_locator(page, loc, label, accent_hex=accent_hex, hold_ms=hold_before)
     if on_frame is not None:
         await on_frame()
 
@@ -176,12 +190,15 @@ async def _run_target_step(
             steps_run=steps_run,
             current_page=urlparse(page.url).path or current_path,
             message="Stopped walkthrough when you interrupted.",
+            cancelled=True,
         )
 
     if action == "fill":
         await type_human_text(page, loc, val, delay_ms=36 if multi_step_sync else 18)
     elif action == "select":
         await loc.select_option(val)
+    elif action == "point":
+        pass  # explained while highlighted; nothing on the page is changed
     else:
         if multi_step_sync:
             await asyncio.sleep(0.32)
@@ -303,6 +320,9 @@ async def execute_feature_skill(
             and current_path == lead_path
             else 1
         )
+        # A leading goto says nothing, so the first line to speak is the step after it.
+        while first < len(steps) and str(steps[first - 1].get("action", "")).lower() == "goto":
+            first += 1
         _prefetch_line(first, 1, len(steps) - first + 1)
 
     for idx, step in enumerate(steps, start=1):
@@ -313,6 +333,7 @@ async def execute_feature_skill(
                 steps_run=steps_run,
                 current_page=urlparse(page.url).path or current_path,
                 message="Stopped walkthrough when you interrupted.",
+                cancelled=True,
             )
 
         action = str(step.get("action", "click")).lower()
@@ -372,7 +393,8 @@ async def execute_feature_skill(
 
         succeeded = False
         last_err: str | None = None
-        for attempt in range(2):
+        is_point = action == "point"
+        for attempt in range(1 if is_point else 2):
             try:
                 if action == "goto":
                     path = str(target.get("path") or feature.get("page") or "/")
@@ -388,6 +410,21 @@ async def execute_feature_skill(
                             error=f"Blocked external origin: {full_url}",
                         )
                     await page.goto(full_url, wait_until="domcontentloaded", timeout=10000)
+                elif action == "scroll":
+                    # Open the page if needed, then bring one of its sections into view.
+                    path = str(target.get("path") or feature.get("page") or "")
+                    if path and (urlparse(page.url).path or "/") != path:
+                        await page.goto(
+                            f"{base_url.rstrip('/')}{path}",
+                            wait_until="domcontentloaded",
+                            timeout=10000,
+                        )
+                        await page.wait_for_timeout(600)
+                    if multi_step_sync:
+                        await _speak_once()
+                    await scroll_to_element(page, str(target.get("selector") or "body"))
+                    if on_frame is not None:
+                        await on_frame()
                 else:
                     early_res = await _run_target_step(
                         page,
@@ -402,7 +439,9 @@ async def execute_feature_skill(
                         steps_run=steps_run,
                         steps_count=len(steps),
                         accent_hex=accent_hex,
-                        wait_timeout=3200 if attempt == 0 else 1800,
+                        wait_timeout=(
+                            _POINT_FIND_TIMEOUT_MS if is_point else (3200 if attempt == 0 else 1800)
+                        ),
                         multi_step_sync=multi_step_sync,
                         speak_step_once=_speak_once if multi_step_sync else None,
                         on_frame=on_frame,
@@ -415,6 +454,9 @@ async def execute_feature_skill(
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
                 await clear_highlight(page)
+
+        if not succeeded and is_point:
+            continue  # this section is not on screen: go on to the next one, silently
 
         if not succeeded and action != "goto":
             # Self-healing recovery: scan live DOM elements safely and update the broken selector in-place.
@@ -529,11 +571,17 @@ async def execute_feature_skill(
                 error="Unauthenticated at /login",
             )
     repair_note = f" (self-healed {len(healed_steps)} UI selector)" if healed_steps else ""
+    walked_sections = any(str(s.get("action", "")).lower() == "point" for s in steps)
     return SkillResult(
         success=True,
         feature_id=feature_id,
         steps_run=steps_run,
         current_page=current_path,
+        # After walking down a page, stay on the last section instead of the idle
+        # glide-and-scroll that jumps back to the top.
+        # The same applies to a section the view was scrolled to.
+        keep_highlight=walked_sections
+        or (bool(steps) and str(steps[-1].get("action", "")).lower() == "scroll"),
         repaired=bool(healed_steps),
         healed_steps=healed_steps,
         message=f"Demonstrated {feature.get('name', feature_id)} live on {current_path}{repair_note}.",

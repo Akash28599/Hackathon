@@ -3,6 +3,7 @@ LLM history and PII masking. All in mock mode, with no network or browser."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -109,3 +110,75 @@ def test_mask_pii_keeps_times_and_amounts() -> None:
     assert mask_pii("Booked for 2026-12-11 16:30 WAT") == "Booked for 2026-12-11 16:30 WAT"
     assert "240000000" in mask_pii("deal worth 240000000 naira")
     assert "[phone-redacted]" in mask_pii("call me on +234 803 123 4567")
+
+
+async def test_start_greets_by_name_and_waits_without_auto_tour() -> None:
+    cfg = AgentConfig(mock_mode="on")
+    bus = EventBus("wait-for-command-1")
+    sess = ConversationSession(
+        state=CallState(call_id="wait-for-command-1", prospect={"name": "Akash"}),
+        bus=bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+    opened = await sess.start(start_browser=False)
+    reply_lower = opened["reply"].lower()
+    assert "akash" in reply_lower
+    assert "metamate" in reply_lower
+    assert sess._tour_task is None
+    await asyncio.sleep(0.05)
+    assert sess.state.features_shown == []
+
+    hello_res = await sess.handle_prospect_message("hello")
+    assert sess._tour_task is None
+    assert not hello_res.get("tools")
+    await sess.close()
+
+
+async def test_voice_gender_stays_constant_and_tracks_greeting_audio_pending(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    from pydantic import SecretStr
+
+    from agent.agents import session_runner
+
+    genders_seen: list[str] = []
+
+    async def _fake_tts(
+        text: str,
+        *,
+        language: str = "en-IN",
+        persona: str = "metamate",
+        voice_gender: str = "female",
+        config: Any = None,
+        allow_english_fallback: bool = False,
+    ) -> tuple[str | None, str]:
+        genders_seen.append(voice_gender)
+        return ("ZmFrZQ==", "audio/mpeg")
+
+    monkeypatch.setattr(session_runner, "synthesize_speech_b64", AsyncMock(side_effect=_fake_tts))
+    cfg = AgentConfig(
+        mock_mode="auto",
+        groq_api_key=SecretStr(""),
+        anthropic_api_key=SecretStr(""),
+        deepgram_api_key=SecretStr("x"),
+    )
+    bus = EventBus("voice-constant-1")
+    sess = ConversationSession(
+        state=CallState(call_id="voice-constant-1", voice_gender="male", prospect={"name": "Akash"}),
+        bus=bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=True,
+    )
+    await sess.start(start_browser=False)
+    assert sess.greeting_audio_pending is True
+    await asyncio.gather(*list(sess._background_tasks), return_exceptions=True)
+    assert sess.greeting_audio_pending is False
+    await sess.handle_prospect_message("Tell me about pricing")
+    assert sess.state.voice_gender == "male"
+    assert genders_seen and all(g == "male" for g in genders_seen)
+    await sess.close()

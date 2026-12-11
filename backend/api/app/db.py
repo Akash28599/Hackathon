@@ -128,6 +128,8 @@ def build_async_engine(raw_url: str) -> tuple[AsyncEngine, NormalizedDbConfig]:
     engine_kwargs: dict[str, Any] = {
         "connect_args": cfg.connect_args,
         "pool_pre_ping": True,
+        # Replace connections before the pooler drops them as idle.
+        "pool_recycle": 240,
     }
     if cfg.use_null_pool:
         engine_kwargs["poolclass"] = NullPool

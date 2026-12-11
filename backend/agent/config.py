@@ -101,6 +101,9 @@ class AgentConfig(BaseSettings):
     mock_mode: MockMode = "auto"
     api_url: str = "http://localhost:8000"
     web_url: str = "http://localhost:3000"
+    # Where MetaMate's own web app is served, besides web_url (comma-separated). When a
+    # prospect asks MetaMate to demo itself, these open its curated self-demo map.
+    metamate_site_urls: str = "https://web-production-edbbfec1.up.railway.app"
     admin_email: str = ""
     admin_password: SecretStr = SecretStr("")
     app_timezone: str = "Asia/Kolkata"

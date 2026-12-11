@@ -89,12 +89,26 @@ class CallRuntimeManager:
             ]
             | None
         ) = None
-        self._setup_ttl_seconds = 60.0
+        # Kept fresh by keep_warm(); Setup edits clear it at once via invalidate_setup_cache.
+        self._setup_ttl_seconds = 300.0
         self.active_call_meta: dict[str, dict[str, Any]] = {}
         self.active_call_events: dict[str, list[dict[str, Any]]] = {}
 
     def invalidate_setup_cache(self) -> None:
         self._setup_cache = None
+
+    async def keep_warm(self, interval_sec: float = 45.0) -> None:
+        """Reload setup in the background so launches never wait on the database.
+
+        The read also keeps a pooled connection in use: the pooler closes idle connections,
+        and a launch that meets a dead one waits for it to time out before reconnecting.
+        """
+        while True:
+            await asyncio.sleep(interval_sec)
+            try:
+                await self.load_setup_context(force_refresh=True)
+            except Exception as exc:
+                logger.debug("Setup keep-warm skipped (%s)", type(exc).__name__)
 
     def _spawn(self, coro: Any, call_id: str | None = None) -> None:
         task = asyncio.create_task(coro)
@@ -149,18 +163,26 @@ class CallRuntimeManager:
             ):
                 return self._setup_cache[1]
 
-            async with self.db.session() as db_sess:
-                prod = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
-                pmap_row = (
-                    await db_sess.execute(
-                        select(ProductMap)
-                        .where(col(ProductMap.is_active).is_(True))
-                        .order_by(desc(col(ProductMap.version)))
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                team_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
-                rule_rows = (await db_sess.execute(select(RoutingRule))).scalars().all()
+            try:
+                async with self.db.session() as db_sess:
+                    prod = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
+                    pmap_row = (
+                        await db_sess.execute(
+                            select(ProductMap)
+                            .where(col(ProductMap.is_active).is_(True))
+                            .order_by(desc(col(ProductMap.version)))
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    team_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
+                    rule_rows = (await db_sess.execute(select(RoutingRule))).scalars().all()
+            except Exception as exc:
+                # A network blip to the database must not block a launch: the last setup
+                # read is still right (Setup changes clear it via invalidate_setup_cache).
+                if self._setup_cache is None:
+                    raise
+                logger.warning("Setup reload failed (%s); using the cached setup", type(exc).__name__)
+                return self._setup_cache[1]
 
             product_id = prod.id if prod else None
             product_map = dict(pmap_row.map_json) if pmap_row else dict(ORBIT_PRODUCT_MAP)

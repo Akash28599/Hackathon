@@ -15,6 +15,7 @@ import anthropic
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ValidationError
 
+from .browser.scroll import parse_scroll_request
 from .config import AgentConfig, estimate_cost_usd, get_agent_config
 from .speech.language_router import detect_voice_gender_preference
 
@@ -73,7 +74,7 @@ class MockLLM:
         prospect: dict[str, Any],
         has_introduced: bool,
         product_map: dict[str, Any],
-        scheduling: dict[str, Any] | None = None,
+        screen_section: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         lower = user_text.lower().strip()
@@ -361,6 +362,39 @@ class MockLLM:
                 )
             )
             reply = f"Opening {url_match.group(0)} live on screen and analyzing the site now."
+            return self._finish(reply, tool_calls, t0)
+
+        # 7b. Plain scrolling ("scroll down", "go to the bottom", "scroll to the X section")
+        scroll = parse_scroll_request(lower)
+        if scroll is not None:
+            direction, section, _ = scroll
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-scroll",
+                    name="scroll_page",
+                    arguments={"direction": direction, "section": section},
+                )
+            )
+            if section:
+                reply = f"Sure, going to {section}."
+            else:
+                reply = {
+                    "up": "Sure, scrolling up.",
+                    "top": "Sure, back to the top.",
+                    "bottom": "Sure, heading to the bottom.",
+                }.get(direction, "Sure, scrolling down.")
+            return self._finish(reply, tool_calls, t0)
+
+        # 7c. "Explain this section": describe what is on screen, nothing else
+        if re.search(
+            r"\b(?:explain|describe)\b.*\b(?:this|that|section|part|screen)\b"
+            r"|\bwhat(?:'s| is) (?:this|that) (?:section|part)\b",
+            lower,
+        ):
+            if screen_section.strip():
+                reply = f"This section shows {screen_section.strip()[:220].rstrip('.')}."
+            else:
+                reply = "This part of the screen has nothing more to explain yet. What would you like to see?"
             return self._finish(reply, tool_calls, t0)
 
         # 4. End call
@@ -708,16 +742,16 @@ class MockLLM:
                 ),
             )
         elif any(tc.name == "update_prospect" and tc.arguments.get("name") for tc in tool_calls):
-            # The guided tour starts on its own right after this, so ask nothing.
             name = next(str(tc.arguments["name"]) for tc in tool_calls if tc.arguments.get("name"))
+            product = str(product_map.get("product") or "Orbit CRM")
             reply = self._localized_demo_line(
                 language,
-                en=f"Nice to meet you, {name}!",
-                pcm=f"Nice one, {name}!",
-                yo=f"Ó dára láti pàdé yín, {name}!",
-                ha=f"Na ji daɗin saninka, {name}!",
-                ig=f"Ọ dị m ụtọ ịmata gị, {name}!",
-                hi=f"आपसे मिलकर खुशी हुई, {name}!",
+                en=f"Nice to meet you, {name}! What would you like me to show you in {product} first?",
+                pcm=f"Nice one, {name}! Wetin you wan make I show you inside {product} first?",
+                yo=f"Ó dára láti pàdé yín, {name}! Kí ni ẹ fẹ́ rí nínú {product} lákọ̀ọ́kọ́?",
+                ha=f"Na ji daɗin saninka, {name}! Me kake son in nuna maka a cikin {product} da farko?",
+                ig=f"Ọ dị m ụtọ ịmata gị, {name}! Gịnị ka ị chọrọ ka m gosi gị na {product} mbụ?",
+                hi=f"आपसे मिलकर खुशी हुई, {name}! आप {product} में सबसे पहले क्या देखना चाहेंगे?",
             )
         else:
             reply = self._localized_demo_line(
@@ -846,8 +880,13 @@ class LLMRouter:
         tier: Tier = "fast",
         mock_context: dict[str, Any] | None = None,
         max_tokens: int | None = None,
+        system_context: str = "",
     ) -> LLMResult:
-        """Run one turn with automatic provider fallback, Pydantic validation, and retry."""
+        """Run one turn with automatic provider fallback, Pydantic validation, and retry.
+
+        ``system_prompt`` should stay the same from turn to turn (Anthropic caches it);
+        ``system_context`` carries what changes every turn and is sent after it, uncached.
+        """
         providers = self.config.available_llm_providers()
         first_failed_from: str | None = None
         saw_rate_limit = False
@@ -873,6 +912,7 @@ class LLMRouter:
                         language=ctx.get("language", "en-IN"),
                         prospect=ctx.get("prospect", {}),
                         has_introduced=ctx.get("has_introduced", True),
+                        screen_section=str(ctx.get("screen_section") or ""),
                         product_map=ctx.get("product_map", {}),
                         scheduling=ctx.get("scheduling"),
                     )
@@ -886,6 +926,7 @@ class LLMRouter:
                     provider=provider,
                     model=model,
                     system_prompt=system_prompt,
+                    system_context=system_context,
                     messages=messages,
                     tools=tools,
                     tool_schemas=tool_schemas,
@@ -922,12 +963,14 @@ class LLMRouter:
         tools: list[dict[str, Any]] | None,
         tool_schemas: dict[str, type[BaseModel]] | None,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         if provider == "anthropic":
             return await self._call_anthropic(
                 model=model,
                 system_prompt=system_prompt,
+                system_context=system_context,
                 messages=messages,
                 tools=tools,
                 tool_schemas=tool_schemas,
@@ -937,7 +980,12 @@ class LLMRouter:
 
         client = self._openai_client(provider)
         chat_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n\n{system_context}"
+                if system_context
+                else system_prompt,
+            },
             *messages,
         ]
         kwargs: dict[str, Any] = {
@@ -1033,6 +1081,7 @@ class LLMRouter:
         tool_schemas: dict[str, type[BaseModel]] | None,
         t0: float,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         import asyncio
 
@@ -1085,7 +1134,9 @@ class LLMRouter:
                     "type": "text",
                     "text": system_prompt,
                     "cache_control": {"type": "ephemeral"},
-                }
+                },
+                # Changes every turn, so it sits after the cache breakpoint.
+                *([{"type": "text", "text": system_context}] if system_context else []),
             ],
             "messages": norm_messages,
         }

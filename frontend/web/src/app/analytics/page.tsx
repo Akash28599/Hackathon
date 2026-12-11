@@ -158,7 +158,7 @@ export default function AnalyticsDashboardPage() {
                       )}
                     </div>
                     <div className="text-xs text-[#525072] mt-0.5">
-                      {c.prospect_name} · Features: {c.features_shown.join(", ") || "Discovery"}
+                      {c.prospect_name}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">

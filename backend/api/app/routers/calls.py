@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -18,7 +20,9 @@ from agent.crawler.build_map import (
 from agent.crawler.crawl import crawl_product
 from agent.speech.language_router import normalize_voice_gender
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
+from agent.tools.self_demo import is_metamate_url, metamate_product_map
 from app.auth import require_admin
+from app.loop import loop_can_start_browser
 from app.models import (
     Call,
     CallEvent,
@@ -66,6 +70,11 @@ class RemoteClickRequest(BaseModel):
     y: int
 
 
+logger = logging.getLogger(__name__)
+_CRAWL_TIMEOUT_SEC = 25.0
+_ENRICH_TIMEOUT_SEC = 10.0
+
+
 def _rt(request: Request) -> CallRuntimeManager:
     return request.app.state.runtime  # type: ignore[no-any-return]
 
@@ -83,19 +92,48 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         target_netloc = urlparse(target_url).netloc
         orbit_netloc = urlparse(rt.settings.demo_app_url).netloc
         active_netloc = urlparse(str(default_map.get("target_url") or "")).netloc
-        if target_netloc != orbit_netloc and target_netloc != active_netloc:
+        if is_metamate_url(target_url, rt.agent_config):
+            # MetaMate demoing itself: its curated map of public pages, ready instantly. A crawl
+            # takes ~20 s and finds only admin login walls (Setup, Team, Analytics).
+            active_map = metamate_product_map(target_url, rt.agent_config)
+            setup_ctx = (product_id, active_map, team_members, routing_rules)
+        elif target_netloc != orbit_netloc and target_netloc != active_netloc:
             inferred_name = (
                 body.product_name.strip()
                 or target_netloc.replace("www.", "")
                 or "Website Walkthrough"
             )
-            crawl_data = await crawl_product(target_url, max_pages=8)
+            if not loop_can_start_browser():
+                # Windows + uvicorn --reload without --loop app.loop:proactor_loop: Playwright
+                # cannot start Chromium on this event loop, so say why instead of a bare 500.
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "The server can't open websites: restart the API with "
+                        "--loop app.loop:proactor_loop on the uvicorn command."
+                    ),
+                )
+            # Bounded, so "Launching live browser" never hangs on a slow or huge site.
+            try:
+                crawl_data = await asyncio.wait_for(
+                    crawl_product(target_url, max_pages=8), _CRAWL_TIMEOUT_SEC
+                )
+            except TimeoutError:
+                logger.warning("Launch crawl timed out; continuing with the landing page only")
+                crawl_data = {"root_url": target_url, "pages": [], "blocked_by_bot": False}
             built = build_product_map_from_crawl(
                 crawl_data, product_name=inferred_name, base_template=None
             )
-            active_map = await enrich_product_map_descriptions(
-                built, llm_router=rt.llm_router, curated_ids=set()
-            )
+            try:
+                active_map = await asyncio.wait_for(
+                    enrich_product_map_descriptions(
+                        built, llm_router=rt.llm_router, curated_ids=set()
+                    ),
+                    _ENRICH_TIMEOUT_SEC,
+                )
+            except TimeoutError:
+                logger.warning("Product map enrichment timed out; using crawled text as is")
+                active_map = built
             setup_ctx = (product_id, active_map, team_members, routing_rules)
     else:
         target_url = str(active_map.get("target_url") or "")
@@ -239,6 +277,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "latest_audio_b64": session.latest_audio_b64,
             "latest_audio_mime": session.latest_audio_mime,
             "latest_audio_audience": session.latest_audio_audience,
+            "greeting_audio_pending": session.greeting_audio_pending,
             "has_report": False,
             "has_proposal": False,
         }
@@ -304,7 +343,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "status": call_row.status,
             "mode": call_row.mode,
             "language": session.state.language if session else call_row.language,
-            "voice_gender": session.state.voice_gender if session else "female",
+            "voice_gender": normalize_voice_gender(
+                session.state.voice_gender if session else rt.agent_config.agent_voice
+            ),
             "team_language": session.state.team_language if session else "en-NG",
             "interpreter_mode": session.state.interpreter_mode if session else False,
             "prospect_name": call_row.prospect_name,
@@ -360,6 +401,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
         "latest_audio_b64": session.latest_audio_b64 if session else None,
         "latest_audio_mime": session.latest_audio_mime if session else "",
         "latest_audio_audience": session.latest_audio_audience if session else "all",
+        "greeting_audio_pending": bool(session.greeting_audio_pending) if session else False,
         "has_report": report is not None,
         "has_proposal": proposal is not None,
     }
@@ -544,6 +586,7 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                     "latest_audio_b64": session.latest_audio_b64,
                     "latest_audio_mime": session.latest_audio_mime,
                     "latest_audio_audience": session.latest_audio_audience,
+                    "greeting_audio_pending": session.greeting_audio_pending,
                 },
             }
         )
@@ -582,6 +625,8 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 )
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
+            elif msg_type == "voice.played":
+                session.mark_turn_heard(str(msg.get("turn_id", "")))
             elif msg_type == "prospect.speaking":
                 session.note_prospect_speaking()
             elif msg_type == "remote.click":

@@ -71,17 +71,23 @@ function downsampleFloatToInt16(input: Float32Array, inRate: number, outRate: nu
   return out;
 }
 
+/**
+ * The mic picked up the agent's own voice: the words appear in the agent's line in the same
+ * order. Sharing common words ("can you show the leads" vs a long agent line) is not an echo,
+ * so a prospect talking over the agent is never thrown away.
+ */
 function isLikelyAgentEcho(candidate: string, agentText: string): boolean {
-  const cleanCand = candidate.toLowerCase().trim();
-  const cleanAgent = agentText.toLowerCase();
-  if (!cleanCand || !cleanAgent) return false;
-  if (cleanCand.length >= 8 && cleanAgent.includes(cleanCand)) return true;
-  const candWords = cleanCand.split(/\s+/).filter((w) => w.length >= 3);
-  if (candWords.length >= 2) {
-    const hits = candWords.filter((w) => cleanAgent.includes(w)).length;
-    if (hits / candWords.length >= 0.75) return true;
+  const cand = normalizeForEcho(candidate);
+  const agent = normalizeForEcho(agentText);
+  if (!cand || !agent) return false;
+  if (cand.length >= 8 && agent.includes(cand)) return true;
+  const words = cand.split(" ");
+  if (words.length < 3) return false;
+  let hits = 0;
+  for (let i = 0; i + 2 < words.length; i++) {
+    if (agent.includes(`${words[i]} ${words[i + 1]} ${words[i + 2]}`)) hits++;
   }
-  return false;
+  return hits / (words.length - 2) >= 0.6;
 }
 
 function normalizeForEcho(text: string): string {
@@ -141,6 +147,13 @@ export function useContinuousMic({
   const interimStuckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const manualCloseRef = useRef(false);
+  // Liveness: when audio last reached the speech stream, and which pipeline is running.
+  const lastAudioSentRef = useRef(0);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const modeRef = useRef<"idle" | "starting" | "connecting" | "streaming" | "webspeech" | "chunked">(
+    "idle"
+  );
+  const watchdogRef = useRef<ReturnType<typeof setInterval> | null>(null);
   // Spitch (Yoruba / Hausa / Igbo speech input) answered "unavailable": use streaming instead.
   const spitchUnavailableRef = useRef(false);
   const startStreamingRef = useRef<(lang?: string) => Promise<void>>(async () => {});
@@ -224,6 +237,8 @@ export function useContinuousMic({
     utterancePartsRef.current = [];
     latestInterimRef.current = "";
     setUserSpeaking(false);
+    modeRef.current = "idle";
+    audioCtxRef.current = null;
     if (pcmCleanupRef.current) {
       try {
         pcmCleanupRef.current();
@@ -276,12 +291,16 @@ export function useContinuousMic({
     }
 
     const rec = new (SpeechRec as new () => BrowserSpeechRecognition)();
+    modeRef.current = "webspeech";
+    lastAudioSentRef.current = Date.now();
     rec.lang = speechLangForCode(langOverride ?? languageRef.current);
     rec.continuous = true;
     rec.interimResults = true;
     recognitionRef.current = rec;
 
     rec.onresult = (event) => {
+      if (!micActiveRef.current || recognitionRef.current !== rec) return;
+      lastAudioSentRef.current = Date.now();
       let finalChunk = "";
       let interimChunk = "";
       const startIdx = event.resultIndex ?? 0;
@@ -307,14 +326,17 @@ export function useContinuousMic({
         return;
       }
 
-      if (candidate.length >= 3) {
-        cb.onBargeIn();
+      // Background noise comes out as single stray words: only real speech cuts the agent off.
+      const candWords = candidate.split(/\s+/).filter(Boolean).length;
+      if (candidate.length >= 3 && (candWords >= 2 || !cb.isAgentAudioPlaying())) {
+        if (cb.isAgentAudioPlaying()) cb.onBargeIn();
         cb.setOrbState("listening");
       }
 
       setInterimSpeech(interimChunk.trim());
       const cleanFinal = finalChunk.trim();
-      if (cleanFinal && !NOISE_FILLERS.has(cleanFinal.toLowerCase())) {
+      const loneWordOverAgent = cb.isAgentAudioPlaying() && candWords < 2;
+      if (cleanFinal && !loneWordOverAgent && !NOISE_FILLERS.has(cleanFinal.toLowerCase())) {
         setInterimSpeech("");
         cb.onFinalUtterance(cleanFinal);
       }
@@ -335,7 +357,7 @@ export function useContinuousMic({
       if (!micActiveRef.current) return;
       if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
       restartTimerRef.current = setTimeout(() => {
-        if (micActiveRef.current) {
+        if (micActiveRef.current && recognitionRef.current === rec) {
           startWebSpeechFallback();
         }
       }, 140);
@@ -344,7 +366,11 @@ export function useContinuousMic({
     try {
       rec.start();
     } catch {
-      // Handle rapid restart race cleanly
+      // A restart raced the previous session's end: try again shortly.
+      if (restartTimerRef.current) clearTimeout(restartTimerRef.current);
+      restartTimerRef.current = setTimeout(() => {
+        if (micActiveRef.current && recognitionRef.current === rec) startWebSpeechFallback();
+      }, 600);
     }
   }, [micActiveRef]);
 
@@ -374,6 +400,7 @@ export function useContinuousMic({
         return;
       }
       mediaStreamRef.current = stream;
+      modeRef.current = "chunked";
 
       const mimeType = pickSupportedAudioMime();
       const AudioCtx =
@@ -418,6 +445,7 @@ export function useContinuousMic({
             .then((r) => (r.ok ? (r.json() as Promise<{ text?: string; engine?: string }>) : null))
             .then((res) => {
               setInterimSpeech("");
+              if (!micActiveRef.current) return;
               if (res?.engine === "unavailable") {
                 // No Yoruba/Hausa/Igbo recognizer configured: say so instead of going silent,
                 // and keep listening with the English/Pidgin recognizer.
@@ -498,6 +526,9 @@ export function useContinuousMic({
     async (langOverride?: string) => {
       cleanupResources();
       manualCloseRef.current = false;
+      // Waiting for the mic (a permission prompt can take a while): not a stall.
+      modeRef.current = "starting";
+      lastAudioSentRef.current = Date.now();
       const targetLang = langOverride ?? languageRef.current;
       // Yoruba / Hausa / Igbo route through Spitch STT instead of unsupported Chrome SpeechRecognition
       if (targetLang in { yo: true, ha: true, ig: true } && !spitchUnavailableRef.current) {
@@ -546,6 +577,8 @@ export function useContinuousMic({
         wsUrl(`/ws/stt?lang=${encodeURIComponent(targetLang)}&encoding=${encoding}&sample_rate=16000`)
       );
       sttWsRef.current = ws;
+      modeRef.current = "connecting";
+      lastAudioSentRef.current = Date.now();
       let streamingReady = false;
 
       ws.onmessage = (evt) => {
@@ -559,17 +592,29 @@ export function useContinuousMic({
             speech_final?: boolean;
           };
           if (msg.type === "unavailable") {
+            const wasStreaming = streamingReady;
             cleanupResources();
-            if (micActiveRef.current) startWebSpeechFallback(targetLang);
+            if (!micActiveRef.current) return;
+            if (wasStreaming) {
+              // A stream that worked dropped (network blip): reconnect instead of downgrading.
+              restartTimerRef.current = setTimeout(() => {
+                if (micActiveRef.current) void startStreamingMic(targetLang);
+              }, 400);
+            } else {
+              startWebSpeechFallback(targetLang);
+            }
             return;
           }
           if (msg.type === "ready") {
             streamingReady = true;
+            modeRef.current = "streaming";
+            lastAudioSentRef.current = Date.now();
             if (useLinearPcm) {
               const AudioCtx =
                 window.AudioContext ||
                 (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
               const audioCtx = new AudioCtx();
+              audioCtxRef.current = audioCtx;
               if (audioCtx.state === "suspended") {
                 void audioCtx.resume().catch(() => {});
               }
@@ -592,6 +637,7 @@ export function useContinuousMic({
                 }
                 const pcm16 = downsampleFloatToInt16(channel, audioCtx.sampleRate, 16000);
                 ws.send(pcm16.buffer);
+                lastAudioSentRef.current = Date.now();
               };
 
               source.connect(processor);
@@ -612,6 +658,7 @@ export function useContinuousMic({
               recorder.ondataavailable = (chunkEvt) => {
                 if (chunkEvt.data.size > 0 && ws.readyState === WebSocket.OPEN) {
                   ws.send(chunkEvt.data);
+                  lastAudioSentRef.current = Date.now();
                 }
               };
               recorder.start(180);
@@ -642,6 +689,10 @@ export function useContinuousMic({
               return;
             }
             const words = piece.split(/\s+/).filter(Boolean);
+            const strayNoise =
+              words.length === 1 &&
+              (NOISE_FILLERS.has(words[0].toLowerCase().replace(/[^a-z]/g, "")) || conf < 0.75);
+            if (strayNoise) return;
             if (cb.isAgentAudioPlaying()) {
               // Require clear multi-word barge-in while agent speaks so brief echoes/noise never cut agent off.
               const intentionalBargeIn =
@@ -720,6 +771,40 @@ export function useContinuousMic({
   useEffect(() => {
     startStreamingRef.current = startStreamingMic;
   }, [startStreamingMic]);
+
+  // Watchdog: while the mic is on, make sure audio is still reaching the recognizer, and
+  // restart listening if it stalled (dropped socket, suspended audio, ended recognition).
+  useEffect(() => {
+    if (!micOn) return;
+    watchdogRef.current = setInterval(() => {
+      if (!micActiveRef.current) return;
+      const ctx = audioCtxRef.current;
+      if (ctx && ctx.state === "suspended") void ctx.resume().catch(() => {});
+      const quietFor = Date.now() - lastAudioSentRef.current;
+      const ws = sttWsRef.current;
+      const mode = modeRef.current;
+      let stalled = false;
+      if (mode === "streaming") {
+        stalled = !ws || ws.readyState !== WebSocket.OPEN || quietFor > 4000;
+      } else if (mode === "connecting") {
+        stalled = quietFor > 12000;
+      } else if (mode === "starting") {
+        stalled = quietFor > 20000;
+      } else if (mode === "webspeech") {
+        stalled = !recognitionRef.current && !restartTimerRef.current;
+      } else if (mode === "idle") {
+        stalled = !restartTimerRef.current;
+      }
+      if (stalled) {
+        lastAudioSentRef.current = Date.now();
+        void startStreamingRef.current(languageRef.current);
+      }
+    }, 3000);
+    return () => {
+      if (watchdogRef.current) clearInterval(watchdogRef.current);
+      watchdogRef.current = null;
+    };
+  }, [micOn, micActiveRef]);
 
   const toggleMic = useCallback(() => {
     if (micActiveRef.current) {
