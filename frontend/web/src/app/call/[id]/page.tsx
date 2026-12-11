@@ -111,6 +111,12 @@ export default function CallRoomPage() {
     [participantRole]
   );
 
+  const reportTurnDelivered = useCallback((turnId: string) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: "voice.played", turn_id: turnId }));
+    }
+  }, []);
+
   const {
     voiceOn,
     setVoiceOn,
@@ -131,6 +137,7 @@ export default function CallRoomPage() {
     abortControllerRef,
     setOrbState,
     onRevealCaption: appendTranscriptTurn,
+    onTurnDelivered: reportTurnDelivered,
   });
 
   const sendProspectMessage = useCallback(

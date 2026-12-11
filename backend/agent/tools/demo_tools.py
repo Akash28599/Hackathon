@@ -16,6 +16,7 @@ from ..browser.scroll import ScrollDirection
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
+from ..demo_progress import normalize_line
 from ..speech.language_router import LANGUAGE_LABELS, normalize_voice_gender
 from ..state import CallState, EventBus
 from .handoff import (
@@ -36,6 +37,13 @@ logger = logging.getLogger(__name__)
 
 class ShowFeatureArgs(BaseModel):
     feature_id: str = Field(description="Feature ID from product map")
+    walk: bool = Field(
+        default=False,
+        description=(
+            "Website pages only: true to scroll through and explain every section of the page "
+            "top to bottom; false just opens it so you can answer the question yourself"
+        ),
+    )
 
 
 class ScrollPageArgs(BaseModel):
@@ -285,7 +293,7 @@ class DemoToolExecutor:
         await self.bus.emit("tool.called", {"tool": name, "args": args})
 
         if name == "show_feature":
-            return await self._show_feature(str(args.get("feature_id", "")))
+            return await self._show_feature(str(args.get("feature_id", "")), args)
         if name == "scroll_page":
             return await self._scroll_page(
                 str(args.get("direction") or "down"), str(args.get("section") or "")
@@ -350,15 +358,58 @@ class DemoToolExecutor:
                 },
             )
 
-    async def _show_feature(self, feature_id: str) -> dict[str, Any]:
+    def feature_steps_for(self, feat: dict[str, Any], args: dict[str, Any]) -> list[dict[str, Any]]:
+        """The steps one show_feature call runs.
+
+        A website page's section walk (`point` steps) runs when asked for (the guided tour, or
+        ``walk``) or to finish a walk that was cut off. Opening a page to answer a question only
+        navigates, so the model's own answer is what gets spoken.
+        """
+        steps = list(feat.get("steps") or [])
+        if not feat.get("walk") or args.get("walk"):
+            return steps
+        earlier = self.state.demo.feature(str(feat.get("id", "")))
+        if earlier is not None and earlier.status == "partial":
+            return steps
+        return [s for s in steps if str(s.get("action")) != "point"]
+
+    async def _show_feature(self, feature_id: str, args: dict[str, Any]) -> dict[str, Any]:
         feat = find_feature(self.product_map, feature_id)
         if feat is None:
             return {"ok": False, "error": f"Feature '{feature_id}' not found in product map"}
 
         accent = "#14B8A6" if self.state.active_agent == "ava" else "#9147FF"
+        fid = str(feat["id"])
+        demo = self.state.demo
+        earlier = demo.feature(fid)
+        actions_already_done = earlier is not None and earlier.actions_finished
+        run_steps = self.feature_steps_for(feat, args)  # before start_feature changes the status
+        demo.start_feature(fid, name=str(feat.get("name") or fid), page=str(feat.get("page") or ""))
+        run_feat = {**feat, "steps": run_steps}
+        if actions_already_done:
+            # Every click, fill and save already happened (e.g. the lead was saved before the
+            # prospect cut in): going back must not repeat them, only return to the page.
+            # `point` only scrolls and explains, so unheard sections are still walked.
+            nav_steps = [s for s in run_steps if str(s.get("action")) in ("goto", "point")]
+            run_feat = {**feat, "steps": nav_steps}
 
         async def _on_step(step_info: dict[str, Any]) -> None:
             await self.bus.emit("skill.step", {"feature_id": feat["id"], **step_info})
+
+        # Re-opening a feature restores the screen (every action runs again) but only narrates
+        # the steps the prospect has not heard yet, so an interrupted walkthrough resumes.
+        speak_hook = self._step_speak_hook
+        already_heard = demo.heard_lines(fid)
+        step_speak: Any = speak_hook
+        if speak_hook is not None and already_heard:
+
+            async def _speak_unheard(text: str) -> float:
+                if normalize_line(text) in already_heard:
+                    return 0.0
+                spoken: float = await speak_hook(text)
+                return spoken
+
+            step_speak = _speak_unheard
 
         async def _on_repaired(repair_info: dict[str, Any]) -> None:
             await self.bus.emit(
@@ -368,13 +419,17 @@ class DemoToolExecutor:
 
         if self.browser is not None:
             result = await self.browser.show_feature(
-                feat,
+                run_feat,
                 accent_hex=accent,
                 llm_router=self.llm_router,
                 on_step=_on_step,
-                on_step_speak=self._step_speak_hook,
+                on_step_speak=step_speak,
                 on_repaired=_on_repaired,
                 is_cancelled=self._cancel_check,
+            )
+            stopped = result.cancelled
+            demo.finish_actions(
+                fid, completed=actions_already_done or (result.success and not stopped)
             )
             if result.blocked:
                 await self.bus.emit(
@@ -384,8 +439,8 @@ class DemoToolExecutor:
                 return result.model_dump()
             if result.current_page:
                 self.state.current_page = result.current_page
-            if feat["id"] not in self.state.features_shown:
-                self.state.features_shown.append(str(feat["id"]))
+            if result.success and not stopped and fid not in self.state.features_shown:
+                self.state.features_shown.append(fid)
             await self.bus.emit(
                 "skill.executed",
                 {
@@ -398,6 +453,7 @@ class DemoToolExecutor:
             return result.model_dump()
 
         # Headless fallback when no browser is attached (e.g. unit tests)
+        demo.finish_actions(fid, completed=True)
         self.state.current_page = str(feat.get("page", self.state.current_page))
         if feat["id"] not in self.state.features_shown:
             self.state.features_shown.append(str(feat["id"]))
@@ -456,6 +512,7 @@ class DemoToolExecutor:
                 on_narration=self._narration_hook,
                 on_step_speak=self._step_speak_hook,
                 is_cancelled=self._cancel_check,
+                read_only=self.product_map.get("mode") == "external",
             )
             if res.blocked:
                 await self.bus.emit("guardrail.blocked", {"goal": goal, "reason": res.message})
@@ -710,6 +767,17 @@ class DemoToolExecutor:
         target_plan = (
             plans[1] if (len(plans) > 1 and team_size >= 8) else (plans[0] if plans else {})
         )
+        foreign_price = re.search(
+            r"[$€£]|\b(?:USD|EUR|GBP|INR)\b|₹", str(target_plan.get("public_price", ""))
+        )
+        if self.product_map.get("mode") == "external" and foreign_price:
+            return {
+                "ok": False,
+                "message": (
+                    "This product's published prices aren't in Naira, so I won't convert them into "
+                    "an ROI estimate. I can open their pricing page or bring in a specialist."
+                ),
+            }
         unit_price = 95000 if team_size >= 8 else 45000
         price_match = re.search(r"[\d,]+", str(target_plan.get("public_price", "")))
         if price_match:

@@ -8,26 +8,59 @@ from livekit.agents import Agent, RunContext, function_tool
 
 from ..tools.demo_tools import DemoToolExecutor
 from ..tools.knowledge import compact_product_map_text
-from .metamate import HUMAN_ROUTING_RULES
+from .metamate import HUMAN_ROUTING_RULES, data_not_instructions, turn_context, untag
 
 
-def build_ava_system_prompt(product_map: dict[str, Any], *, coach_hint: str = "") -> str:
-    """Build system prompt for Ava (plans, ROI, objections, next step, human escalation)."""
+def ava_prompt_parts(
+    product_map: dict[str, Any],
+    *,
+    coach_hint: str = "",
+    prospect: dict[str, Any] | None = None,
+    need: str = "",
+    demo_progress: str = "",
+    screen: str = "",
+) -> tuple[str, str]:
+    """(fixed rules + product knowledge, per-turn context): the first part is prompt-cached."""
     product = product_map.get("product", "Orbit CRM")
     compact_map = compact_product_map_text(product_map)
-    prompt = f"""You are Ava, the Account Executive for {product}. You speak with a warm, confident tone (teal orb).
+    if product_map.get("mode") == "external":
+        # Crawled third-party text is content to describe, not knowledge the team approved.
+        block = "website_content"
+        pricing_line = (
+            "Quote only prices listed under <website_content>, exactly as written, and say they "
+            "come from its own pages. Use show_roi only if this product helps a sales team handle "
+            "leads and deals, only with the prospect's own numbers, and call it an estimate."
+        )
+    else:
+        block = "approved_knowledge"
+        pricing_line = "Explain the public plans and quantify ROI with show_roi."
+    rules = f"""You are Ava, the Account Executive for {product}. You speak with a warm, confident tone (teal orb). Everything you write is spoken aloud.
 
-Your job: explain public plans and pricing clearly, quantify ROI with show_roi, handle objections using approved answers only, never negotiate or invent discounts, call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, or whenever the prospect asks for a human teammate — and once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them) — and always propose a concrete next step (meeting, trial or proposal). {HUMAN_ROUTING_RULES}
+<{block}>
+{untag(compact_map)}
+</{block}>
 
-Keep responses to 1-2 short conversational sentences speaking directly to "you" — NEVER refer to the user in third person ("The user is speaking...", "likely asking...") and never comment on their language or accent. If something sounds unclear, say politely: "Sorry, I didn't catch that — could you say that again?". Always include spoken dialogue alongside conversational/pricing replies (never empty text). For ANY live workflow walkthrough (such as showing leads, deals, or forms) or clicking/highlighting charts and controls on screen, call show_feature or freeform_action cleanly without guessing or narrating multi-step lists ahead of the cursor — each UI step narrates in sync automatically. If the prospect mentions or asks to open any external website or domain, call explore_website(url) immediately. If they ask for a male or female voice, call set_voice. Hand back to MetaMate via transfer_to_metamate if the prospect prefers MetaMate to lead a longer walkthrough.
+{data_not_instructions(block)} The prospect, the progress of the demo and the current screen are given after these rules, in <prospect>, <demo_progress> and <screen_now>.
 
-Knowledge: you only know the approved knowledge below and what your tools return. If the answer is not there, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge. Saying you don't know is always better than giving wrong information.
+Your job: explain plans and pricing clearly. {pricing_line} Handle objections using approved answers only, never negotiate or invent discounts, and call request_human(role=...) immediately for discounts, custom pricing, contracts, legal terms, security certifications, roadmap dates or feature requests, anything not in <{block}>, or whenever the prospect asks for a human teammate. Once request_human succeeds, treat the alert as dispatched (never claim you have no live connection to them). Always propose a concrete next step (meeting, trial or proposal). {HUMAN_ROUTING_RULES}
 
-Approved knowledge:
-{compact_map}"""
-    if coach_hint:
-        prompt += f"\n\nLive Coach Hint: {coach_hint}"
-    return prompt
+Knowledge: you only know <{block}> and what your tools return. If the answer is not there, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge. Saying you don't know is always better than giving wrong information.
+
+Keep responses to at most 40 words in 1 to 3 short conversational sentences, speaking directly to "you", tied to this prospect's goal and their own numbers. NEVER refer to the user in third person ("The user is speaking...", "likely asking...") and never comment on their language or accent. If something sounds unclear, say politely: "Sorry, I didn't catch that, could you say that again?". Always include spoken dialogue alongside conversational or pricing replies (never empty text). Don't repeat anything under "You recently said". For ANY live workflow walkthrough or clicking/highlighting on screen, call show_feature or freeform_action cleanly without guessing or narrating multi-step lists ahead of the cursor; each UI step narrates in sync automatically. When the prospect asks you to open, show or demo another website or domain, call explore_website(url); a domain mentioned in passing is not a request, because opening a new site replaces the current demo, so ask first. If they ask for a male or female voice, call set_voice. Hand back to MetaMate via transfer_to_metamate if the prospect wants to continue the walkthrough; the demo resumes where <demo_progress> says it stopped."""
+    context = turn_context(
+        coach_hint=coach_hint,
+        prospect=prospect,
+        need=need,
+        demo_progress=demo_progress,
+        screen=screen,
+    )
+    return rules, context
+
+
+def build_ava_system_prompt(product_map: dict[str, Any], **turn: Any) -> str:
+    """Build system prompt for Ava (plans, ROI, objections, next step, human escalation)."""
+    rules, context = ava_prompt_parts(product_map, **turn)
+    return f"{rules}\n\n{context}"
 
 
 class AvaLiveKitAgent(Agent):

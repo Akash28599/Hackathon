@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from ..browser.controller import BrowserController
-from ..browser.locate import get_visible_page_text
+from ..browser.locate import get_viewport_text, get_visible_page_text
 from ..browser.scroll import parse_scroll_request
 from ..config import AgentConfig, get_agent_config
 from ..llm import LLMResult, LLMRouter, ToolCallRequest
@@ -33,15 +33,16 @@ from ..tools.demo_tools import (
 )
 from ..tools.knowledge import find_feature
 from ..tools.self_demo import SELF_DEMO_RE
-from .ava import build_ava_system_prompt
+from .ava import ava_prompt_parts
 from .coach import CoachSupervisor
-from .metamate import build_metamate_system_prompt
+from .metamate import metamate_prompt_parts
 
 logger = logging.getLogger(__name__)
 
 _ENGLISH_CODES = {"en-IN", "en-NG", "en"}
 _SECONDS_PER_WORD = 0.38  # Aura-2 speaking pace, for knowing roughly when a reply finishes
 _TOUR_PAUSE_SEC = 1.6  # silence left after a reply before the tour moves on
+_TOUR_CLOSING = "That's the quick tour. Ask me about anything you'd like to see in more detail."
 # After the prospect directs the browser ("go to leads", "scroll down"), the tour waits this
 # long for a follow-up ("explain this section") before picking up where it left off.
 _TOUR_DIRECTED_HOLD_SEC = 10.0
@@ -306,6 +307,8 @@ class ConversationSession:
             llm_router=self.llm,
         )
         self.executor.set_product_map_hook(self._on_product_map_updated)
+        if not self.state.demo.features:
+            self.state.demo.rebuild(product_map)
         self._has_introduced = False
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._turn_seq = 0
@@ -323,14 +326,69 @@ class ConversationSession:
 
     def _on_product_map_updated(self, new_map: dict[str, Any]) -> None:
         self.product_map = new_map
+        if not self.state.demo.same_product(new_map):
+            self.state.demo.rebuild(new_map)
 
     def cancel_active_turn(self) -> None:
-        """Signal any running multi-step browser walkthrough to stop immediately."""
+        """Signal any running multi-step browser walkthrough to stop immediately.
+
+        Sent by the call room when the prospect cuts in, so any agent line the browser has
+        not yet confirmed as played is recorded as cut off.
+        """
         self._turn_seq += 1
         # The prospect is talking over the agent: keep the tour from starting its next step.
         self._quiet_after = time.monotonic() + 4.0
         self._tour_mark_interrupted()
         self._halt_scroll_soon()
+        self.state.demo.interrupted()
+
+    def mark_turn_heard(self, turn_id: str) -> None:
+        """The call room finished playing this agent turn's audio."""
+        self.state.demo.line_heard(turn_id)
+
+    def _track_spoken(self, turn_entry: dict[str, Any], feature_id: str | None = None) -> None:
+        """Remember a line the prospect is about to hear; without TTS nothing will confirm it."""
+        if str(turn_entry.get("audience") or "all") == "team":
+            return
+        self.state.demo.line_sent(
+            str(turn_entry.get("id", "")),
+            str(turn_entry.get("text", "")),
+            feature_id=feature_id,
+            heard_now=not self.enable_tts_audio,
+        )
+
+    async def _screen_note(self, section_view: dict[str, str] | None = None) -> str:
+        note = f"Page: {self.state.current_page}"
+        view = section_view or {}
+        if view.get("heading") or view.get("text"):
+            note = f"{note}\nSection in view: {view.get('heading') or '(no heading)'}"
+            if view.get("text"):
+                note = f"{note}: {view['text']}"
+        if self.browser is not None and self.browser.page is not None and not view.get("text"):
+            if self.product_map.get("mode") == "external":
+                # A walkthrough scrolls long pages: describe what is on screen now.
+                excerpt = await get_viewport_text(self.browser.page, limit=600)
+            else:
+                excerpt = await get_visible_page_text(self.browser.page, limit=420)
+            if excerpt:
+                note = f"{note}\nVisible text: {excerpt}"
+        tour_note = self._tour_status_note()
+        if tour_note:
+            note = f"{note}\n{tour_note}"
+        return note
+
+    def _turn_context(self, *, is_ava: bool, coach_hint: str, screen: str) -> str:
+        """Per-turn prompt context, sent after the cached rules."""
+        builder = ava_prompt_parts if is_ava else metamate_prompt_parts
+        _, context = builder(
+            self.product_map,
+            coach_hint=coach_hint,
+            prospect=self.state.prospect,
+            need=str(self.state.bant.get("need") or ""),
+            demo_progress=self.state.demo.prompt_block(),
+            screen=screen,
+        )
+        return context
 
     def _voice_agent(self) -> str:
         """Who speaks an AI reply: while a teammate leads, a "MetaMate, ..." answer is MetaMate's."""
@@ -467,6 +525,11 @@ class ConversationSession:
             lang=self.state.language,
             latency_ms=None,
         )
+        # The call room plays the greeting from its first snapshot, which carries no turn id to
+        # acknowledge, so count it as heard rather than letting the first message mark it cut off.
+        self.state.demo.line_sent(
+            str(turn_entry["id"]), greeting_text, feature_id=None, heard_now=True
+        )
 
         self.greeting_audio_pending = bool(
             self.enable_tts_audio
@@ -481,7 +544,7 @@ class ConversationSession:
 
             async def _speak_greeting() -> None:
                 try:
-                    await self._emit_spoken_turn(turn_entry)
+                    await self._emit_spoken_turn(turn_entry, track=False)
                 finally:
                     self.greeting_audio_pending = False
 
@@ -543,9 +606,11 @@ class ConversationSession:
             )
         finally:
             self._turns_running -= 1
-        self._quiet_after = (
-            time.monotonic() + speech_seconds(str(out.get("reply") or "")) + _TOUR_PAUSE_SEC
+        # A step-synced walkthrough has already waited for each line to play: only pause.
+        still_to_play = (
+            0.0 if out.get("spoken_in_sync") else speech_seconds(str(out.get("reply") or ""))
         )
+        self._quiet_after = time.monotonic() + still_to_play + _TOUR_PAUSE_SEC
         if prospect_spoke and self._tour_state in ("running", "paused"):
             self._after_prospect_turn(out, pause_requested=pause_requested)
         return out
@@ -644,6 +709,7 @@ class ConversationSession:
         t0 = time.perf_counter()
         self._turn_seq += 1
         my_turn = self._turn_seq
+        self.state.demo.new_turn()
         secrets_list = [self.config.demo_pass.get_secret_value()]
 
         role_norm = "team" if speaker_role == "team" else "prospect"
@@ -821,8 +887,8 @@ class ConversationSession:
                 "can't change or delete data in this demo and offer a safe alternative or a teammate.)"
             ).strip()
 
-        # The coach hint changes every turn, so it rides on the latest message: a stable system
-        # prompt keeps the prompt cache warm (a miss costs a few hundred ms per turn).
+        # The rules stay the same every turn so the prompt cache stays warm (a miss costs a few
+        # hundred ms); the coach hint, prospect, demo progress and screen follow them, uncached.
         system_prompt = self._system_prompt(is_ava=is_ava)
 
         section_view = {"heading": "", "text": ""}
@@ -841,26 +907,14 @@ class ConversationSession:
             result = fast_nav
         else:
             llm_messages = [dict(m) for m in history]
-            if llm_messages and llm_messages[-1]["role"] == "user":
-                screen_note = f"Current screen: {self.state.current_page}"
-                if hint_for_turn:
-                    screen_note = f"Coach hint: {hint_for_turn} | {screen_note}"
-                if self.browser is not None and self.browser.page is not None:
-                    if section_view["heading"] or section_view["text"]:
-                        heading = section_view["heading"] or "(no heading)"
-                        screen_note = f"{screen_note} | Section in view: {heading}"
-                        if section_view["text"]:
-                            screen_note = f"{screen_note}: {section_view['text']}"
-                    if not section_view["text"]:
-                        excerpt = await get_visible_page_text(self.browser.page, limit=420)
-                        if excerpt:
-                            screen_note = f"{screen_note} | Visible: {excerpt}"
-                tour_note = self._tour_status_note()
-                if tour_note:
-                    screen_note = f"{screen_note} | {tour_note}"
-                llm_messages[-1]["content"] = f"[{screen_note}] {llm_messages[-1]['content']}"
+            system_context = self._turn_context(
+                is_ava=is_ava,
+                coach_hint=hint_for_turn,
+                screen=await self._screen_note(section_view),
+            )
             result = await self.llm.complete_turn(
                 system_prompt=system_prompt,
+                system_context=system_context,
                 messages=llm_messages,
                 tools=openai_tool_definitions(include_transfer_to_ava=not is_ava),
                 tool_schemas=TOOL_SCHEMAS,
@@ -903,6 +957,13 @@ class ConversationSession:
         predicted_text = "" if self._is_meta_commentary(raw_predicted) else raw_predicted
         if not predicted_text and result.tool_calls:
             predicted_text = self._predict_reply_from_calls(result.tool_calls)
+        turn_feature_id: str | None = None
+        for tc in result.tool_calls:
+            if tc.name == "show_feature" and turn_feature_id is None:
+                feat_match = find_feature(
+                    self.product_map, str((tc.arguments or {}).get("feature_id", ""))
+                )
+                turn_feature_id = str(feat_match["id"]) if feat_match else None
         target_lang = auto_lang or self.state.language
         has_explicit_set_lang = any(tc.name == "set_language" for tc in result.tool_calls)
         if auto_lang and not has_explicit_set_lang:
@@ -975,6 +1036,7 @@ class ConversationSession:
                 extra_secrets=secrets_list,
             )
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
+            self._track_spoken(plan_turn_entry)
             await self.bus.emit(
                 "transcript.turn",
                 {**plan_turn_entry, "audio_b64": plan_audio_b64, "audio_mime": plan_audio_mime},
@@ -989,14 +1051,14 @@ class ConversationSession:
         has_multi_step_skill = any(
             tc.name == "show_feature"
             and len(
-                (
+                self.executor.feature_steps_for(
                     find_feature(
                         self.product_map,
                         str((tc.arguments or {}).get("feature_id", "")),
                     )
-                    or {}
-                ).get("steps")
-                or []
+                    or {},
+                    tc.arguments or {},
+                )
             )
             > 1
             for tc in result.tool_calls
@@ -1062,6 +1124,7 @@ class ConversationSession:
                 extra_secrets=secrets_list,
             )
             step_spoken_texts.append(clean_step)
+            self._track_spoken(last_step_turn, turn_feature_id)
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
             await self.bus.emit(
                 "transcript.turn",
@@ -1173,6 +1236,7 @@ class ConversationSession:
                 latency_ms=voice_latency_ms,
                 extra_secrets=secrets_list,
             )
+            self._track_spoken(turn_entry, turn_feature_id)
             await self.bus.emit("orb.state", {"state": "speaking", "agent": target_persona})
             await self.bus.emit(
                 "transcript.turn",
@@ -1264,7 +1328,7 @@ class ConversationSession:
                         latency_ms=total_latency_ms,
                         extra_secrets=secrets_list,
                     )
-                    await self._emit_spoken_turn(corr_turn)
+                    await self._emit_spoken_turn(corr_turn, feature_id=turn_feature_id)
                     reply_text = corr_text
                     turn_entry = corr_turn
         else:
@@ -1301,6 +1365,7 @@ class ConversationSession:
                 latency_ms=total_latency_ms,
                 extra_secrets=secrets_list,
             )
+            self._track_spoken(turn_entry, turn_feature_id)
 
             await self.bus.emit(
                 "orb.state", {"state": "speaking", "agent": self.state.active_agent}
@@ -1358,6 +1423,7 @@ class ConversationSession:
             "intent_score": self.state.intent_score,
             "audio_b64": audio_b64,
             "audio_mime": audio_mime,
+            "spoken_in_sync": bool(step_spoken_texts) and self.enable_tts_audio,
         }
 
     async def handle_remote_click(self, x: int, y: int) -> dict[str, Any]:
@@ -1908,9 +1974,13 @@ class ConversationSession:
         *,
         audience: str | None = None,
         allow_english_fallback: bool = False,
+        feature_id: str | None = None,
+        track: bool = True,
     ) -> tuple[str | None, str]:
         """Synthesize voice for a spoken turn and broadcast transcript + orb state."""
         turn_audience = str(audience or turn_entry.get("audience") or "all")
+        if track and turn_audience != "team":
+            self._track_spoken(turn_entry, feature_id)
         speech = await self._synthesize_first(
             str(turn_entry.get("text", "")),
             language=str(turn_entry.get("lang") or self.state.language),
@@ -2081,9 +2151,10 @@ class ConversationSession:
         if not cleaned or self._is_meta_commentary(cleaned):
             if tool_outputs:
                 return self._fallback_reply_from_tools(tool_outputs)
+            product = str(self.product_map.get("product") or "the product")
             return (
                 "Sorry, I didn't quite catch that — could you say that again, "
-                "or tell me which part of Orbit CRM you'd like to explore?"
+                f"or tell me which part of {product} you'd like to explore?"
             )
         return cleaned
 
@@ -2218,9 +2289,10 @@ class ConversationSession:
         return "Done — what would you like me to explain or walk through next?"
 
     def _system_prompt(self, *, is_ava: bool) -> str:
-        if is_ava:
-            return build_ava_system_prompt(self.product_map)
-        return build_metamate_system_prompt(self.product_map)
+        """The fixed rules and product knowledge: identical every turn, so prompt-cached."""
+        builder = ava_prompt_parts if is_ava else metamate_prompt_parts
+        rules, _ = builder(self.product_map)
+        return rules
 
     async def _warm_llm(self) -> None:
         """Open the model connection and write the prompt cache before the prospect's first turn."""
@@ -2266,11 +2338,15 @@ class ConversationSession:
         return True
 
     def _tour_features(self) -> list[dict[str, Any]]:
-        """The product's views in map order: safe features that are a single navigation step."""
+        """The product's views in map order: safe features that open one page.
+
+        A crawled website page (``walk``) also scrolls through its sections; multi-step
+        workflows that click or type are left for the prospect to ask for.
+        """
         return [
             f
             for f in self.product_map.get("features") or []
-            if f.get("safe") and len(f.get("steps") or []) == 1 and f.get("tour", True)
+            if f.get("safe") and (len(f.get("steps") or []) == 1 or f.get("walk")) and f.get("tour", True)
         ]
 
     def _next_tour_feature(self) -> dict[str, Any] | None:
@@ -2350,7 +2426,7 @@ class ConversationSession:
         line = f"{lead}. {description}. {benefit}".strip()
         if last:
             line += (
-                " That's the quick tour. Ask me about anything you'd like to see in more detail."
+                f" {_TOUR_CLOSING}"
             )
         return await self._localize(line)
 
@@ -2361,6 +2437,7 @@ class ConversationSession:
         (a question, "go to leads", "scroll down"), the tour waits for that to be handled and
         then returns to the view it was on.
         """
+        closing_pending = False
         try:
             while True:
                 feature = self._next_tour_feature()
@@ -2394,6 +2471,8 @@ class ConversationSession:
                 if upcoming is None or str(upcoming.get("id", "")) != feat_id:
                     continue  # the plan changed while the line was being prepared
                 self._tour_current = feat_id
+                # A page walk speaks its own section lines instead of this one, closing line included.
+                closing_pending = bool(feature.get("walk")) and not remaining
                 started = time.monotonic()
                 out = await self.handle_prospect_message(
                     line,
@@ -2404,7 +2483,7 @@ class ConversationSession:
                             ToolCallRequest(
                                 id=f"tour-{feat_id}",
                                 name="show_feature",
-                                arguments={"feature_id": feat_id},
+                                arguments={"feature_id": feat_id, "walk": True},
                             )
                         ],
                         provider="guided-tour",
@@ -2416,7 +2495,21 @@ class ConversationSession:
                     continue  # cut off before it was spoken: this view comes again
                 self._tour_done_ids.add(feat_id)
                 # Roughly when the prospect has heard the whole line (voice starts ~1 s later).
-                self._tour_line_ends_at = started + 1.0 + speech_seconds(str(out.get("reply") or line))
+                # A step-synced walkthrough returns only after its lines have played.
+                self._tour_line_ends_at = (
+                    0.0
+                    if out.get("spoken_in_sync")
+                    else started + 1.0 + speech_seconds(str(out.get("reply") or line))
+                )
+            if closing_pending and await self._wait_until_quiet():
+                closing = await self._localize(_TOUR_CLOSING)
+                await self.handle_prospect_message(
+                    closing,
+                    record_prospect_turn=False,
+                    scripted=LLMResult(
+                        text=closing, provider="guided-tour", model="product-map", latency_ms=0.0
+                    ),
+                )
             if self._tour_state in ("running", "paused"):
                 self._tour_state = "done"
         finally:

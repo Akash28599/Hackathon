@@ -783,8 +783,13 @@ class LLMRouter:
         tier: Tier = "fast",
         mock_context: dict[str, Any] | None = None,
         max_tokens: int | None = None,
+        system_context: str = "",
     ) -> LLMResult:
-        """Run one turn with automatic provider fallback, Pydantic validation, and retry."""
+        """Run one turn with automatic provider fallback, Pydantic validation, and retry.
+
+        ``system_prompt`` should stay the same from turn to turn (Anthropic caches it);
+        ``system_context`` carries what changes every turn and is sent after it, uncached.
+        """
         providers = self.config.available_llm_providers()
         first_failed_from: str | None = None
         saw_rate_limit = False
@@ -821,6 +826,7 @@ class LLMRouter:
                     provider=provider,
                     model=model,
                     system_prompt=system_prompt,
+                    system_context=system_context,
                     messages=messages,
                     tools=tools,
                     tool_schemas=tool_schemas,
@@ -857,12 +863,14 @@ class LLMRouter:
         tools: list[dict[str, Any]] | None,
         tool_schemas: dict[str, type[BaseModel]] | None,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         t0 = time.perf_counter()
         if provider == "anthropic":
             return await self._call_anthropic(
                 model=model,
                 system_prompt=system_prompt,
+                system_context=system_context,
                 messages=messages,
                 tools=tools,
                 tool_schemas=tool_schemas,
@@ -872,7 +880,12 @@ class LLMRouter:
 
         client = self._openai_client(provider)
         chat_messages: list[dict[str, Any]] = [
-            {"role": "system", "content": system_prompt},
+            {
+                "role": "system",
+                "content": f"{system_prompt}\n\n{system_context}"
+                if system_context
+                else system_prompt,
+            },
             *messages,
         ]
         kwargs: dict[str, Any] = {
@@ -968,6 +981,7 @@ class LLMRouter:
         tool_schemas: dict[str, type[BaseModel]] | None,
         t0: float,
         max_tokens: int = 512,
+        system_context: str = "",
     ) -> LLMResult:
         import asyncio
 
@@ -1020,7 +1034,9 @@ class LLMRouter:
                     "type": "text",
                     "text": system_prompt,
                     "cache_control": {"type": "ephemeral"},
-                }
+                },
+                # Changes every turn, so it sits after the cache breakpoint.
+                *([{"type": "text", "text": system_context}] if system_context else []),
             ],
             "messages": norm_messages,
         }
