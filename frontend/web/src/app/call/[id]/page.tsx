@@ -41,7 +41,7 @@ export default function CallRoomPage() {
   const [showCaptions, setShowCaptions] = useState(true);
   const [showBrain, setShowBrain] = useState(false);
   const [showTextInput, setShowTextInput] = useState(false);
-  const [viewMode, setViewMode] = useState<"video" | "demo">("video");
+  const [viewMode, setViewMode] = useState<"video" | "demo">("demo");
   const [camOn, setCamOn] = useState(false);
   const [camStream, setCamStream] = useState<MediaStream | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
