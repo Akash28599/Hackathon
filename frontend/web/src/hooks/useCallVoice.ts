@@ -1,12 +1,18 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import type { OrbState } from "@/components/orb/MetaMateOrb";
 import type { TranscriptTurn } from "@/components/call/types";
 
 export function isAudienceAllowed(
   localRole: "prospect" | "team",
-  audience?: string
+  audience?: string,
 ): boolean {
   const target = audience || "all";
   if (target === "all") return true;
@@ -63,6 +69,9 @@ export function useCallVoice({
   const voiceGenderRef = useRef(voiceGender);
   const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
   const activeTurnUsedServerAudioRef = useRef(false);
+  // Once the agent's real (server) voice has played in this call, the computer's built-in voice
+  // is never used again: it sounds like a different person cutting in.
+  const serverVoiceHeardRef = useRef(false);
   const revealCaptionRef = useRef(onRevealCaption);
   const turnDeliveredRef = useRef(onTurnDelivered);
 
@@ -138,14 +147,22 @@ export function useCallVoice({
 
   const speakWithBrowserFallback = useCallback(
     (text: string, item?: PendingVoice): boolean => {
-      if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) {
+      if (
+        !text ||
+        typeof window === "undefined" ||
+        !("speechSynthesis" in window)
+      ) {
         return false;
       }
       try {
         const utt = new SpeechSynthesisUtterance(text);
         const code = languageRef.current;
         utt.lang =
-          code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
+          code === "hi"
+            ? "hi-IN"
+            : code === "en-NG" || code === "pcm"
+              ? "en-NG"
+              : "en-IN";
         if (typeof window.speechSynthesis.getVoices === "function") {
           const liveVoices = window.speechSynthesis.getVoices();
           const voices = liveVoices.length > 0 ? liveVoices : voicesRef.current;
@@ -176,7 +193,7 @@ export function useCallVoice({
             "google uk english male",
           ];
           const matchLang = voices.filter((v) =>
-            v.lang.toLowerCase().startsWith(utt.lang.slice(0, 2).toLowerCase())
+            v.lang.toLowerCase().startsWith(utt.lang.slice(0, 2).toLowerCase()),
           );
           const pool = matchLang.length > 0 ? matchLang : voices;
           const wantHints = wantMale ? maleHints : femaleHints;
@@ -184,8 +201,14 @@ export function useCallVoice({
           const picked =
             pool.find((v) => {
               const n = v.name.toLowerCase();
-              return wantHints.some((h) => n.includes(h)) && !avoidHints.some((h) => n.includes(h));
-            }) || pool.find((v) => !avoidHints.some((h) => v.name.toLowerCase().includes(h)));
+              return (
+                wantHints.some((h) => n.includes(h)) &&
+                !avoidHints.some((h) => n.includes(h))
+              );
+            }) ||
+            pool.find(
+              (v) => !avoidHints.some((h) => v.name.toLowerCase().includes(h)),
+            );
           if (picked) utt.voice = picked;
         }
         utt.onend = () => {
@@ -200,7 +223,7 @@ export function useCallVoice({
         return false;
       }
     },
-    [finishOrAdvance, reportDelivered]
+    [finishOrAdvance, reportDelivered],
   );
 
   const startClip = useCallback(
@@ -221,6 +244,7 @@ export function useCallVoice({
 
       if (item.b64 && item.mime) {
         activeTurnUsedServerAudioRef.current = true;
+        serverVoiceHeardRef.current = true;
         const audio = new Audio(`data:${item.mime};base64,${item.b64}`);
         audioRef.current = audio;
         audio.onended = () => {
@@ -241,7 +265,11 @@ export function useCallVoice({
               setOrbState(micActiveRef.current ? "listening" : "idle");
               return;
             }
-            if (activeTurnUsedServerAudioRef.current || !speakWithBrowserFallback(item.text, item)) {
+            if (
+              activeTurnUsedServerAudioRef.current ||
+              serverVoiceHeardRef.current ||
+              !speakWithBrowserFallback(item.text)
+            ) {
               finishOrAdvance();
             }
           });
@@ -250,16 +278,28 @@ export function useCallVoice({
 
       // If this turn already spoke via server neural TTS, never fall back to OS browser speech
       // for a missing chunk — switching voices mid-sentence sounds like a second person cut in.
-      if (!activeTurnUsedServerAudioRef.current && speakWithBrowserFallback(item.text, item)) {
+      if (
+        !activeTurnUsedServerAudioRef.current &&
+        !serverVoiceHeardRef.current &&
+        speakWithBrowserFallback(item.text)
+      ) {
         return;
       }
 
+      // No clip for this sentence: show it as a caption and move straight on, rather than a
+      // long silent gap in the middle of the reply.
       setTimeout(() => {
         reportDelivered(item);
         finishOrAdvance();
-      }, 1400);
+      }, 250);
     },
-    [finishOrAdvance, micActiveRef, reportDelivered, setOrbState, speakWithBrowserFallback]
+    [
+      finishOrAdvance,
+      micActiveRef,
+      reportDelivered,
+      setOrbState,
+      speakWithBrowserFallback,
+    ],
   );
 
   useEffect(() => {
@@ -275,7 +315,7 @@ export function useCallVoice({
       queueStep: boolean = false,
       captionTurn?: TranscriptTurn,
       audience?: string,
-      captionsOnly: boolean = false
+      captionsOnly: boolean = false,
     ) => {
       const resolvedAudience = audience ?? captionTurn?.audience ?? "all";
       if (!isAudienceAllowed(localRoleRef.current, resolvedAudience)) {
@@ -283,12 +323,16 @@ export function useCallVoice({
       }
       const cleanText = (text ?? "").trim();
       // Browsers have no Yoruba, Hausa or Igbo voice: an English one would read the text out.
-      const noBrowserVoice = ["yo", "ha", "ig"].includes(captionTurn?.lang ?? "");
+      const noBrowserVoice = ["yo", "ha", "ig"].includes(
+        captionTurn?.lang ?? "",
+      );
       const effectiveCaptionsOnly =
         captionsOnly ||
         Boolean(captionTurn?.tts_unavailable) ||
         (!audioB64 &&
-          (resolvedAudience === "team" || captionTurn?.role === "interpreter" || noBrowserVoice));
+          (resolvedAudience === "team" ||
+            captionTurn?.role === "interpreter" ||
+            noBrowserVoice));
       const item: PendingVoice = {
         b64: effectiveCaptionsOnly ? null : audioB64,
         mime: audioMime,
@@ -327,7 +371,7 @@ export function useCallVoice({
       }
       startClip(item);
     },
-    [reportDelivered, startClip, stopPlaybackOnly]
+    [reportDelivered, startClip, stopPlaybackOnly],
   );
 
   /** Play a later sentence of the current reply after the clips before it. */
@@ -337,11 +381,15 @@ export function useCallVoice({
       audioB64?: string | null,
       audioMime?: string,
       text?: string,
-      audience?: string
+      audience?: string,
     ) => {
       if (!isAudienceAllowed(localRoleRef.current, audience)) return;
       if (!turnKey || activeTurnKeyRef.current !== turnKey) return;
-      const item: PendingVoice = { b64: audioB64, mime: audioMime, text: (text ?? "").trim() };
+      const item: PendingVoice = {
+        b64: audioB64,
+        mime: audioMime,
+        text: (text ?? "").trim(),
+      };
       latestChunksRef.current.push(item);
       if (!voiceOnRef.current) return;
       const isPlaying =
@@ -355,7 +403,7 @@ export function useCallVoice({
       }
       startClip(item);
     },
-    [startClip]
+    [startClip],
   );
 
   /** True while agent audio plays and for a short tail after it stops. */
@@ -374,7 +422,7 @@ export function useCallVoice({
       }
       setOrbState(micActiveRef.current ? "listening" : "idle");
     },
-    [abortControllerRef, micActiveRef, setOrbState, stopPlaybackOnly]
+    [abortControllerRef, micActiveRef, setOrbState, stopPlaybackOnly],
   );
 
   const replayPendingVoice = useCallback(() => {
@@ -382,7 +430,14 @@ export function useCallVoice({
     lastSpokenKeyRef.current = "";
     if (pending) {
       const chunks = [...latestChunksRef.current];
-      playVoice(pending.b64, pending.mime, pending.text, pending.key, false, pending.captionTurn);
+      playVoice(
+        pending.b64,
+        pending.mime,
+        pending.text,
+        pending.key,
+        false,
+        pending.captionTurn,
+      );
       latestChunksRef.current = chunks;
       audioQueueRef.current.push(...chunks);
     } else {
@@ -399,7 +454,8 @@ export function useCallVoice({
 
   useEffect(() => {
     const unlock = () => {
-      if (!audioBlocked || !latestVoiceRef.current || !voiceOnRef.current) return;
+      if (!audioBlocked || !latestVoiceRef.current || !voiceOnRef.current)
+        return;
       replayPendingVoice();
     };
     window.addEventListener("pointerdown", unlock, { passive: true });

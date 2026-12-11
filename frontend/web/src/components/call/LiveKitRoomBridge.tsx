@@ -9,9 +9,10 @@ import {
   useDataChannel,
   useIsSpeaking,
   useRemoteParticipants,
+  useRoomContext,
   useTracks,
 } from "@livekit/components-react";
-import { Track, type RemoteParticipant } from "livekit-client";
+import { ConnectionState, RoomEvent, Track, type RemoteParticipant } from "livekit-client";
 
 /** Where the call stage wants the other people's tiles drawn (it renders this element). */
 export const REMOTE_TILES_ID = "lk-remote-tiles";
@@ -54,6 +55,33 @@ function RemotePersonTile({ participant }: { participant: RemoteParticipant }) {
       </div>
     </div>
   );
+}
+
+/**
+ * Keep what the room sends in step with the Mic and Camera buttons. LiveKitRoom applies its
+ * audio/video props only at the moment it connects, so turning the camera on later would show
+ * in your own preview but never reach the other people.
+ */
+function LocalMediaSync({ audio, video }: { audio: boolean; video: boolean }) {
+  const room = useRoomContext();
+  const [connected, setConnected] = useState(room.state === ConnectionState.Connected);
+  useEffect(() => {
+    const update = () => setConnected(room.state === ConnectionState.Connected);
+    update();
+    room.on(RoomEvent.ConnectionStateChanged, update);
+    return () => {
+      room.off(RoomEvent.ConnectionStateChanged, update);
+    };
+  }, [room]);
+  useEffect(() => {
+    if (!connected) return;
+    void room.localParticipant.setCameraEnabled(video).catch(() => {});
+  }, [connected, room, video]);
+  useEffect(() => {
+    if (!connected) return;
+    void room.localParticipant.setMicrophoneEnabled(audio).catch(() => {});
+  }, [connected, room, audio]);
+  return null;
 }
 
 /** The other people in the room (teammate, customer), drawn into the call stage's rail. */
@@ -163,6 +191,7 @@ export function LiveKitRoomBridge({
       className="contents"
     >
       <RoomAudioRenderer />
+      <LocalMediaSync audio={audio} video={video} />
       <RemotePeopleTiles />
       <RoomWatcher
         onParticipants={onParticipants}
