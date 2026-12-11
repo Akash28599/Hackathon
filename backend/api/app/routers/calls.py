@@ -19,6 +19,7 @@ from agent.crawler.crawl import crawl_product
 from agent.speech.language_router import normalize_voice_gender
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
 from app.auth import require_admin
+from app.loop import loop_can_start_browser
 from app.models import (
     Call,
     CallEvent,
@@ -89,6 +90,16 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
                 or target_netloc.replace("www.", "")
                 or "Website Walkthrough"
             )
+            if not loop_can_start_browser():
+                # Windows + uvicorn --reload without --loop app.loop:proactor_loop: Playwright
+                # cannot start Chromium on this event loop, so say why instead of a bare 500.
+                raise HTTPException(
+                    status_code=503,
+                    detail=(
+                        "The server can't open websites: restart the API with "
+                        "--loop app.loop:proactor_loop on the uvicorn command."
+                    ),
+                )
             crawl_data = await crawl_product(target_url, max_pages=8)
             built = build_product_map_from_crawl(
                 crawl_data, product_name=inferred_name, base_template=None
@@ -582,6 +593,8 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                 )
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()
+            elif msg_type == "voice.played":
+                session.mark_turn_heard(str(msg.get("turn_id", "")))
             elif msg_type == "prospect.speaking":
                 session.note_prospect_speaking()
             elif msg_type == "remote.click":
