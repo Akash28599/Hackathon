@@ -115,8 +115,11 @@ export function useContinuousMic({
   const pcmCleanupRef = useRef<(() => void) | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const utterancePartsRef = useRef<string[]>([]);
+  const latestInterimRef = useRef<string>("");
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interimStuckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const manualCloseRef = useRef(false);
   const languageRef = useRef(language);
 
   const callbacksRef = useRef({
@@ -155,24 +158,41 @@ export function useContinuousMic({
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    const joined = utterancePartsRef.current.join(" ").trim();
-    utterancePartsRef.current = [];
-    setInterimSpeech("");
-    if (joined && !NOISE_FILLERS.has(joined.toLowerCase())) {
-      callbacksRef.current.onFinalUtterance(joined);
+    if (interimStuckTimerRef.current) {
+      clearTimeout(interimStuckTimerRef.current);
+      interimStuckTimerRef.current = null;
     }
-  }, []);
+    const parts = [...utterancePartsRef.current];
+    const leftoverInterim = latestInterimRef.current.trim();
+    if (parts.length === 0 && leftoverInterim.length >= 3) {
+      parts.push(leftoverInterim);
+    }
+    const joined = parts.join(" ").trim();
+    utterancePartsRef.current = [];
+    latestInterimRef.current = "";
+    setInterimSpeech("");
+    if (!joined || NOISE_FILLERS.has(joined.toLowerCase())) {
+      callbacksRef.current.setOrbState(micActiveRef.current ? "listening" : "idle");
+      return;
+    }
+    callbacksRef.current.onFinalUtterance(joined);
+  }, [micActiveRef]);
 
   const cleanupResources = useCallback(() => {
     if (flushTimerRef.current) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
+    if (interimStuckTimerRef.current) {
+      clearTimeout(interimStuckTimerRef.current);
+      interimStuckTimerRef.current = null;
+    }
     if (restartTimerRef.current) {
       clearTimeout(restartTimerRef.current);
       restartTimerRef.current = null;
     }
     utterancePartsRef.current = [];
+    latestInterimRef.current = "";
     setUserSpeaking(false);
     if (pcmCleanupRef.current) {
       try {
@@ -195,6 +215,7 @@ export function useContinuousMic({
       mediaStreamRef.current = null;
     }
     if (sttWsRef.current) {
+      manualCloseRef.current = true;
       try {
         sttWsRef.current.close();
       } catch {
@@ -423,6 +444,7 @@ export function useContinuousMic({
   const startStreamingMic = useCallback(
     async (langOverride?: string) => {
       cleanupResources();
+      manualCloseRef.current = false;
       const targetLang = langOverride ?? languageRef.current;
       // Yoruba / Hausa / Igbo route through Spitch STT instead of unsupported Chrome SpeechRecognition
       if (targetLang in { yo: true, ha: true, ig: true }) {
@@ -474,11 +496,12 @@ export function useContinuousMic({
       let streamingReady = false;
 
       ws.onmessage = (evt) => {
-        if (!micActiveRef.current) return;
+        if (!micActiveRef.current || sttWsRef.current !== ws) return;
         try {
           const msg = JSON.parse(evt.data as string) as {
             type: string;
             text?: string;
+            confidence?: number;
             is_final?: boolean;
             speech_final?: boolean;
           };
@@ -494,6 +517,9 @@ export function useContinuousMic({
                 window.AudioContext ||
                 (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
               const audioCtx = new AudioCtx();
+              if (audioCtx.state === "suspended") {
+                void audioCtx.resume().catch(() => {});
+              }
               const source = audioCtx.createMediaStreamSource(stream);
               const processor = audioCtx.createScriptProcessor(2048, 1, 1);
               const zeroGain = audioCtx.createGain();
@@ -540,8 +566,12 @@ export function useContinuousMic({
             return;
           }
           if (msg.type === "utterance_end") {
-            if (utterancePartsRef.current.length > 0) {
+            const hasPending =
+              utterancePartsRef.current.length > 0 || latestInterimRef.current.trim().length >= 3;
+            if (hasPending) {
               flushUtteranceBuffer();
+            } else {
+              setInterimSpeech("");
             }
             return;
           }
@@ -549,26 +579,50 @@ export function useContinuousMic({
             const cb = callbacksRef.current;
             const piece = msg.text.trim();
             if (!piece) return;
+            const conf = Number(msg.confidence ?? 1.0);
             const agentLower = cb.getLatestAgentText().toLowerCase();
             if (cb.isAgentAudioPlaying() && isLikelyAgentEcho(piece, agentLower)) {
               return;
             }
-            if (piece.length >= 3) {
+            const words = piece.split(/\s+/).filter(Boolean);
+            if (cb.isAgentAudioPlaying()) {
+              // Require clear multi-word barge-in while agent speaks so brief echoes/noise never cut agent off.
+              const intentionalBargeIn =
+                (Boolean(msg.is_final) && words.length >= 2 && conf >= 0.56) ||
+                (words.length >= 3 && conf >= 0.68);
+              if (!intentionalBargeIn) return;
               cb.onBargeIn();
               cb.setOrbState("listening");
-            }
-            if (msg.is_final) {
-              utterancePartsRef.current.push(piece);
-              setInterimSpeech(utterancePartsRef.current.join(" "));
-              if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
-              if (msg.speech_final) {
-                flushUtteranceBuffer();
-              } else {
-                flushTimerRef.current = setTimeout(flushUtteranceBuffer, 850);
-              }
             } else {
+              cb.setOrbState("listening");
+            }
+
+            if (msg.is_final) {
+              latestInterimRef.current = "";
+              if (interimStuckTimerRef.current) {
+                clearTimeout(interimStuckTimerRef.current);
+                interimStuckTimerRef.current = null;
+              }
+              utterancePartsRef.current.push(piece);
+              const buffered = utterancePartsRef.current.join(" ");
+              setInterimSpeech(buffered);
+              if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+              const wordCount = buffered.split(/\s+/).filter(Boolean).length;
+              // Allow natural mid-sentence breath pauses without chopping into fragments.
+              const delayMs = msg.speech_final && wordCount >= 2 ? 380 : 1200;
+              flushTimerRef.current = setTimeout(flushUtteranceBuffer, delayMs);
+            } else {
+              latestInterimRef.current = piece;
               const preview = [...utterancePartsRef.current, piece].join(" ");
               setInterimSpeech(preview);
+              if (interimStuckTimerRef.current) clearTimeout(interimStuckTimerRef.current);
+              interimStuckTimerRef.current = setTimeout(() => {
+                if (utterancePartsRef.current.length > 0 || latestInterimRef.current.trim().length >= 3) {
+                  flushUtteranceBuffer();
+                } else {
+                  setInterimSpeech("");
+                }
+              }, 2100);
             }
           }
         } catch {
@@ -577,16 +631,26 @@ export function useContinuousMic({
       };
 
       ws.onerror = () => {
-        if (!streamingReady && micActiveRef.current) {
+        if (sttWsRef.current !== ws) return;
+        if (!streamingReady && micActiveRef.current && !manualCloseRef.current) {
           cleanupResources();
           startWebSpeechFallback(targetLang);
         }
       };
 
       ws.onclose = () => {
-        if (!streamingReady && micActiveRef.current) {
-          cleanupResources();
+        if (sttWsRef.current !== ws) return;
+        if (manualCloseRef.current || !micActiveRef.current) return;
+        cleanupResources();
+        if (!streamingReady) {
           startWebSpeechFallback(targetLang);
+        } else {
+          // Stream dropped mid-call (e.g. Deepgram idle/network blip) — reconnect cleanly while Mic stays On.
+          restartTimerRef.current = setTimeout(() => {
+            if (micActiveRef.current) {
+              void startStreamingMic(targetLang);
+            }
+          }, 220);
         }
       };
     },

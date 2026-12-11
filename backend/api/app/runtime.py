@@ -174,12 +174,14 @@ class CallRuntimeManager:
         setup_context: (
             tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]] | None
         ) = None,
+        target_url: str = "",
         participants: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Initialize ConversationSession + BrowserController and return initial greeting."""
         _, product_map, team_members, routing_rules = (
             setup_context if setup_context is not None else await self.load_setup_context()
         )
+        effective_url = target_url.strip() or str(product_map.get("target_url") or "").strip()
         self.active_call_meta[call_row.id] = {
             "id": call_row.id,
             "room_name": call_row.room_name,
@@ -236,7 +238,11 @@ class CallRuntimeManager:
 
         bus.subscribe(_on_event)
 
-        browser = BrowserController(self.agent_config) if start_browser else None
+        browser = (
+            BrowserController(self.agent_config, base_url=effective_url or None)
+            if start_browser
+            else None
+        )
         if browser is not None:
 
             async def _on_frame(b64_jpeg: str) -> None:
@@ -409,8 +415,13 @@ class CallRuntimeManager:
                 ],
             )
 
+        if self._bg_tasks:
+            _, pending = await asyncio.wait(list(self._bg_tasks), timeout=2.5)
+            for leftover in pending:
+                leftover.cancel()
+
         report_json, proposal_json = await asyncio.gather(
-            generate_call_report(state, product_map),
+            generate_call_report(state, product_map, llm_router=self.llm_router),
             generate_proposal(state, product_map),
         )
 
@@ -428,6 +439,44 @@ class CallRuntimeManager:
                 call_row.bant_json = dict(state.bant)
                 if state.next_step:
                     call_row.next_step_json = dict(state.next_step)
+
+            # Guarantee every spoken transcript turn from CallState is persisted cleanly in Postgres
+            existing_turns = (
+                (
+                    await db_sess.execute(
+                        select(TranscriptTurn)
+                        .where(col(TranscriptTurn.call_id) == call_id)
+                        .order_by(col(TranscriptTurn.ts))
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            existing_keys = {(t.role, t.text) for t in existing_turns}
+            secrets = [self.agent_config.demo_pass.get_secret_value()]
+            for turn in state.transcript:
+                masked_text = mask_pii(str(turn.get("text", "")), extra_secrets=secrets)
+                t_role = str(turn.get("role", "prospect"))
+                if masked_text and (t_role, masked_text) not in existing_keys:
+                    existing_keys.add((t_role, masked_text))
+                    raw_ts = turn.get("ts")
+                    parsed_ts = ended_at
+                    if isinstance(raw_ts, str):
+                        try:
+                            parsed_ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                        except ValueError:
+                            parsed_ts = ended_at
+                    db_sess.add(
+                        TranscriptTurn(
+                            call_id=call_id,
+                            speaker=str(turn.get("speaker", "")),
+                            role=t_role,
+                            text=masked_text,
+                            lang=str(turn.get("lang", state.language)),
+                            latency_ms=turn.get("latency_ms"),
+                            ts=parsed_ts,
+                        )
+                    )
 
             existing_report = (
                 await db_sess.execute(select(Report).where(col(Report.call_id) == call_id))

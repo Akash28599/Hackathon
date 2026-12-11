@@ -45,6 +45,12 @@ async def list_interactive_elements(page: Any, limit: int = 55) -> list[dict[str
                     const testid = el.getAttribute('data-testid') || '';
                     const href = el.getAttribute('href') || '';
                     const title = (el.getAttribute('title') || '').trim().slice(0, 70);
+                    const inputType = (el.getAttribute('type') || '').toLowerCase();
+                    const isInput = ['input', 'textarea', 'select'].includes(el.tagName.toLowerCase());
+                    const currentVal = (isInput && inputType !== 'password')
+                        ? String(el.value || '').trim().slice(0, 50)
+                        : '';
+                    const isRequired = Boolean(el.required);
                     if (!text && !testid && !aria) continue;
                     visible.push({
                         index: visible.length + 1,
@@ -55,6 +61,9 @@ async def list_interactive_elements(page: Any, limit: int = 55) -> list[dict[str
                         title,
                         testid,
                         href,
+                        inputType,
+                        value: currentVal,
+                        required: isRequired,
                     });
                     if (visible.length >= maxItems) break;
                 }
@@ -74,7 +83,14 @@ def format_elements_summary(elements: list[dict[str, Any]]) -> str:
         label = item.get("text") or item.get("aria") or item.get("testid")
         tid = f" [testid={item['testid']}]" if item.get("testid") else ""
         aria = f" ({item['aria']})" if item.get("aria") and item.get("aria") != label else ""
-        lines.append(f'[{item["index"]}] {item["tag"]} "{label}"{aria}{tid}')
+        meta_parts: list[str] = []
+        if item.get("tag") in {"input", "textarea", "select"}:
+            if item.get("required"):
+                meta_parts.append("required")
+            val = item.get("value")
+            meta_parts.append(f'value="{val or ""}"')
+        meta = f" [{' '.join(meta_parts)}]" if meta_parts else ""
+        lines.append(f'[{item["index"]}] {item["tag"]} "{label}"{aria}{meta}{tid}')
     return "\n".join(lines)
 
 

@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse
 
 from app.config import Settings, get_settings
 from app.db import DatabaseManager
-from app.routers import analytics, calls, setup, stt, team
+from app.routers import analytics, calls, crm, setup, stt, team
 from app.runtime import CallRuntimeManager
 
 logging.basicConfig(
@@ -84,6 +84,7 @@ def create_app(
     application.include_router(setup.router)
     application.include_router(analytics.router)
     application.include_router(stt.router)
+    application.include_router(crm.router)
 
     @application.get("/health")
     async def health(request: Request) -> JSONResponse:

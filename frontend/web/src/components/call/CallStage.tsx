@@ -189,6 +189,59 @@ function AgentVideoTile({
   );
 }
 
+function CaptionBar({
+  interimSpeech,
+  latestCaption,
+  compact = false,
+}: {
+  interimSpeech: string;
+  latestCaption: TranscriptTurn | null;
+  compact?: boolean;
+}) {
+  if (!interimSpeech && !latestCaption) return null;
+  const isUserTurn = Boolean(interimSpeech) || latestCaption?.role === "prospect";
+  const speakerLabel = interimSpeech
+    ? "You"
+    : latestCaption?.role === "prospect"
+      ? "You"
+      : latestCaption?.role === "ava"
+        ? "Ava"
+        : latestCaption?.role === "team"
+          ? latestCaption.speaker || "Specialist"
+          : "MetaMate";
+
+  return (
+    <div
+      className={
+        compact
+          ? "pointer-events-none absolute bottom-3 left-3 right-3 mx-auto max-w-2xl z-10"
+          : "pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,640px)] z-10"
+      }
+    >
+      <div className="rounded-xl bg-black/80 border border-white/[0.14] px-4 py-2 backdrop-blur-md shadow-xl text-center max-h-32 overflow-y-auto">
+        {interimSpeech ? (
+          <p className="text-xs sm:text-sm text-white/95 leading-snug">
+            <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 mr-1.5 align-middle animate-pulse" />
+            <span className="font-semibold text-emerald-300 mr-1.5">{speakerLabel}:</span>
+            {interimSpeech}
+          </p>
+        ) : latestCaption ? (
+          <p className="text-xs sm:text-sm text-white/95 leading-snug">
+            <span
+              className={`font-semibold mr-1.5 ${
+                isUserTurn ? "text-emerald-300" : "text-[#C69AFF]"
+              }`}
+            >
+              {speakerLabel}:
+            </span>
+            {latestCaption.text}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 export function CallStage({
   mode,
   lkToken,
@@ -304,6 +357,14 @@ export function CallStage({
                   </p>
                 </div>
               )}
+
+              {showCaptions && (
+                <CaptionBar
+                  interimSpeech={interimSpeech}
+                  latestCaption={latestCaption}
+                  compact
+                />
+              )}
             </div>
 
             <div className="lg:col-span-3 flex flex-row lg:flex-col gap-3 min-h-0 justify-center">
@@ -324,22 +385,9 @@ export function CallStage({
           </div>
         )}
 
-        {/* Sleek Captions Pill (when enabled and speech exists) */}
-        {showCaptions && (latestCaption || interimSpeech) && (
-          <div className="pointer-events-none absolute bottom-4 left-1/2 -translate-x-1/2 w-[min(90%,660px)] z-10">
-            <div className="rounded-xl bg-black/75 border border-white/[0.12] px-4 py-2 backdrop-blur-md shadow-xl text-center">
-              {interimSpeech ? (
-                <p className="text-xs sm:text-sm text-[#E9C8FF] truncate">{interimSpeech}</p>
-              ) : latestCaption ? (
-                <p className="text-xs sm:text-sm text-white/95 line-clamp-2 leading-snug">
-                  <span className="font-semibold text-[#C69AFF] mr-1.5">
-                    {latestCaption.speaker}:
-                  </span>
-                  {latestCaption.text}
-                </p>
-              ) : null}
-            </div>
-          </div>
+        {/* State 1 Two-Speaker Captions (User speaking + Agent replying) */}
+        {showCaptions && !showProductStage && (
+          <CaptionBar interimSpeech={interimSpeech} latestCaption={latestCaption} />
         )}
       </div>
 

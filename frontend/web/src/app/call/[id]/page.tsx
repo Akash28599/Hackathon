@@ -81,13 +81,18 @@ export default function CallRoomPage() {
     []
   );
 
+  const appendTranscriptTurn = useCallback((turn: TranscriptTurn) => {
+    setTranscript((prev) =>
+      prev.some((t) => t.ts === turn.ts && t.text === turn.text) ? prev : [...prev, turn]
+    );
+  }, []);
+
   const {
     voiceOn,
     setVoiceOn,
     audioBlocked,
     audioRef,
     latestVoiceRef,
-    staleAudioSkipsRef,
     stopPlaybackOnly,
     playVoice,
     playChunk,
@@ -98,6 +103,7 @@ export default function CallRoomPage() {
     micActiveRef,
     abortControllerRef,
     setOrbState,
+    onRevealCaption: appendTranscriptTurn,
   });
 
   const sendProspectMessage = useCallback(
@@ -301,23 +307,20 @@ export default function CallRoomPage() {
           if (typeof data.latest_frame_b64 === "string") setScreenB64(data.latest_frame_b64);
         } else if (msg.type === "transcript.turn") {
           const turn = data as unknown as TranscriptTurn;
-          setTranscript((prev) =>
-            prev.some((t) => t.ts === turn.ts && t.text === turn.text) ? prev : [...prev, turn]
-          );
           if (typeof turn.latency_ms === "number") setLastLatencyMs(turn.latency_ms);
           if (turn.role === "metamate" || turn.role === "ava") {
-            if (staleAudioSkipsRef.current > 0) {
-              staleAudioSkipsRef.current -= 1;
-            } else {
-              const turnKey = `${turn.ts || ""}:${turn.text}`;
-              playVoice(
-                turn.audio_b64,
-                turn.audio_mime,
-                turn.text,
-                turnKey,
-                Boolean(turn.step_sync)
-              );
-            }
+            const turnKey = `${turn.ts || ""}:${turn.text}`;
+            // Queue audio and caption together so step-by-step captions appear only as voice speaks them.
+            playVoice(
+              turn.audio_b64,
+              turn.audio_mime,
+              turn.text,
+              turnKey,
+              Boolean(turn.step_sync),
+              turn
+            );
+          } else {
+            appendTranscriptTurn(turn);
           }
         } else if (msg.type === "voice.chunk") {
           playChunk(
@@ -365,18 +368,22 @@ export default function CallRoomPage() {
             `Verified on ${String(data.page)}`
           );
         } else if (msg.type === "handoff.requested") {
-          const person = String(data.person || "Sales Specialist");
+          const person = String(data.person || "Specialist");
           const slot = data.calendar_slot as string | undefined;
           const status = String(data.status || "");
+          const msgSummary = typeof data.message === "string" ? data.message : "";
           setHandoffToast(
-            slot
-              ? `Teammate busy — booked for ${slot}, calendar invite sent`
-              : status === "calendar_unavailable"
-                ? `${person} notified on Slack (calendar availability unverified)`
-                : `${person} (${String(data.role || "sales")}) notified on Slack & joining (~1 min)`
+            msgSummary ||
+              (slot
+                ? `Teammate busy — booked for ${slot}, calendar invite sent`
+                : status === "calendar_unavailable"
+                  ? `${person} notified on Slack (calendar availability unverified)`
+                  : `${person} (${String(data.role || "sales")}) notified & ringing (~1 min)`)
           );
           setOrbState("handing_off");
           pushTrace("handoff", `Handoff -> ${person}`, String(data.reason || ""));
+        } else if (msg.type === "call.ending") {
+          void endDemoCall();
         } else if (msg.type === "participant.joined" && data.role === "team") {
           setHumanJoined(String(data.name));
           setHandoffToast(`${String(data.name)} joined the live call`);
@@ -401,7 +408,7 @@ export default function CallRoomPage() {
       ws.close();
       wsRef.current = null;
     };
-  }, [callId, playChunk, playVoice, pushTrace, staleAudioSkipsRef]);
+  }, [appendTranscriptTurn, callId, playChunk, playVoice, pushTrace]);
 
   // Live recording elapsed timer (00:00)
   useEffect(() => {
@@ -457,23 +464,26 @@ export default function CallRoomPage() {
     restartForLanguage(code);
   }
 
-  async function requestHumanNow() {
+  async function requestHumanNow(role = "sales") {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(
         JSON.stringify({
           type: "human.request",
-          role: "sales",
-          reason: "Prospect clicked Talk to a human",
+          role,
+          reason: `Prospect requested human assistant (${role})`,
         })
       );
     } else {
-      await sendProspectMessage("Can I talk to a human from sales?");
+      await sendProspectMessage(`Can I talk to a human assistant in ${role}?`);
     }
   }
 
   async function endDemoCall() {
+    if (ending) return;
     setEnding(true);
     try {
+      stopAgentSpeech();
+      if (micOn) toggleMic();
       await apiFetch(`/api/calls/${callId}/end`, { method: "POST" });
       router.push(`/analytics/${callId}`);
     } catch {
@@ -573,7 +583,7 @@ export default function CallRoomPage() {
         onToggleViewMode={() => setViewMode((m) => (m === "video" ? "demo" : "video"))}
         showTextInput={showTextInput}
         onToggleTextInput={() => setShowTextInput((v) => !v)}
-        onRequestHuman={() => void requestHumanNow()}
+        onRequestHuman={(role) => void requestHumanNow(role)}
         ending={ending}
         onEndCall={() => void endDemoCall()}
       />

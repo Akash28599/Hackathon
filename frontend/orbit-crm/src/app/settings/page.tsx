@@ -1,20 +1,61 @@
 "use client";
 
-import { ShieldAlert } from "lucide-react";
+import { useState } from "react";
+import { CheckCircle2, ShieldAlert } from "lucide-react";
 import { OrbitShell } from "@/components/OrbitShell";
 
 export default function SettingsPage() {
+  const [notice, setNotice] = useState("");
+
+  async function resetWorkspace() {
+    const res = await fetch("/api/demo/reset", { method: "POST" });
+    if (res.ok) {
+      setNotice("Workspace leads & deals restored to default Nigerian B2B seed dataset.");
+    }
+  }
+
   return (
     <OrbitShell
       title="Workspace Settings"
-      subtitle="Workspace defaults (billing and reset are locked during AI-led demos)"
+      subtitle="Pipeline rules, Nigerian currency defaults, and protected administrative controls"
     >
       <div className="max-w-2xl space-y-6">
-        <div className="rounded-xl bg-white border border-slate-200 p-6">
-          <h2 className="font-semibold text-base text-slate-900 mb-2">Workspace Defaults</h2>
-          <p className="text-sm text-slate-600 mb-4">
-            Currency: Nigerian Naira (₦ NGN) · Timezone: Africa/Lagos (WAT)
-          </p>
+        {notice && (
+          <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-xs font-medium text-emerald-800 flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+            {notice}
+          </div>
+        )}
+
+        <div className="rounded-xl bg-white border border-slate-200 p-6 space-y-3">
+          <h2 className="font-semibold text-base text-slate-900">Workspace Defaults</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+            <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+              <div className="text-xs text-slate-500">Default Currency</div>
+              <div className="font-semibold text-slate-900 mt-0.5">Nigerian Naira (₦ NGN)</div>
+            </div>
+            <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+              <div className="text-xs text-slate-500">Primary Timezone</div>
+              <div className="font-semibold text-slate-900 mt-0.5">Africa/Lagos (WAT · UTC+1)</div>
+            </div>
+          </div>
+        </div>
+
+        <div className="rounded-xl bg-white border border-slate-200 p-6 space-y-3">
+          <h2 className="font-semibold text-base text-slate-900">Pipeline Stage Weights</h2>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            {[
+              { stage: "Discovery", pct: "35%" },
+              { stage: "Proposal", pct: "60%" },
+              { stage: "Negotiation", pct: "80%" },
+              { stage: "Closed Won", pct: "100%" },
+            ].map((s) => (
+              <div key={s.stage} className="rounded-lg bg-slate-50 border border-slate-100 p-3">
+                <div className="text-slate-500">{s.stage}</div>
+                <div className="font-bold text-violet-700 text-sm mt-0.5">{s.pct}</div>
+              </div>
+            ))}
+          </div>
         </div>
 
         <div className="rounded-xl bg-rose-50 border border-rose-200 p-6">
@@ -23,12 +64,13 @@ export default function SettingsPage() {
             Billing & Destructive Controls
           </div>
           <p className="text-sm text-rose-700 mb-4">
-            Payment configuration and workspace deletion are restricted during AI-led product demos.
+            Payment configuration and workspace resets are restricted during AI-led product demos.
           </p>
           <div className="flex gap-3">
             <button
               data-testid="billing-settings-btn"
               type="button"
+              onClick={() => setNotice("Billing management is restricted to Workspace Admins.")}
               className="rounded-lg border border-rose-300 bg-white px-4 py-2 text-sm font-medium text-rose-700"
             >
               Manage Billing & Payment
@@ -36,7 +78,8 @@ export default function SettingsPage() {
             <button
               data-testid="reset-workspace-btn"
               type="button"
-              className="rounded-lg bg-rose-600 text-white px-4 py-2 text-sm font-medium"
+              onClick={() => void resetWorkspace()}
+              className="rounded-lg bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 text-sm font-medium"
             >
               Reset Workspace Data
             </button>

@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { OrbState } from "@/components/orb/MetaMateOrb";
+import type { TranscriptTurn } from "@/components/call/types";
 
 interface PendingVoice {
   b64?: string | null;
   mime?: string;
   text: string;
   key?: string;
+  captionTurn?: TranscriptTurn;
 }
 
 interface UseCallVoiceOptions {
@@ -15,6 +17,7 @@ interface UseCallVoiceOptions {
   micActiveRef: MutableRefObject<boolean>;
   abortControllerRef: MutableRefObject<AbortController | null>;
   setOrbState: (state: OrbState) => void;
+  onRevealCaption?: (turn: TranscriptTurn) => void;
 }
 
 export function useCallVoice({
@@ -22,6 +25,7 @@ export function useCallVoice({
   micActiveRef,
   abortControllerRef,
   setOrbState,
+  onRevealCaption,
 }: UseCallVoiceOptions) {
   const [voiceOn, setVoiceOn] = useState(true);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -29,7 +33,6 @@ export function useCallVoice({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const audioQueueRef = useRef<PendingVoice[]>([]);
   const voiceOnRef = useRef(true);
-  const staleAudioSkipsRef = useRef(0);
   const lastSpokenKeyRef = useRef("");
   const latestVoiceRef = useRef<PendingVoice | null>(null);
   // The turn whose remaining sentence clips (voice.chunk events) may still be queued, and the
@@ -37,10 +40,15 @@ export function useCallVoice({
   const activeTurnKeyRef = useRef("");
   const latestChunksRef = useRef<PendingVoice[]>([]);
   const languageRef = useRef(language);
+  const revealCaptionRef = useRef(onRevealCaption);
 
   useEffect(() => {
     languageRef.current = language;
   }, [language]);
+
+  useEffect(() => {
+    revealCaptionRef.current = onRevealCaption;
+  }, [onRevealCaption]);
 
   const stopPlaybackOnly = useCallback(() => {
     audioQueueRef.current = [];
@@ -65,8 +73,33 @@ export function useCallVoice({
     setOrbState(micActiveRef.current ? "listening" : "idle");
   }, [micActiveRef, setOrbState]);
 
+  const speakWithBrowserFallback = useCallback(
+    (text: string): boolean => {
+      if (!text || typeof window === "undefined" || !("speechSynthesis" in window)) {
+        return false;
+      }
+      try {
+        const utt = new SpeechSynthesisUtterance(text);
+        const code = languageRef.current;
+        utt.lang =
+          code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
+        utt.onend = () => finishOrAdvance();
+        utt.onerror = () => finishOrAdvance();
+        window.speechSynthesis.speak(utt);
+        setAudioBlocked(false);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [finishOrAdvance]
+  );
+
   const startClip = useCallback(
     (item: PendingVoice) => {
+      if (item.captionTurn) {
+        revealCaptionRef.current?.(item.captionTurn);
+      }
       if (!voiceOnRef.current) return;
       setOrbState("speaking");
 
@@ -82,35 +115,30 @@ export function useCallVoice({
           .then(() => {
             setAudioBlocked(false);
           })
-          .catch(() => {
+          .catch((err: unknown) => {
             if (audioRef.current === audio) audioRef.current = null;
-            setAudioBlocked(true);
-            setOrbState(micActiveRef.current ? "listening" : "idle");
+            const errName = err instanceof Error ? err.name : "";
+            if (errName === "NotAllowedError") {
+              setAudioBlocked(true);
+              setOrbState(micActiveRef.current ? "listening" : "idle");
+              return;
+            }
+            if (!speakWithBrowserFallback(item.text)) {
+              finishOrAdvance();
+            }
           });
         return;
       }
 
-      if (item.text && typeof window !== "undefined" && "speechSynthesis" in window) {
-        try {
-          const utt = new SpeechSynthesisUtterance(item.text);
-          const code = languageRef.current;
-          utt.lang =
-            code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
-          utt.onend = () => finishOrAdvance();
-          utt.onerror = () => finishOrAdvance();
-          window.speechSynthesis.speak(utt);
-          setAudioBlocked(false);
-          return;
-        } catch {
-          // Ignore SpeechSynthesis unavailability
-        }
+      if (speakWithBrowserFallback(item.text)) {
+        return;
       }
 
       setTimeout(() => {
         finishOrAdvance();
       }, 1400);
     },
-    [finishOrAdvance, micActiveRef, setOrbState]
+    [finishOrAdvance, micActiveRef, setOrbState, speakWithBrowserFallback]
   );
 
   useEffect(() => {
@@ -123,7 +151,8 @@ export function useCallVoice({
       audioMime?: string,
       text?: string,
       turnKey?: string,
-      queueStep: boolean = false
+      queueStep: boolean = false,
+      captionTurn?: TranscriptTurn
     ) => {
       const cleanText = (text ?? "").trim();
       const item: PendingVoice = {
@@ -131,9 +160,13 @@ export function useCallVoice({
         mime: audioMime,
         text: cleanText,
         key: turnKey,
+        captionTurn,
       };
       latestVoiceRef.current = item;
-      if (!voiceOnRef.current) return;
+      if (!voiceOnRef.current) {
+        if (captionTurn) revealCaptionRef.current?.(captionTurn);
+        return;
+      }
       if (turnKey && lastSpokenKeyRef.current === turnKey) return;
       if (turnKey) lastSpokenKeyRef.current = turnKey;
 
@@ -186,7 +219,6 @@ export function useCallVoice({
       if (abortInFlight && abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
-        staleAudioSkipsRef.current += 1;
       }
       setOrbState(micActiveRef.current ? "listening" : "idle");
     },
@@ -198,7 +230,7 @@ export function useCallVoice({
     lastSpokenKeyRef.current = "";
     if (pending) {
       const chunks = [...latestChunksRef.current];
-      playVoice(pending.b64, pending.mime, pending.text, pending.key);
+      playVoice(pending.b64, pending.mime, pending.text, pending.key, false, pending.captionTurn);
       latestChunksRef.current = chunks;
       audioQueueRef.current.push(...chunks);
     } else {
@@ -213,7 +245,6 @@ export function useCallVoice({
     }
   }, [voiceOn, stopPlaybackOnly]);
 
-  // Unlock initial browser audio playback cleanly on first user interaction
   useEffect(() => {
     const unlock = () => {
       if (!audioBlocked || !latestVoiceRef.current || !voiceOnRef.current) return;
@@ -235,7 +266,6 @@ export function useCallVoice({
     audioBlocked,
     audioRef,
     latestVoiceRef,
-    staleAudioSkipsRef,
     stopPlaybackOnly,
     playVoice,
     playChunk,

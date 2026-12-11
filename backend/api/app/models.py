@@ -1,4 +1,4 @@
-"""SQLModel database schema for MetaMate (14 PostgreSQL tables)."""
+"""SQLModel database schema for MetaMate + Orbit CRM (PostgreSQL tables)."""
 
 from __future__ import annotations
 
@@ -66,7 +66,9 @@ class TeamMember(SQLModel, table=True):
 
     id: str = Field(default_factory=_new_id, primary_key=True)
     name: str
-    role: str = Field(index=True)  # sales | ba | account_manager | product | operations
+    role: str = Field(
+        index=True
+    )  # comma-separated roles: sales, marketing, ba, account_manager, product, operations
     email: str
     calendar_id: str = ""
     slack_handle: str = ""
@@ -295,6 +297,55 @@ class UsageCost(SQLModel, table=True):
     rate_limited: bool = False
     latency_ms: float | None = None
     ts: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+
+
+class CrmLead(SQLModel, table=True):
+    __tablename__ = "crm_leads"
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    name: str
+    company: str
+    email: str
+    phone: str = ""
+    region: str = "Lagos"
+    source: str = "Live Demo"
+    stage: str = Field(default="New", index=True)  # New | Contacted | Qualified | Converted
+    value_ngn: int = 2400000
+    owner: str = "Amaka Okafor"
+    notes: str = Field(default="", sa_column=Column(Text, nullable=False))
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+    updated_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+
+
+class CrmDeal(SQLModel, table=True):
+    __tablename__ = "crm_deals"
+
+    id: str = Field(default_factory=_new_id, primary_key=True)
+    title: str
+    company: str
+    stage: str = Field(
+        default="Discovery", index=True
+    )  # Discovery | Proposal | Negotiation | Closed Won
+    value_ngn: int = 5500000
+    owner: str = "Amaka Okafor"
+    probability: int = 35
+    region: str = "Lagos"
+    notes: str = Field(default="", sa_column=Column(Text, nullable=False))
+    lead_id: str | None = Field(default=None, foreign_key="crm_leads.id")
+    created_at: datetime = Field(
+        default_factory=utcnow,
+        sa_column=Column(DateTime(timezone=True), nullable=False),
+    )
+    updated_at: datetime = Field(
         default_factory=utcnow,
         sa_column=Column(DateTime(timezone=True), nullable=False),
     )

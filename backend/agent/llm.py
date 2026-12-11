@@ -207,24 +207,97 @@ class MockLLM:
         if _contains_any(
             lower,
             (
+                "marketing",
+                "campaign",
+                "demand gen",
+            ),
+        ) and _contains_any(
+            lower,
+            ("human", "assistant", "specialist", "person", "someone", "team", "calendar", "call"),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-human-marketing",
+                    name="request_human",
+                    arguments={
+                        "role": "marketing",
+                        "reason": f"Marketing assistant/calendar request: {user_text[:120]}",
+                    },
+                )
+            )
+            reply = (
+                "Let me check our marketing team's calendars and call whoever is free right now."
+            )
+            return self._finish(reply, tool_calls, t0)
+
+        if _contains_any(
+            lower,
+            (
                 "talk to a human",
+                "human assistant",
+                "check calendar",
+                "check their calendar",
+                "team calendar",
                 "real person",
                 "human agent",
                 "speak to someone",
                 "someone from your team",
+                "mrunali",
+                "joy",
+                "veera",
             ),
         ):
+            target_role = (
+                "marketing"
+                if "marketing" in lower
+                else (
+                    "ba"
+                    if ("ba " in lower or "business analyst" in lower or "veera" in lower)
+                    else "sales"
+                )
+            )
             tool_calls.append(
                 ToolCallRequest(
                     id="mock-human-direct",
                     name="request_human",
                     arguments={
-                        "role": "sales",
-                        "reason": "Prospect explicitly requested a human teammate",
+                        "role": target_role,
+                        "reason": f"Prospect requested {target_role} human assistant: {user_text[:100]}",
                     },
                 )
             )
-            reply = "Of course! I am bringing Amaka from our team into this call now."
+            reply = f"Checking our {target_role} team calendars now and ringing the available specialist."
+            return self._finish(reply, tool_calls, t0)
+
+        # Save/submit already-open modal forms cleanly via freeform_action BEFORE ROI keyword checks
+        if _contains_any(
+            lower,
+            ("save it", "save lead", "save deal", "save form", "submit form", "click save"),
+        ):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-save-form",
+                    name="freeform_action",
+                    arguments={"goal": user_text},
+                )
+            )
+            reply = "Saving this record directly into the Orbit CRM database now."
+            return self._finish(reply, tool_calls, t0)
+
+        # Dynamic website exploration when any external domain/URL is spoken or typed mid-call
+        url_match = re.search(
+            r"(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9-]{1,62}\.(?:com|ng|io|org|ai|co|app|dev|net|co\.uk)(?:/[^\s]*)?",
+            lower,
+        )
+        if url_match and not url_match.group(0).endswith(".example"):
+            tool_calls.append(
+                ToolCallRequest(
+                    id="mock-explore-site",
+                    name="explore_website",
+                    arguments={"url": url_match.group(0)},
+                )
+            )
+            reply = f"Opening {url_match.group(0)} live on screen and analyzing the site now."
             return self._finish(reply, tool_calls, t0)
 
         # 4. End call
@@ -256,7 +329,17 @@ class MockLLM:
 
         # 6. ROI calculation
         if _contains_any(
-            lower, ("roi", "save", "return on investment", "worth it", "hours saved", "cost saving")
+            lower,
+            (
+                "roi",
+                "how much does it save",
+                "hours saved",
+                "money saved",
+                "cost saving",
+                "savings",
+                "return on investment",
+                "worth it",
+            ),
         ):
             team_size = int(prospect.get("team_size") or 10)
             size_match = re.search(r"\b(\d{1,3})\s*(?:reps|people|users|staff|team|seats)\b", lower)

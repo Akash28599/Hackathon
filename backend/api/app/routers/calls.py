@@ -4,12 +4,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 from uuid import uuid4
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 from sqlmodel import col, desc, select
 
+from agent.crawler.build_map import (
+    build_product_map_from_crawl,
+    enrich_product_map_descriptions,
+)
+from agent.crawler.crawl import crawl_product
 from agent.tools.handoff import generate_livekit_token, verify_team_invite_code
 from app.models import (
     Call,
@@ -34,6 +40,8 @@ class CreateCallRequest(BaseModel):
     team_size: int | None = None
     language: str = "en-IN"
     start_browser: bool = True
+    target_url: str = ""
+    product_name: str = ""
 
 
 class JoinCallRequest(BaseModel):
@@ -58,7 +66,32 @@ def _rt(request: Request) -> CallRuntimeManager:
 async def create_call(body: CreateCallRequest, request: Request) -> dict[str, Any]:
     rt = _rt(request)
     setup_ctx = await rt.load_setup_context()
-    product_id = setup_ctx[0]
+    product_id, default_map, team_members, routing_rules = setup_ctx
+    target_url = body.target_url.strip()
+    active_map = default_map
+
+    # Universal "Explore any website" mode when a custom URL is supplied for this live call.
+    if target_url and target_url.startswith(("http://", "https://")):
+        target_netloc = urlparse(target_url).netloc
+        orbit_netloc = urlparse(rt.settings.demo_app_url).netloc
+        active_netloc = urlparse(str(default_map.get("target_url") or "")).netloc
+        if target_netloc != orbit_netloc and target_netloc != active_netloc:
+            inferred_name = (
+                body.product_name.strip()
+                or target_netloc.replace("www.", "")
+                or "Website Walkthrough"
+            )
+            crawl_data = await crawl_product(target_url, max_pages=8)
+            built = build_product_map_from_crawl(
+                crawl_data, product_name=inferred_name, base_template=None
+            )
+            active_map = await enrich_product_map_descriptions(
+                built, llm_router=rt.llm_router, curated_ids=set()
+            )
+            setup_ctx = (product_id, active_map, team_members, routing_rules)
+    else:
+        target_url = str(active_map.get("target_url") or "")
+
     call_id = str(uuid4())
     room_name = f"metamate-{call_id[:8]}"
     has_lk = rt.agent_config.has_livekit()
@@ -103,6 +136,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         call_row=call_row,
         start_browser=body.start_browser,
         setup_context=setup_ctx,
+        target_url=target_url,
         participants=[
             {
                 "identity": prospect_identity,

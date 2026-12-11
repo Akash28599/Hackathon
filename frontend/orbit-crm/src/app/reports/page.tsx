@@ -1,10 +1,24 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Download } from "lucide-react";
 import { OrbitShell } from "@/components/OrbitShell";
 
-const MONTHLY_NGN = [
+interface SummaryData {
+  metrics: {
+    totalPipelineNgn: number;
+    closedWonNgn: number;
+    weightedForecastNgn: number;
+    leadsCount: number;
+    dealsCount: number;
+    qualifiedLeadsCount: number;
+    conversionRatePct: number;
+  };
+  regionBreakdown: Array<{ id: string; branch: string; valueNgn: number; sharePct: number }>;
+  monthlyForecast: Array<{ month: string; valueM: number }>;
+}
+
+const DEFAULT_MONTHLY = [
   { month: "Jul", valueM: 28 },
   { month: "Aug", valueM: 34 },
   { month: "Sep", valueM: 41 },
@@ -14,26 +28,65 @@ const MONTHLY_NGN = [
 ];
 
 export default function ReportsPage() {
+  const [summary, setSummary] = useState<SummaryData | null>(null);
   const [exported, setExported] = useState(false);
-  const [selectedMonth, setSelectedMonth] = useState<(typeof MONTHLY_NGN)[number] | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<{ month: string; valueM: number } | null>(null);
+
+  useEffect(() => {
+    void fetch("/api/summary", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: SummaryData) => {
+        if (data?.metrics) setSummary(data);
+      })
+      .catch(() => {});
+  }, []);
+
+  const monthly = summary?.monthlyForecast?.length ? summary.monthlyForecast : DEFAULT_MONTHLY;
+  const maxVal = Math.max(65, ...monthly.map((m) => m.valueM + 5));
+  const regions = summary?.regionBreakdown ?? [
+    { id: "lagos", branch: "Lagos Mainland & Island", valueNgn: 23850000, sharePct: 49 },
+    { id: "abuja", branch: "Abuja FCT Enterprise", valueNgn: 6250000, sharePct: 13 },
+    { id: "ph", branch: "Port Harcourt & Kano", valueNgn: 18500000, sharePct: 38 },
+  ];
+
+  function exportCsv() {
+    const lines = [
+      "Branch,Pipeline_NGN,Share_Pct",
+      ...regions.map((r) => `"${r.branch}",${r.valueNgn},${r.sharePct}%`),
+    ];
+    const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "orbit-revenue-forecast-ngn.csv";
+    a.click();
+    URL.revokeObjectURL(url);
+    setExported(true);
+  }
 
   return (
     <OrbitShell
       title="Revenue & Conversion Reports"
-      subtitle="Monthly Naira forecast, regional branch rollup (Lagos/Abuja/PH), and CSV export"
+      subtitle="Live PostgreSQL pipeline rollup by month and Nigerian regional branch, plus CSV export"
     >
       <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-        <div className="min-h-6">
+        <div className="min-h-6 flex flex-wrap items-center gap-2">
           {selectedMonth && (
             <span className="inline-flex items-center rounded-full bg-violet-50 border border-violet-200 px-3 py-1 text-xs font-medium text-violet-800">
               {selectedMonth.month} Pipeline Forecast: ₦{selectedMonth.valueM},000,000
+            </span>
+          )}
+          {summary && (
+            <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-medium text-slate-700">
+              Conversion: {summary.metrics.conversionRatePct}% ({summary.metrics.qualifiedLeadsCount}/
+              {summary.metrics.leadsCount} leads)
             </span>
           )}
         </div>
         <button
           data-testid="export-reports-btn"
           type="button"
-          onClick={() => setExported(true)}
+          onClick={exportCsv}
           className="rounded-lg bg-violet-600 hover:bg-violet-500 text-white px-4 py-2 text-sm font-medium flex items-center gap-2"
         >
           <Download className="h-4 w-4" />
@@ -43,7 +96,7 @@ export default function ReportsPage() {
 
       {exported && (
         <div className="mb-5 rounded-lg bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm text-emerald-800">
-          Exported `orbit-revenue-forecast-ngn.csv` (6 months, Naira branch breakdown).
+          Exported <code>orbit-revenue-forecast-ngn.csv</code> ({monthly.length} months, live regional breakdown).
         </div>
       )}
 
@@ -51,7 +104,7 @@ export default function ReportsPage() {
         <div className="rounded-xl bg-white border border-slate-200 p-6">
           <h2 className="font-semibold text-base text-slate-900 mb-6">Monthly Pipeline Forecast (₦ Millions)</h2>
           <div className="flex items-end gap-4 h-56 pt-4">
-            {MONTHLY_NGN.map((item) => {
+            {monthly.map((item) => {
               const active = selectedMonth?.month === item.month;
               return (
                 <button
@@ -69,7 +122,7 @@ export default function ReportsPage() {
                     className={`w-full rounded-t-lg transition-all ${
                       active ? "bg-violet-700" : "bg-violet-600"
                     }`}
-                    style={{ height: `${Math.round((item.valueM / 65) * 100)}%` }}
+                    style={{ height: `${Math.round((item.valueM / maxVal) * 100)}%` }}
                   />
                   <div className="text-xs font-medium text-slate-600">{item.month}</div>
                 </button>
@@ -81,22 +134,20 @@ export default function ReportsPage() {
         <div className="rounded-xl bg-white border border-slate-200 p-6">
           <h2 className="font-semibold text-base text-slate-900 mb-4">Regional Branch Breakdown</h2>
           <div className="space-y-4">
-            {[
-              { id: "lagos", branch: "Lagos Mainland & Island", amount: "₦31,400,000", share: "65%" },
-              { id: "abuja", branch: "Abuja FCT Enterprise", amount: "₦10,950,000", share: "22%" },
-              { id: "ph", branch: "Port Harcourt & Kano", amount: "₦6,250,000", share: "13%" },
-            ].map((row) => (
+            {regions.map((row) => (
               <div
                 key={row.branch}
                 data-testid={`report-branch-${row.id}`}
-                aria-label={`${row.branch} ${row.amount} (${row.share})`}
+                aria-label={`${row.branch} ₦${row.valueNgn.toLocaleString()} (${row.sharePct}%)`}
               >
                 <div className="flex justify-between text-sm mb-1">
                   <span className="font-medium text-slate-800">{row.branch}</span>
-                  <span className="font-semibold text-slate-900">{row.amount}</span>
+                  <span className="font-semibold text-slate-900">
+                    ₦{row.valueNgn.toLocaleString()} ({row.sharePct}%)
+                  </span>
                 </div>
                 <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                  <div className="h-full bg-violet-600 rounded-full" style={{ width: row.share }} />
+                  <div className="h-full bg-violet-600 rounded-full" style={{ width: `${row.sharePct}%` }} />
                 </div>
               </div>
             ))}

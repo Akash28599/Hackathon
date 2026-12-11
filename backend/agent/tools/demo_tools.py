@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import re
 from datetime import UTC, datetime
 from typing import Any, Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
 from ..browser.controller import BrowserController
 from ..config import AgentConfig, get_agent_config
+from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
+from ..crawler.crawl import crawl_product
 from ..state import CallState, EventBus
 from .handoff import (
     build_slack_card,
-    check_free_busy_and_maybe_book_async,
+    check_team_calendars_and_route_async,
     make_team_invite_code,
     select_team_member,
+    send_email_notification,
     send_slack_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
@@ -59,13 +64,19 @@ class ShowRoiArgs(BaseModel):
 
 
 class RequestHumanArgs(BaseModel):
-    role: Literal["sales", "ba", "account_manager", "product", "operations"] = "sales"
+    role: Literal["sales", "marketing", "ba", "account_manager", "product", "operations"] = "sales"
     reason: str = Field(min_length=3)
 
 
 class SetLanguageArgs(BaseModel):
     code: str = Field(
         description="Language code: en-IN (Indian English, default), en-NG, pcm, yo, ha, ig, or hi"
+    )
+
+
+class ExploreWebsiteArgs(BaseModel):
+    url: str = Field(
+        description="Domain or URL to open, study, and demo live (e.g. https://munchitnigeria.ng or munchitnigeria.ng)"
     )
 
 
@@ -77,6 +88,7 @@ class SecureNextStepArgs(BaseModel):
 TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_feature": ShowFeatureArgs,
     "freeform_action": FreeformActionArgs,
+    "explore_website": ExploreWebsiteArgs,
     "answer_from_knowledge": AnswerKnowledgeArgs,
     "update_prospect": UpdateProspectArgs,
     "show_roi": ShowRoiArgs,
@@ -102,6 +114,11 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
             "freeform_action",
             "Dynamically inspect live DOM & execute any multi-step safe UI workflow, click, highlight, filter, or form fill",
             FreeformActionArgs,
+        ),
+        _schema(
+            "explore_website",
+            "Open and learn ANY website URL or domain live on screen (e.g. munchitnigeria.ng)",
+            ExploreWebsiteArgs,
         ),
         _schema(
             "answer_from_knowledge", "Look up approved FAQ or product facts", AnswerKnowledgeArgs
@@ -150,6 +167,7 @@ class DemoToolExecutor:
         self.state = state
         self.bus = bus
         self.product_map = product_map
+        self._initial_product_map = dict(product_map)
         self.browser = browser
         self.team_members = team_members or []
         self.routing_rules = routing_rules or []
@@ -158,6 +176,11 @@ class DemoToolExecutor:
         self._narration_hook: Any = None
         self._step_speak_hook: Any = None
         self._cancel_check: Any = None
+        self._product_map_hook: Any = None
+
+    def set_product_map_hook(self, hook: Any | None) -> None:
+        """Notify session whenever explore_website swaps the active product map live."""
+        self._product_map_hook = hook
 
     def set_narration_hook(self, hook: Any | None) -> None:
         """Register an optional per-turn async callback for synced UI-plan narration."""
@@ -178,6 +201,8 @@ class DemoToolExecutor:
             return await self._show_feature(str(args.get("feature_id", "")))
         if name == "freeform_action":
             return await self._freeform_action(str(args.get("goal", "")))
+        if name == "explore_website":
+            return await self._explore_website(str(args.get("url", "")))
         if name == "answer_from_knowledge":
             return self._answer_knowledge(str(args.get("question", "")))
         if name == "update_prospect":
@@ -311,6 +336,144 @@ class DemoToolExecutor:
             return {"success": False, "blocked": True, "message": guard.reason}
         return {"success": True, "message": f"Executed safe action for: {goal}"}
 
+    @staticmethod
+    def _normalize_external_url(raw: str, orbit_url: str) -> tuple[str, bool, str | None]:
+        clean = raw.strip().rstrip(".,!?;:")
+        if not clean:
+            return "", False, "Please provide a valid website domain or URL."
+        if "orbit" in clean.lower() and "." not in clean:
+            return orbit_url, True, None
+        if not clean.startswith(("http://", "https://")):
+            clean = f"https://{clean}"
+        parsed = urlparse(clean)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return "", False, f"Invalid URL: {raw}"
+        host = (parsed.hostname or "").lower()
+        orbit_host = (urlparse(orbit_url).hostname or "").lower()
+        if host == orbit_host and parsed.port == urlparse(orbit_url).port:
+            return clean, True, None
+        if host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"} or "." not in host:
+            return "", False, "Internal hosts cannot be browsed as external websites."
+        try:
+            ip = ipaddress.ip_address(host)
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return "", False, "Private network addresses cannot be browsed externally."
+        except ValueError:
+            pass
+        return clean, False, None
+
+    async def _explore_website(self, url: str) -> dict[str, Any]:
+        import asyncio as _asyncio
+
+        norm_url, is_orbit, err = self._normalize_external_url(url, self.config.demo_app_url)
+        if err:
+            return {"ok": False, "success": False, "message": err}
+
+        if is_orbit:
+            if self._initial_product_map.get("mode") != "external":
+                self.product_map = dict(self._initial_product_map)
+                if self._product_map_hook is not None:
+                    self._product_map_hook(self.product_map)
+            if self.browser is not None:
+                await self.browser.open_site(
+                    norm_url,
+                    demo_user=self.config.demo_user,
+                    demo_pass=self.config.demo_pass.get_secret_value(),
+                )
+            self.state.current_page = "/dashboard"
+            await self.bus.emit(
+                "skill.executed",
+                {
+                    "feature_id": "explore_website",
+                    "name": "Orbit CRM",
+                    "page": "/dashboard",
+                    "verified": True,
+                },
+            )
+            return {
+                "ok": True,
+                "success": True,
+                "url": norm_url,
+                "message": "Switched back to Orbit CRM.",
+            }
+
+        domain_label = urlparse(norm_url).netloc.replace("www.", "") or norm_url
+
+        async def _crawl() -> dict[str, Any]:
+            try:
+                return await crawl_product(norm_url, max_pages=5)
+            except Exception as exc:
+                logger.warning(
+                    "External crawl failed for %s (%s)", domain_label, type(exc).__name__
+                )
+                return {"root_url": norm_url, "pages": [], "blocked_by_bot": False}
+
+        async def _open() -> dict[str, Any]:
+            if self.browser is None:
+                return {"ok": False, "blocked_by_bot": False}
+            return await self.browser.open_site(norm_url)
+
+        open_res, crawl_data = await _asyncio.gather(_open(), _crawl())
+        blocked = bool(open_res.get("blocked_by_bot") or crawl_data.get("blocked_by_bot"))
+        built = build_product_map_from_crawl(
+            crawl_data,
+            product_name=domain_label,
+            base_template=None,
+        )
+        built = await enrich_product_map_descriptions(
+            built, llm_router=self.llm_router, curated_ids=set()
+        )
+        built["blocked_by_bot"] = blocked
+
+        # Preserve curated Orbit map backup inside default or swap active map for external site exploration
+        self.product_map = built
+        if self._product_map_hook is not None:
+            self._product_map_hook(built)
+
+        self.state.current_page = "/"
+        self.state.prospect["target_url"] = norm_url
+        await self.bus.emit(
+            "skill.executed",
+            {
+                "feature_id": "explore_website",
+                "name": domain_label,
+                "page": urlparse(str(open_res.get("url") or norm_url)).path or "/",
+                "verified": not blocked,
+            },
+        )
+        pages_count = len(built.get("pages") or [])
+        facts_sample: list[str] = []
+        for wf in (built.get("website_facts") or [])[:2]:
+            for f in (wf.get("facts") or [])[:2]:
+                facts_sample.append(str(f))
+        if blocked:
+            msg = (
+                f"{domain_label} has automated bot protection enabled, so I can't control its live "
+                "browser directly without blocking. Ask me about Orbit CRM or try another public website."
+            )
+            return {
+                "ok": False,
+                "success": False,
+                "blocked": True,
+                "url": norm_url,
+                "message": msg,
+            }
+        facts_blurb = " ".join(facts_sample[:2])[:260]
+        msg = (
+            f"I've opened {domain_label} on your screen and analyzed {max(1, pages_count)} pages. "
+            f"{facts_blurb or built.get('summary', '')}"
+        ).strip()
+        return {
+            "ok": True,
+            "success": True,
+            "url": norm_url,
+            "product": domain_label,
+            "pages_count": pages_count,
+            "summary": built.get("summary", ""),
+            "facts": facts_sample,
+            "message": msg,
+        }
+
     def _answer_knowledge(self, question: str) -> dict[str, Any]:
         ans = answer_from_knowledge(self.product_map, question)
         self.state.questions.append(
@@ -364,6 +527,14 @@ class DemoToolExecutor:
         total_monthly_value_ngn = time_savings_ngn + revenue_leaking_ngn
 
         plans = list(self.product_map.get("plans") or [])
+        if self.product_map.get("mode") == "external" and not plans:
+            return {
+                "ok": False,
+                "message": (
+                    "No published pricing tiers were found on this website to compute an ROI estimate — "
+                    "I can highlight their plans page or bring in a specialist."
+                ),
+            }
         target_plan = (
             plans[1] if (len(plans) > 1 and team_size >= 8) else (plans[0] if plans else {})
         )
@@ -407,13 +578,18 @@ class DemoToolExecutor:
         return payload
 
     async def _request_human(self, role: str, reason: str) -> dict[str, Any]:
-        member = select_team_member(role, self.team_members, self.routing_rules)
-        cal_result = await check_free_busy_and_maybe_book_async(
-            member=member,
+        import asyncio as _asyncio
+
+        cal_result = await check_team_calendars_and_route_async(
+            role=role,
+            team_members=self.team_members,
+            routing_rules=self.routing_rules,
             prospect_email=str(self.state.prospect.get("email", "")),
             reason=reason,
             config=self.config,
         )
+        member = cal_result["member"]
+        checked_candidates = list(cal_result.get("checked_candidates") or [])
         invite_code = self.state.team_invite_code or make_team_invite_code(
             self.state.call_id, self.config
         )
@@ -430,28 +606,64 @@ class DemoToolExecutor:
             reason=reason,
             intent_score=self.state.intent_score,
             join_url=join_url,
+            checked_candidates=checked_candidates,
         )
-        slack_res = await send_slack_notification(card, config=self.config)
+        slack_res, email_res = await _asyncio.gather(
+            send_slack_notification(card, config=self.config),
+            send_email_notification(
+                to_email=str(member.get("email", "")),
+                member_name=str(member.get("name", "Specialist")),
+                role=str(member.get("role", role)),
+                prospect=self.state.prospect,
+                reason=reason,
+                join_url=join_url,
+                config=self.config,
+            ),
+        )
 
         status = (
             "notified"
             if cal_result["is_free_now"]
             else ("scheduled" if cal_result.get("booked_slot") else "calendar_unavailable")
         )
+        checked_summary = ", ".join(
+            f"{c.get('name')} ({'free' if c.get('available_now') else 'busy'})"
+            for c in checked_candidates
+        )
+        person_name = str(member.get("name", "Amaka Okafor"))
+        if cal_result["is_free_now"]:
+            msg = (
+                f"Checked {checked_summary} — {person_name} is free right now, "
+                f"so I am ringing them and sending their live call invite now."
+                if checked_summary
+                else f"Calling {person_name} ({role}) to join our live call now."
+            )
+        elif cal_result.get("booked_slot"):
+            msg = (
+                f"Checked {checked_summary} — everyone on {role} is in meetings right now, "
+                f"so I booked {person_name}'s next open slot at {cal_result['booked_slot']} and alerted the team."
+            )
+        else:
+            msg = f"Alerted {person_name} ({role}) via Team Console and Slack to join."
+
         handoff_entry = {
             "role": member.get("role", role),
             "team_member_id": member.get("id"),
-            "person": member.get("name", "Amaka Okafor"),
+            "person": person_name,
             "reason": reason,
             "status": status,
             "calendar_slot": cal_result.get("booked_slot"),
+            "calendar_mode": cal_result.get("calendar_mode", cal_result.get("mode", "mock")),
+            "checked_candidates": checked_candidates,
+            "email_delivered": bool(email_res.get("delivered")),
             "slack_card": slack_res.get("payload"),
+            "message": msg,
             "ts": datetime.now(UTC).isoformat(),
         }
         self.state.handoffs.append(handoff_entry)
         self.state.owner = {
             "id": member.get("id"),
-            "name": member.get("name"),
+            "name": person_name,
             "role": member.get("role", role),
             "email": member.get("email"),
         }

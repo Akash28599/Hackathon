@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
-from sqlmodel import col, desc, select
+from sqlmodel import col, delete, desc, select
 
 from agent.crawler.build_map import (
     build_product_map_from_crawl,
@@ -49,6 +50,20 @@ class CrawlRequest(BaseModel):
     demo_pass: str = ""
 
 
+class TeamMemberInput(BaseModel):
+    id: str | None = None
+    name: str
+    role: str = "sales"
+    email: str = ""
+    calendar_id: str = ""
+    slack_handle: str = ""
+    is_available: bool = True
+
+
+class UpdateTeamRequest(BaseModel):
+    members: list[TeamMemberInput]
+
+
 def _rt(request: Request) -> CallRuntimeManager:
     return request.app.state.runtime  # type: ignore[no-any-return]
 
@@ -85,7 +100,9 @@ async def get_setup(request: Request) -> dict[str, Any]:
                 "name": m.name,
                 "role": m.role,
                 "email": m.email,
+                "calendar_id": m.calendar_id,
                 "slack_handle": m.slack_handle,
+                "is_available": m.is_available,
             }
             for m in members
         ],
@@ -164,6 +181,104 @@ async def update_credentials(body: UpdateCredentialsRequest, request: Request) -
     }
 
 
+@router.put("/api/setup/team")
+async def update_team_members(body: UpdateTeamRequest, request: Request) -> dict[str, Any]:
+    rt = _rt(request)
+    async with rt.db.session() as db_sess:
+        existing_rows = (await db_sess.execute(select(TeamMember))).scalars().all()
+        existing_by_id = {m.id: m for m in existing_rows}
+        kept_ids: set[str] = set()
+        updated_members: list[TeamMember] = []
+
+        for item in body.members:
+            clean_name = item.name.strip()
+            if not clean_name:
+                continue
+            clean_email = (
+                item.email.strip() or f"{clean_name.lower().replace(' ', '.')}@orbitcrm.test"
+            )
+            clean_cal = item.calendar_id.strip() or clean_email
+            clean_slack = item.slack_handle.strip() or f"@{clean_name.lower().replace(' ', '.')}"
+            if item.id and item.id in existing_by_id:
+                row = existing_by_id[item.id]
+                row.name = clean_name
+                row.role = item.role.strip() or "sales"
+                row.email = clean_email
+                row.calendar_id = clean_cal
+                row.slack_handle = clean_slack
+                row.is_available = item.is_available
+                kept_ids.add(row.id)
+                updated_members.append(row)
+            else:
+                new_row = TeamMember(
+                    name=clean_name,
+                    role=item.role.strip() or "sales",
+                    email=clean_email,
+                    calendar_id=clean_cal,
+                    slack_handle=clean_slack,
+                    is_available=item.is_available,
+                )
+                db_sess.add(new_row)
+                await db_sess.flush()
+                kept_ids.add(new_row.id)
+                updated_members.append(new_row)
+
+        # Detach routing rules from deleted members and remove deleted members cleanly
+        removed_ids = {m.id for m in existing_rows if m.id not in kept_ids}
+        if removed_ids:
+            rules = (await db_sess.execute(select(RoutingRule))).scalars().all()
+            for r in rules:
+                if r.team_member_id in removed_ids:
+                    r.team_member_id = None
+            await db_sess.execute(delete(TeamMember).where(col(TeamMember.id).in_(removed_ids)))
+        await db_sess.commit()
+
+    rt.invalidate_setup_cache()
+    _, _, fresh_members, fresh_rules = await rt.load_setup_context(force_refresh=True)
+    # Sync live sessions immediately so changes apply mid-call without restart
+    for sess in rt.sessions.values():
+        sess.executor.team_members = fresh_members
+        sess.executor.routing_rules = fresh_rules
+
+    return {"ok": True, "team_members": fresh_members}
+
+
+@router.post("/api/setup/restore-orbit")
+async def restore_orbit_map(request: Request) -> dict[str, Any]:
+    rt = _rt(request)
+    async with rt.db.session() as db_sess:
+        product = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
+        if product is not None:
+            product.name = "Orbit CRM"
+            product.url = rt.settings.demo_app_url
+            product.updated_at = datetime.now(UTC)
+            current = (
+                await db_sess.execute(
+                    select(ProductMap)
+                    .where(
+                        col(ProductMap.product_id) == product.id,
+                        col(ProductMap.is_active).is_(True),
+                    )
+                    .order_by(desc(col(ProductMap.version)))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            next_ver = (current.version + 1) if current else 1
+            if current:
+                current.is_active = False
+            db_sess.add(
+                ProductMap(
+                    product_id=product.id,
+                    version=next_ver,
+                    is_active=True,
+                    map_json=ORBIT_PRODUCT_MAP,
+                )
+            )
+            await db_sess.commit()
+    rt.invalidate_setup_cache()
+    return {"ok": True, "product_map": ORBIT_PRODUCT_MAP}
+
+
 @router.put("/api/setup/routing")
 async def update_routing(body: UpdateRoutingRequest, request: Request) -> dict[str, Any]:
     rt = _rt(request)
@@ -188,8 +303,9 @@ async def update_routing(body: UpdateRoutingRequest, request: Request) -> dict[s
 @router.post("/api/setup/crawl")
 async def run_crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
     rt = _rt(request)
-    demo_user = body.demo_user or rt.settings.demo_user
-    demo_pass = body.demo_pass or rt.settings.demo_pass.get_secret_value()
+    is_orbit = urlparse(body.url).netloc == urlparse(rt.settings.demo_app_url).netloc
+    demo_user = body.demo_user or (rt.settings.demo_user if is_orbit else "")
+    demo_pass = body.demo_pass or (rt.settings.demo_pass.get_secret_value() if is_orbit else "")
 
     crawl_data = await crawl_product(
         body.url,
@@ -198,11 +314,21 @@ async def run_crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
         max_pages=10,
     )
     _, current_map, _, _ = await rt.load_setup_context()
-    curated_ids = {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
+    base_tpl = current_map if is_orbit else None
+    curated_ids = (
+        {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
+        if is_orbit
+        else set()
+    )
+    inferred_name = (
+        body.product_name
+        if (is_orbit or (body.product_name and body.product_name != "Orbit CRM"))
+        else (urlparse(body.url).netloc.replace("www.", "") or "External Product")
+    )
     new_map_json = build_product_map_from_crawl(
         crawl_data,
-        product_name=body.product_name,
-        base_template=current_map,
+        product_name=inferred_name,
+        base_template=base_tpl,
     )
     new_map_json = await enrich_product_map_descriptions(
         new_map_json, llm_router=rt.llm_router, curated_ids=curated_ids
@@ -212,6 +338,7 @@ async def run_crawl(body: CrawlRequest, request: Request) -> dict[str, Any]:
         product = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
         if product is not None:
             product.url = body.url
+            product.name = inferred_name
             current = (
                 await db_sess.execute(
                     select(ProductMap)
@@ -254,8 +381,11 @@ async def crawl_websocket(websocket: WebSocket) -> None:
         req = await websocket.receive_json()
         url = str(req.get("url") or rt.settings.demo_app_url)
         product_name = str(req.get("product_name") or "Orbit CRM")
-        demo_user = str(req.get("demo_user") or rt.settings.demo_user)
-        demo_pass = str(req.get("demo_pass") or rt.settings.demo_pass.get_secret_value())
+        is_orbit = urlparse(url).netloc == urlparse(rt.settings.demo_app_url).netloc
+        demo_user = str(req.get("demo_user") or (rt.settings.demo_user if is_orbit else ""))
+        demo_pass = str(
+            req.get("demo_pass") or (rt.settings.demo_pass.get_secret_value() if is_orbit else "")
+        )
 
         async def _on_progress(evt: dict[str, Any]) -> None:
             await websocket.send_json({"type": "crawl.progress", **evt})
@@ -268,9 +398,19 @@ async def crawl_websocket(websocket: WebSocket) -> None:
             on_progress=_on_progress,
         )
         _, current_map, _, _ = await rt.load_setup_context()
-        curated_ids = {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
+        base_tpl = current_map if is_orbit else None
+        curated_ids = (
+            {str(f.get("id", "")) for f in current_map.get("features", []) if f.get("id")}
+            if is_orbit
+            else set()
+        )
+        inferred_name = (
+            product_name
+            if (is_orbit or (product_name and product_name != "Orbit CRM"))
+            else (urlparse(url).netloc.replace("www.", "") or "External Product")
+        )
         built = build_product_map_from_crawl(
-            crawl_data, product_name=product_name, base_template=current_map
+            crawl_data, product_name=inferred_name, base_template=base_tpl
         )
         built = await enrich_product_map_descriptions(
             built, llm_router=rt.llm_router, curated_ids=curated_ids
@@ -279,6 +419,8 @@ async def crawl_websocket(websocket: WebSocket) -> None:
         async with rt.db.session() as db_sess:
             product = (await db_sess.execute(select(Product).limit(1))).scalar_one_or_none()
             if product is not None:
+                product.url = url
+                product.name = inferred_name
                 current = (
                     await db_sess.execute(
                         select(ProductMap)

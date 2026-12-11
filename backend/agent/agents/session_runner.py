@@ -136,6 +136,7 @@ class ConversationSession:
             config=self.config,
             llm_router=self.llm,
         )
+        self.executor.set_product_map_hook(self._on_product_map_updated)
         self._has_introduced = False
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._turn_seq = 0
@@ -146,6 +147,9 @@ class ConversationSession:
         self._turns_running = 0
         self._quiet_after = 0.0
 
+    def _on_product_map_updated(self, new_map: dict[str, Any]) -> None:
+        self.product_map = new_map
+
     def cancel_active_turn(self) -> None:
         """Signal any running multi-step browser walkthrough to stop immediately."""
         self._turn_seq += 1
@@ -155,43 +159,66 @@ class ConversationSession:
     async def start(self, *, start_browser: bool = True) -> dict[str, Any]:
         """Return instantly with a localized greeting while warming browser + voice in parallel."""
         product = str(self.product_map.get("product", "Orbit CRM"))
+        is_external = self.product_map.get("mode") == "external"
         prospect_name = str(self.state.prospect.get("name") or "").strip()
+        # The landing page and Setup page send placeholder names when none was typed.
+        placeholder_names = {"Lagos Prospect", "Demo Guest"}
         name_prefix = (
-            f" {prospect_name}" if prospect_name and prospect_name != "Lagos Prospect" else ""
+            f" {prospect_name}" if prospect_name and prospect_name not in placeholder_names else ""
         )
         known = bool(name_prefix)
         # Disclose the AI and the recording, then ask only for the name; the tour follows.
-        greetings = {
-            "en": (
-                f"Hello{name_prefix}, welcome! I'm MetaMate, an AI assistant for {product}. "
-                "This demo is recorded so our team can follow up. "
-                + ("Let me show you around." if known else "May I know your name?")
-            ),
-            "pcm": (
-                f"How far{name_prefix}, welcome! I be MetaMate, AI assistant for {product}. "
-                "We dey record dis demo so our team fit follow up. "
-                + ("Make I show you around." if known else "Wetin be your name?")
-            ),
-            "yo": (
-                f"Ẹ káàbọ̀{name_prefix}! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. "
-                "A ń gba àfihàn yìí sílẹ̀. " + ("Ẹ jẹ́ ká bẹ̀rẹ̀." if known else "Kí ni orúkọ yín?")
-            ),
-            "ha": (
-                f"Sannu{name_prefix}, barka da zuwa! Ni ne MetaMate, mataimakin AI na {product}. "
-                "Muna nadar wannan demo. "
-                + ("Bari mu fara." if known else "Don Allah, mene ne sunanku?")
-            ),
-            "ig": (
-                f"Nnọọ{name_prefix}! Abụ m MetaMate, onye inyeaka AI maka {product}. "
-                "Anyị na-edekọ ngosi a. " + ("Ka anyị malite." if known else "Kedu aha gị?")
-            ),
-            "hi": (
-                f"नमस्ते{name_prefix}, स्वागत है! मैं MetaMate हूँ, {product} का AI सहायक। "
-                "हम यह डेमो रिकॉर्ड कर रहे हैं। " + ("चलिए शुरू करते हैं।" if known else "आपका नाम क्या है?")
-            ),
-        }
-        lang = self.state.language
-        greeting_text = greetings.get("en" if lang in _ENGLISH_CODES else lang, greetings["en"])
+        if is_external:
+            if self.product_map.get("blocked_by_bot"):
+                greeting_text = (
+                    f"Hello{name_prefix}! I'm MetaMate, an AI product guide. This session is "
+                    f"recorded. {product} blocks automated browsing, so ask me anything from its "
+                    "public pages or give me another URL."
+                    + ("" if known else " May I know your name?")
+                )
+            else:
+                summary_snippet = str(self.product_map.get("summary") or "").strip().rstrip(".")
+                studied = f"I've just studied {product}" + (
+                    f": {summary_snippet}." if summary_snippet else "."
+                )
+                greeting_text = (
+                    f"Hello{name_prefix}! I'm MetaMate, an AI assistant. This call is recorded. "
+                    f"{studied} "
+                    + ("Let me show you around." if known else "May I know your name?")
+                )
+        else:
+            greetings = {
+                "en": (
+                    f"Hello{name_prefix}, welcome! I'm MetaMate, an AI assistant for {product}. "
+                    "This demo is recorded so our team can follow up. "
+                    + ("Let me show you around." if known else "May I know your name?")
+                ),
+                "pcm": (
+                    f"How far{name_prefix}, welcome! I be MetaMate, AI assistant for {product}. "
+                    "We dey record dis demo so our team fit follow up. "
+                    + ("Make I show you around." if known else "Wetin be your name?")
+                ),
+                "yo": (
+                    f"Ẹ káàbọ̀{name_prefix}! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. "
+                    "A ń gba àfihàn yìí sílẹ̀. " + ("Ẹ jẹ́ ká bẹ̀rẹ̀." if known else "Kí ni orúkọ yín?")
+                ),
+                "ha": (
+                    f"Sannu{name_prefix}, barka da zuwa! Ni ne MetaMate, mataimakin AI na {product}. "
+                    "Muna nadar wannan demo. "
+                    + ("Bari mu fara." if known else "Don Allah, mene ne sunanku?")
+                ),
+                "ig": (
+                    f"Nnọọ{name_prefix}! Abụ m MetaMate, onye inyeaka AI maka {product}. "
+                    "Anyị na-edekọ ngosi a. " + ("Ka anyị malite." if known else "Kedu aha gị?")
+                ),
+                "hi": (
+                    f"नमस्ते{name_prefix}, स्वागत है! मैं MetaMate हूँ, {product} का AI सहायक। "
+                    "हम यह डेमो रिकॉर्ड कर रहे हैं। "
+                    + ("चलिए शुरू करते हैं।" if known else "आपका नाम क्या है?")
+                ),
+            }
+            lang = self.state.language
+            greeting_text = greetings.get("en" if lang in _ENGLISH_CODES else lang, greetings["en"])
         self._has_introduced = True
 
         turn_entry = self.state.add_transcript_turn(
@@ -423,7 +450,10 @@ class ConversationSession:
         self._has_introduced = True
 
         # Run TTS audio synthesis and Playwright/tool execution concurrently for Karumi-speed parallel response.
-        predicted_text = result.text or self._predict_reply_from_calls(result.tool_calls)
+        raw_predicted = result.text or self._predict_reply_from_calls(result.tool_calls)
+        predicted_text = "" if self._is_meta_commentary(raw_predicted) else raw_predicted
+        if not predicted_text and result.tool_calls:
+            predicted_text = self._predict_reply_from_calls(result.tool_calls)
         target_lang = self.state.language
         target_persona = self.state.active_agent
         for tc in result.tool_calls:
@@ -441,7 +471,7 @@ class ConversationSession:
 
         async def _speak_plan_narration(narration_text: str) -> None:
             nonlocal spoken_via_plan, plan_audio_b64, plan_audio_mime, plan_turn_entry
-            clean_narr = narration_text.strip()
+            clean_narr = self._clean_agent_reply(narration_text.strip(), tool_outputs=[])
             if not clean_narr or spoken_via_plan:
                 return
             spoken_via_plan = True
@@ -501,7 +531,7 @@ class ConversationSession:
             nonlocal last_step_turn, last_step_audio_b64, last_step_audio_mime
             if self._turn_seq != my_turn:
                 return 0.0
-            clean_step = step_text.strip()
+            clean_step = self._clean_agent_reply(step_text.strip(), tool_outputs=[])
             if not clean_step:
                 return 0.0
             s_audio: str | None = None
@@ -604,6 +634,9 @@ class ConversationSession:
         if early_voice:
             # Synthesize and start voice playback FIRST, then immediately walk UI steps in sync.
             speech = await _run_tts()
+            if self._turn_seq != my_turn:
+                speech.cancel()
+                return {"reply": "", "cancelled": True}
             audio_b64, audio_mime = speech.audio_b64, speech.audio_mime
             voice_latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             reply_text = predicted_text
@@ -626,6 +659,9 @@ class ConversationSession:
         else:
             speech, exec_results = await asyncio.gather(_run_tts(), _run_tools())
             audio_b64, audio_mime = speech.audio_b64, speech.audio_mime
+
+        if self._turn_seq != my_turn:
+            return {"reply": "", "cancelled": True}
 
         tool_outputs: list[dict[str, Any]] = []
         if result.tool_calls:
@@ -695,6 +731,7 @@ class ConversationSession:
                     tool_outputs=tool_outputs,
                     language=target_lang,
                 )
+            reply_text = self._clean_agent_reply(reply_text, tool_outputs=tool_outputs)
             # Re-synthesize when the text changed, or when nothing was spoken: a walkthrough or
             # browser action that was expected to speak did not run (no browser, failed skill).
             if reply_text != predicted_text or not speech.audio_b64:
@@ -703,6 +740,9 @@ class ConversationSession:
                     reply_text, language=self.state.language, persona=self.state.active_agent
                 )
                 audio_b64, audio_mime = speech.audio_b64, speech.audio_mime
+            if self._turn_seq != my_turn:
+                speech.cancel()
+                return {"reply": "", "cancelled": True}
 
             active_speaker = "Ava" if self.state.active_agent == "ava" else "MetaMate"
             turn_entry = self.state.add_transcript_turn(
@@ -996,6 +1036,30 @@ class ConversationSession:
                     model="direct-skill",
                     latency_ms=1.0,
                 )
+
+        # Dynamically match any discovered page/feature when demonstrating external websites
+        if self.product_map.get("mode") == "external":
+            for feat in self.product_map.get("features", []) or []:
+                f_id = str(feat.get("id", ""))
+                f_name = str(feat.get("name", "")).lower()
+                f_page = str(feat.get("page", "")).strip("/").lower()
+                if f_id and (
+                    (f_page and len(f_page) > 2 and f_page in lower)
+                    or (f_name and len(f_name) > 2 and f_name in lower)
+                ):
+                    return LLMResult(
+                        text=f"Opening {feat.get('name', f_page or 'that section')} on screen now.",
+                        tool_calls=[
+                            ToolCallRequest(
+                                id="fast-nav-ext",
+                                name="show_feature",
+                                arguments={"feature_id": f_id},
+                            )
+                        ],
+                        provider="fast-nav",
+                        model="dynamic-site-map",
+                        latency_ms=1.0,
+                    )
         return None
 
     def _predict_reply_from_calls(self, tool_calls: list[Any]) -> str:
@@ -1014,8 +1078,48 @@ class ConversationSession:
         return ""
 
     @staticmethod
+    def _is_meta_commentary(text: str) -> bool:
+        """Detect internal third-person LLM reasoning/language analysis that should never be spoken."""
+        lower = text.lower().strip()
+        if not lower:
+            return False
+        if re.match(
+            r"^(?:the\s+(?:user|prospect|caller|speaker)\b|it\s+(?:looks|seems)\s+like\s+the\s+user)",
+            lower,
+        ):
+            return True
+        return bool(
+            re.search(
+                r"\b(?:"
+                r"the\s+user\s+is|the\s+prospect\s+is|"
+                r"user\s+is\s+speaking|prospect\s+is\s+speaking|"
+                r"speaking\s+(?:tamil|hindi|yoruba|hausa|igbo|pidgin)\s*\(?mixed|"
+                r"mixed\s+with\s+english|"
+                r"likely\s+asking|seems\s+to\s+be\s+asking|appears\s+to\s+be\s+asking|"
+                r"audio\s+transcription\s+(?:is|looks)|"
+                r"garbled\s+(?:speech|audio|transcript)"
+                r")\b",
+                lower,
+            )
+        )
+
+    def _clean_agent_reply(self, text: str, *, tool_outputs: list[dict[str, Any]]) -> str:
+        """Strip third-person meta-commentary so captions always contain crisp direct speech."""
+        cleaned = (text or "").strip()
+        if not cleaned or self._is_meta_commentary(cleaned):
+            if tool_outputs:
+                return self._fallback_reply_from_tools(tool_outputs)
+            return (
+                "Sorry, I didn't quite catch that — could you say that again, "
+                "or tell me which part of Orbit CRM you'd like to explore?"
+            )
+        return cleaned
+
+    @staticmethod
     def _is_deferred_text(text: str) -> bool:
         lower = text.lower().strip()
+        if ConversationSession._is_meta_commentary(lower):
+            return True
         return any(
             p in lower
             for p in (
@@ -1026,6 +1130,7 @@ class ConversationSession:
                 "checking now",
                 "one moment",
                 "the prospect is",
+                "the user is",
                 "i'll check",
                 "i will check",
                 "for that view",
@@ -1043,7 +1148,9 @@ class ConversationSession:
         if not lower:
             return True
         deferred = self._is_deferred_text(lower)
-        ran_lookup = any(o["tool"] == "answer_from_knowledge" for o in tool_outputs)
+        ran_lookup = any(
+            o["tool"] in {"answer_from_knowledge", "explore_website"} for o in tool_outputs
+        )
         ran_dynamic_ui = any(o["tool"] == "freeform_action" for o in tool_outputs)
         failed_action = any(
             isinstance(o.get("result"), dict) and o["result"].get("success") is False
@@ -1095,14 +1202,18 @@ class ConversationSession:
                 tier="fast",  # Haiku: ~0.9 s vs ~2.3 s on Sonnet, and it only rephrases tool results
             )
             if synth.text.strip():
-                return synth.text.strip()
+                return self._clean_agent_reply(synth.text.strip(), tool_outputs=tool_outputs)
         except Exception:
             pass
-        return initial_text or self._fallback_reply_from_tools(tool_outputs)
+        return self._clean_agent_reply(
+            initial_text or self._fallback_reply_from_tools(tool_outputs),
+            tool_outputs=tool_outputs,
+        )
 
     def _fallback_reply_from_tools(self, tool_outputs: list[dict[str, Any]]) -> str:
+        product = str(self.product_map.get("product") or "Orbit CRM")
         if not tool_outputs:
-            return "Tell me what you'd like to see in Orbit CRM and I'll walk you through it."
+            return f"Tell me what you'd like to see in {product} and I'll walk you through it."
         answers = [
             str(o["result"]["answer"])
             for o in tool_outputs
@@ -1165,6 +1276,8 @@ class ConversationSession:
     def _start_tour(self) -> None:
         if self._tour_task is not None or self._tour_stopped:
             return
+        if self.product_map.get("blocked_by_bot"):
+            return  # the site refuses automated browsing, so there is nothing to show
         self._tour_task = asyncio.create_task(self._run_tour())
         self._background_tasks.add(self._tour_task)
         self._tour_task.add_done_callback(self._background_tasks.discard)

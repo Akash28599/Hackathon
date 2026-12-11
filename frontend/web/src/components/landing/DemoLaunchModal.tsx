@@ -17,6 +17,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
   const [company, setCompany] = useState("");
   const [email, setEmail] = useState("");
   const [teamSize, setTeamSize] = useState("12");
+  const [targetUrl, setTargetUrl] = useState("");
   const [language, setLanguage] = useState("en-IN");
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
@@ -42,6 +43,7 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
           prospect_email: email,
           team_size: Number(teamSize) || 12,
           language,
+          target_url: targetUrl.trim(),
           start_browser: true,
         }),
       });
@@ -140,6 +142,20 @@ export function DemoLaunchModal({ open, onClose, defaultPlanNote }: DemoLaunchMo
                 className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white focus:border-[#9147FF] focus:outline-none"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#A5A2B5] mb-1">
+              Website or Product URL to Demo (optional — defaults to Orbit CRM)
+            </label>
+            <input
+              type="url"
+              data-testid="launch-target-url-input"
+              value={targetUrl}
+              onChange={(e) => setTargetUrl(e.target.value)}
+              placeholder="e.g. https://linear.app or leave blank for Orbit CRM"
+              className="w-full rounded-xl bg-[#090910] border border-white/10 px-3.5 py-2.5 text-sm text-white placeholder:text-[#A5A2B5]/50 focus:border-[#9147FF] focus:outline-none"
+            />
           </div>
 
           <div>

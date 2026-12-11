@@ -17,7 +17,12 @@ from ..config import AgentConfig, get_agent_config
 
 logger = logging.getLogger(__name__)
 
-VALID_HUMAN_ROLES = {"sales", "ba", "account_manager", "product", "operations"}
+VALID_HUMAN_ROLES = {"sales", "marketing", "ba", "account_manager", "product", "operations"}
+
+
+def _member_matches_role(member_role: str, target_role: str) -> bool:
+    tokens = {tok.strip().lower() for tok in str(member_role or "").split(",") if tok.strip()}
+    return target_role.strip().lower() in tokens
 
 
 def make_team_invite_code(call_id: str, config: AgentConfig | None = None) -> str:
@@ -37,36 +42,59 @@ def verify_team_invite_code(call_id: str, code: str, config: AgentConfig | None 
     return bool(code) and hmac.compare_digest(code.strip(), expected)
 
 
-def select_team_member(
+def select_candidates_for_role(
     role: str,
     team_members: list[dict[str, Any]],
     routing_rules: list[dict[str, Any]] | None = None,
-) -> dict[str, Any]:
-    """Route role -> team member using routing rules then role roster."""
+) -> list[dict[str, Any]]:
+    """Return ordered candidates matching a role (routing rules first, then roster)."""
     norm_role = role if role in VALID_HUMAN_ROLES else "sales"
     by_id = {str(m.get("id")): m for m in team_members}
+    ordered: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _add(m: dict[str, Any]) -> None:
+        key = str(m.get("id") or m.get("name") or "")
+        if key and key not in seen_ids:
+            seen_ids.add(key)
+            ordered.append(m)
 
     if routing_rules:
         sorted_rules = sorted(routing_rules, key=lambda r: int(r.get("priority", 1)))
         for rule in sorted_rules:
             if rule.get("role") == norm_role and rule.get("team_member_id") in by_id:
-                return by_id[str(rule["team_member_id"])]
+                _add(by_id[str(rule["team_member_id"])])
 
     for member in team_members:
-        if member.get("role") == norm_role:
-            return member
+        if _member_matches_role(str(member.get("role", "")), norm_role):
+            _add(member)
 
-    if team_members:
-        return team_members[0]
-    return {
-        "id": None,
-        "name": "Amaka Okafor",
-        "role": norm_role,
-        "email": "amaka@orbitcrm.test",
-        "calendar_id": "amaka@orbitcrm.test",
-        "slack_handle": "@amaka.okafor",
-        "is_available": True,
-    }
+    if not ordered:
+        for member in team_members:
+            _add(member)
+
+    if not ordered:
+        ordered.append(
+            {
+                "id": None,
+                "name": "Amaka Okafor",
+                "role": norm_role,
+                "email": "amaka@orbitcrm.test",
+                "calendar_id": "amaka@orbitcrm.test",
+                "slack_handle": "@amaka.okafor",
+                "is_available": True,
+            }
+        )
+    return ordered
+
+
+def select_team_member(
+    role: str,
+    team_members: list[dict[str, Any]],
+    routing_rules: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Route role -> first matching team member using routing rules then role roster."""
+    return select_candidates_for_role(role, team_members, routing_rules)[0]
 
 
 def _calendar_service(config: AgentConfig) -> Any | None:
@@ -245,6 +273,232 @@ async def check_free_busy_and_maybe_book_async(
     )
 
 
+def _member_calendar_id(member: dict[str, Any], cfg: AgentConfig) -> str:
+    cal = str(member.get("calendar_id") or "").strip()
+    if cal:
+        return cal
+    email = str(member.get("email") or "").strip()
+    if email:
+        return email
+    env_ids = [c.strip() for c in cfg.google_calendar_ids.split(",") if c.strip()]
+    return env_ids[0] if env_ids else "primary"
+
+
+def check_team_calendars_and_route(
+    *,
+    role: str,
+    team_members: list[dict[str, Any]],
+    routing_rules: list[dict[str, Any]] | None,
+    prospect_email: str,
+    reason: str,
+    config: AgentConfig | None = None,
+) -> dict[str, Any]:
+    """Check ALL matching team members' calendars (Google batch freebusy or roster) & route to first free."""
+    cfg = config or get_agent_config()
+    candidates = select_candidates_for_role(role, team_members, routing_rules)
+    now = datetime.now(UTC)
+    window_end = now + timedelta(minutes=15)
+    horizon_end = now + timedelta(hours=24)
+    lagos = ZoneInfo(cfg.prospect_timezone)
+    svc = _calendar_service(cfg)
+
+    checked: list[dict[str, Any]] = []
+    if svc is not None:
+        cal_pairs = [(m, _member_calendar_id(m, cfg)) for m in candidates]
+        live_cals = [
+            cal_id
+            for _, cal_id in cal_pairs
+            if cal_id and not cal_id.endswith(".test") and not cal_id.endswith(".example")
+        ]
+        if live_cals:
+            try:
+                fb = (
+                    svc.freebusy()
+                    .query(
+                        body={
+                            "timeMin": now.isoformat(),
+                            "timeMax": horizon_end.isoformat(),
+                            "items": [{"id": cid} for cid in dict.fromkeys(live_cals)],
+                        }
+                    )
+                    .execute()
+                )
+                cal_map = fb.get("calendars", {})
+                earliest_option: tuple[datetime, dict[str, Any], str] | None = None
+                for member, cal_id in cal_pairs:
+                    if cal_id.endswith((".test", ".example")):
+                        avail = bool(member.get("is_available", True))
+                        checked.append(
+                            {
+                                "name": member.get("name"),
+                                "role": member.get("role"),
+                                "calendar_id": cal_id,
+                                "available_now": avail,
+                                "source": "team_roster",
+                            }
+                        )
+                        if avail and not any(c["source"] == "google_calendar" for c in checked):
+                            return {
+                                "member": member,
+                                "mode": "team_roster",
+                                "calendar_mode": "team_roster",
+                                "is_free_now": True,
+                                "calendar_id": cal_id,
+                                "booked_slot": None,
+                                "checked_candidates": checked,
+                            }
+                        continue
+
+                    cal_info = cal_map.get(cal_id, {})
+                    if cal_info.get("errors"):
+                        checked.append(
+                            {
+                                "name": member.get("name"),
+                                "role": member.get("role"),
+                                "calendar_id": cal_id,
+                                "available_now": False,
+                                "source": "calendar_error",
+                            }
+                        )
+                        continue
+                    busy = list(cal_info.get("busy", []))
+                    now_busy = any(
+                        _parse_iso_dt(str(b["start"])) < window_end
+                        and _parse_iso_dt(str(b["end"])) > now
+                        for b in busy
+                        if b.get("start") and b.get("end")
+                    )
+                    checked.append(
+                        {
+                            "name": member.get("name"),
+                            "role": member.get("role"),
+                            "calendar_id": cal_id,
+                            "available_now": not now_busy,
+                            "source": "google_calendar",
+                        }
+                    )
+                    if not now_busy:
+                        return {
+                            "member": member,
+                            "mode": "google_calendar",
+                            "calendar_mode": "google_calendar",
+                            "is_free_now": True,
+                            "calendar_id": cal_id,
+                            "booked_slot": None,
+                            "checked_candidates": checked,
+                        }
+                    slot_start = _find_next_open_slot(busy, now + timedelta(minutes=15)) or (
+                        now + timedelta(hours=1)
+                    )
+                    if earliest_option is None or slot_start < earliest_option[0]:
+                        earliest_option = (slot_start, member, cal_id)
+
+                if earliest_option is not None:
+                    slot_start, chosen_member, chosen_cal = earliest_option
+                    slot_end = slot_start + timedelta(minutes=30)
+                    event_body: dict[str, Any] = {
+                        "summary": f"MetaMate Live Demo Follow-up ({chosen_member.get('name')})",
+                        "description": f"Handoff reason: {reason}"
+                        + (f"\nProspect contact: {prospect_email}" if prospect_email else ""),
+                        "start": {
+                            "dateTime": slot_start.isoformat(),
+                            "timeZone": cfg.prospect_timezone,
+                        },
+                        "end": {
+                            "dateTime": slot_end.isoformat(),
+                            "timeZone": cfg.prospect_timezone,
+                        },
+                    }
+                    if prospect_email:
+                        event_body["attendees"] = [{"email": prospect_email}]
+                    try:
+                        created = (
+                            svc.events().insert(calendarId=chosen_cal, body=event_body).execute()
+                        )
+                    except Exception:
+                        event_body.pop("attendees", None)
+                        created = (
+                            svc.events().insert(calendarId=chosen_cal, body=event_body).execute()
+                        )
+                    return {
+                        "member": chosen_member,
+                        "mode": "google_calendar",
+                        "calendar_mode": "google_calendar",
+                        "is_free_now": False,
+                        "calendar_id": chosen_cal,
+                        "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+                        "event_link": created.get("htmlLink"),
+                        "checked_candidates": checked,
+                    }
+            except Exception as exc:
+                logger.warning("Batch Google Calendar check failed (%s)", type(exc).__name__)
+
+    # Team Roster schedule fallback when Google Calendar API isn't configured for these calendars.
+    checked = []
+    chosen: dict[str, Any] | None = None
+    for member in candidates:
+        avail = bool(member.get("is_available", True))
+        checked.append(
+            {
+                "name": member.get("name"),
+                "role": member.get("role"),
+                "calendar_id": _member_calendar_id(member, cfg),
+                "available_now": avail,
+                "source": "team_roster",
+            }
+        )
+        if avail and chosen is None:
+            chosen = member
+            break
+
+    if chosen is not None:
+        return {
+            "member": chosen,
+            "mode": "mock",
+            "calendar_mode": "team_roster",
+            "is_free_now": True,
+            "calendar_id": _member_calendar_id(chosen, cfg),
+            "booked_slot": None,
+            "checked_candidates": checked,
+        }
+
+    fallback_member = candidates[0]
+    next_slot = (
+        (now + timedelta(minutes=45)).astimezone(lagos).replace(minute=30, second=0, microsecond=0)
+    )
+    return {
+        "member": fallback_member,
+        "mode": "mock",
+        "calendar_mode": "team_roster",
+        "is_free_now": False,
+        "calendar_id": _member_calendar_id(fallback_member, cfg),
+        "booked_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
+        "invite_sent_to": prospect_email or "prospect",
+        "checked_candidates": checked,
+    }
+
+
+async def check_team_calendars_and_route_async(
+    *,
+    role: str,
+    team_members: list[dict[str, Any]],
+    routing_rules: list[dict[str, Any]] | None,
+    prospect_email: str,
+    reason: str,
+    config: AgentConfig | None = None,
+) -> dict[str, Any]:
+    """Run batch multi-candidate calendar check off the async event loop."""
+    return await asyncio.to_thread(
+        check_team_calendars_and_route,
+        role=role,
+        team_members=team_members,
+        routing_rules=routing_rules,
+        prospect_email=prospect_email,
+        reason=reason,
+        config=config,
+    )
+
+
 def build_slack_card(
     *,
     call_id: str,
@@ -254,50 +508,124 @@ def build_slack_card(
     reason: str,
     intent_score: int,
     join_url: str,
+    checked_candidates: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a Slack Block Kit card payload with Join Call button."""
     prospect_label = prospect.get("name") or "Prospect"
     company = prospect.get("company") or "Unknown Company"
     team_size = prospect.get("team_size") or "Unknown"
     features_text = ", ".join(features_shown) if features_shown else "Discovery in progress"
+    checked_line = ""
+    if checked_candidates:
+        checked_line = " · ".join(
+            f"{c.get('name')}: {'Free' if c.get('available_now') else 'Busy'}"
+            for c in checked_candidates
+        )
+
+    blocks: list[dict[str, Any]] = [
+        {
+            "type": "header",
+            "text": {
+                "type": "plain_text",
+                "text": f"Incoming Call Handoff -> {member.get('name')} ({member.get('role')})",
+            },
+        },
+        {
+            "type": "section",
+            "fields": [
+                {"type": "mrkdwn", "text": f"*Prospect:*\n{prospect_label} ({company})"},
+                {"type": "mrkdwn", "text": f"*Team Size:*\n{team_size}"},
+                {"type": "mrkdwn", "text": f"*Intent Score:*\n{intent_score}/100"},
+                {"type": "mrkdwn", "text": f"*Features Seen:*\n{features_text}"},
+            ],
+        },
+        {
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": f"*Question / Reason:*\n{reason}"},
+        },
+    ]
+    if checked_line:
+        blocks.append(
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": f"*Calendars Checked:*\n{checked_line}"},
+            }
+        )
+    blocks.append(
+        {
+            "type": "actions",
+            "elements": [
+                {
+                    "type": "button",
+                    "style": "primary",
+                    "text": {"type": "plain_text", "text": "Answer & Join Live Call"},
+                    "url": join_url,
+                    "action_id": f"join_call_{call_id}",
+                }
+            ],
+        }
+    )
 
     return {
         "text": f"MetaMate Handoff: {member.get('name')} needed in live demo for {company}",
-        "blocks": [
-            {
-                "type": "header",
-                "text": {
-                    "type": "plain_text",
-                    "text": f"Live Demo Handoff -> {member.get('name')} ({member.get('role')})",
-                },
-            },
-            {
-                "type": "section",
-                "fields": [
-                    {"type": "mrkdwn", "text": f"*Prospect:*\n{prospect_label} ({company})"},
-                    {"type": "mrkdwn", "text": f"*Team Size:*\n{team_size}"},
-                    {"type": "mrkdwn", "text": f"*Intent Score:*\n{intent_score}/100"},
-                    {"type": "mrkdwn", "text": f"*Features Seen:*\n{features_text}"},
-                ],
-            },
-            {
-                "type": "section",
-                "text": {"type": "mrkdwn", "text": f"*Question / Reason:*\n{reason}"},
-            },
-            {
-                "type": "actions",
-                "elements": [
-                    {
-                        "type": "button",
-                        "style": "primary",
-                        "text": {"type": "plain_text", "text": "Join Live Call"},
-                        "url": join_url,
-                        "action_id": f"join_call_{call_id}",
-                    }
-                ],
-            },
-        ],
+        "blocks": blocks,
     }
+
+
+async def send_email_notification(
+    *,
+    to_email: str,
+    member_name: str,
+    role: str,
+    prospect: dict[str, Any],
+    reason: str,
+    join_url: str,
+    config: AgentConfig | None = None,
+) -> dict[str, Any]:
+    """Send live call-join email via Resend when RESEND_API_KEY + EMAIL_FROM are configured."""
+    cfg = config or get_agent_config()
+    api_key = cfg.resend_api_key.get_secret_value().strip()
+    sender = cfg.email_from.strip()
+    target = (to_email or "").strip()
+    if (
+        cfg.mock_mode == "on"
+        or not api_key
+        or not sender
+        or not target
+        or target.endswith((".test", ".example"))
+    ):
+        return {"delivered": False, "mode": "mock", "to": target}
+
+    company = prospect.get("company") or "Live Prospect"
+    prospect_name = prospect.get("name") or "Prospect"
+    html = (
+        f"<p>Hi {member_name},</p>"
+        f"<p>You are needed in a live <strong>MetaMate</strong> product demo call for "
+        f"<strong>{prospect_name} ({company})</strong> ({role}).</p>"
+        f"<p><strong>Reason:</strong> {reason}</p>"
+        f'<p><a href="{join_url}" style="padding:10px 18px;background:#7c3aed;color:#fff;'
+        f'border-radius:8px;text-decoration:none;font-weight:bold;">Answer & Join Live Call</a></p>'
+    )
+    try:
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            resp = await client.post(
+                "https://api.resend.com/emails",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "from": sender,
+                    "to": [target],
+                    "subject": f"MetaMate Live Call Handoff: {company} ({role})",
+                    "html": html,
+                },
+            )
+            resp.raise_for_status()
+        return {"delivered": True, "mode": "resend", "to": target}
+    except Exception as exc:
+        logger.warning("Resend email notification failed (%s)", type(exc).__name__)
+        return {"delivered": False, "mode": "mock-fallback", "to": target}
 
 
 async def send_slack_notification(
