@@ -344,3 +344,95 @@ async def test_meta_commentary_guard_multi_calendar_and_external_site_mode() -> 
         "http://127.0.0.1:8001", "http://localhost:3001"
     )
     assert priv_err is not None
+
+
+async def test_auto_code_switching_detection_and_session() -> None:
+    from agent.agents.session_runner import ConversationSession
+    from agent.config import AgentConfig
+    from agent.speech.language_router import detect_utterance_language
+    from agent.state import CallState, EventBus
+
+    assert detect_utterance_language("How far, show me the leads page abeg") == "pcm"
+    assert detect_utterance_language("Ẹ káàrọ̀, fi Deals hàn mí") == "yo"
+    assert detect_utterance_language("Biko show me leads") == "ig"
+    assert detect_utterance_language("Sannu, nuna mini leads") == "ha"
+    assert detect_utterance_language("नमस्ते, pricing क्या है?") == "hi"
+    assert detect_utterance_language("Back to English please", current_lang="pcm") == "en-NG"
+    # Neutral English questions mentioning language names must not falsely flip language
+    assert detect_utterance_language("Do you support Yoruba and Hindi?") is None
+
+    cfg = AgentConfig(mock_mode="on")
+    bus = EventBus("code-switch-1")
+    events: list[tuple[str, dict[str, object]]] = []
+
+    async def _cap(evt: str, payload: dict[str, object]) -> None:
+        events.append((evt, payload))
+
+    bus.subscribe(_cap)
+    sess = ConversationSession(
+        state=CallState(call_id="code-switch-1"),
+        bus=bus,
+        product_map=ORBIT_PRODUCT_MAP,
+        config=cfg,
+        enable_tts_audio=False,
+    )
+    res = await sess.handle_prospect_message("Abeg show me leads now")
+    assert res["language"] == "pcm"
+    assert sess.state.language == "pcm"
+    assert any(evt == "language.switched" for evt, _ in events)
+
+
+async def test_self_healing_skill_selector_recovery() -> None:
+    from playwright.async_api import async_playwright
+
+    from agent.browser.skills import execute_feature_skill
+
+    feature: dict[str, object] = {
+        "id": "add_lead",
+        "name": "Add a New Lead",
+        "page": "/leads",
+        "safe": True,
+        "steps": [
+            {
+                "action": "click",
+                "target": {"testid": "new-lead-btn"},
+                "say": "Opening the New Lead modal",
+            }
+        ],
+    }
+    repaired_events: list[dict[str, object]] = []
+
+    async def _on_repaired(info: dict[str, object]) -> None:
+        repaired_events.append(info)
+
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch(headless=True)
+        page = await browser.new_page()
+        await page.set_content(
+            """
+            <main>
+              <button data-testid="delete-all-leads-btn">Delete All Leads</button>
+              <button data-testid="create-prospect-btn" onclick="this.setAttribute('data-clicked','yes')">
+                New Lead
+              </button>
+            </main>
+            """
+        )
+        res = await execute_feature_skill(
+            page,
+            feature,
+            base_url="about:blank",
+            on_repaired=_on_repaired,
+        )
+        clicked = await page.get_by_test_id("create-prospect-btn").get_attribute("data-clicked")
+        await browser.close()
+
+    assert res.success is True
+    assert res.repaired is True
+    assert clicked == "yes"
+    assert len(res.healed_steps) == 1
+    assert res.healed_steps[0]["new_target"] == {"testid": "create-prospect-btn"}
+    assert len(repaired_events) == 1
+    steps_list = feature["steps"]
+    assert isinstance(steps_list, list)
+    assert steps_list[0]["target"] == {"testid": "create-prospect-btn"}

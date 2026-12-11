@@ -60,6 +60,10 @@ export default function CallRoomPage() {
   const micActiveRef = useRef(false);
   const abortControllerRef = useRef<AbortController | null>(null);
   const turnSeqRef = useRef(0);
+  const languageRef = useRef(language);
+  useEffect(() => {
+    languageRef.current = language;
+  }, [language]);
 
   const pushTrace = useCallback(
     (kind: BrainTraceItem["kind"], label: string, detail: string) => {
@@ -161,6 +165,11 @@ export default function CallRoomPage() {
       pushTrace("coach", "Microphone Blocked", "Allow microphone access in your browser."),
     setOrbState,
   });
+
+  const restartForLanguageRef = useRef(restartForLanguage);
+  useEffect(() => {
+    restartForLanguageRef.current = restartForLanguage;
+  }, [restartForLanguage]);
 
   // Initial load + team-join notification if arriving as human specialist
   useEffect(() => {
@@ -336,8 +345,22 @@ export default function CallRoomPage() {
           pushTrace("switch", "Agent Handoff", `Switched active speaker to ${agent}`);
         } else if (msg.type === "language.switched") {
           const code = String(data.code || "en-NG");
+          const prev = languageRef.current;
           setLanguage(code);
-          pushTrace("switch", "Language Switch", `Active language: ${String(data.label || code)}`);
+          const autoLabel = data.auto_detected ? "Auto-switched language" : "Language Switch";
+          pushTrace("switch", autoLabel, `Active language: ${String(data.label || code)}`);
+          const sttBucket = (c: string) =>
+            c === "yo" || c === "ha" || c === "ig" ? "spitch" : c === "hi" ? "hi" : c === "en-IN" ? "en-IN" : "multi";
+          if (data.auto_detected && sttBucket(prev) !== sttBucket(code)) {
+            restartForLanguageRef.current(code);
+          }
+        } else if (msg.type === "skill.repaired") {
+          const label = String(data.element_text || "live control");
+          pushTrace(
+            "switch",
+            `Self-Healed: ${String(data.name || data.feature_id || "Skill")}`,
+            `${String(data.caption || "Step")} -> recovered "${label}"`
+          );
         } else if (msg.type === "roi.overlay") {
           setViewMode("demo");
           setRoiCard(data as unknown as RoiOverlay);

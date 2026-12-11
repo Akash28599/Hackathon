@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import clear_highlight, highlight_locator, type_human_text
@@ -74,6 +74,8 @@ class SkillResult(BaseModel):
     message: str
     blocked: bool = False
     keep_highlight: bool = False
+    repaired: bool = False
+    healed_steps: list[dict[str, Any]] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -109,19 +111,116 @@ async def _wait_with_cancel(
             await on_frame()
 
 
+async def _run_target_step(
+    page: Any,
+    *,
+    feature_id: str,
+    feature: dict[str, Any],
+    step: dict[str, Any],
+    target: dict[str, Any],
+    action: str,
+    caption: str,
+    val: str,
+    current_path: str,
+    steps_run: int,
+    steps_count: int,
+    accent_hex: str,
+    wait_timeout: int,
+    multi_step_sync: bool,
+    speak_step_once: Callable[[], Awaitable[float]] | None,
+    on_frame: FrameHook | None,
+    is_cancelled: CancelCheck | None,
+) -> SkillResult | None:
+    """Resolve locator, highlight, synchronize voice, perform interaction, and verify DOM transition."""
+    loc = _resolve_locator(page, target)
+    await loc.wait_for(state="visible", timeout=wait_timeout)
+    hold_before = 150 if multi_step_sync else (340 if steps_count > 1 else 220)
+    await highlight_locator(page, loc, caption, accent_hex=accent_hex, hold_ms=hold_before)
+    if on_frame is not None:
+        await on_frame()
+
+    spoken_sec = 0.0
+    step_t0 = time.monotonic()
+    if speak_step_once is not None:
+        spoken_sec = await speak_step_once()
+        step_t0 = time.monotonic()
+
+    if is_cancelled and is_cancelled():
+        await clear_highlight(page)
+        return SkillResult(
+            success=True,
+            feature_id=feature_id,
+            steps_run=steps_run,
+            current_page=urlparse(page.url).path or current_path,
+            message="Stopped walkthrough when you interrupted.",
+        )
+
+    if action == "fill":
+        await type_human_text(page, loc, val, delay_ms=36 if multi_step_sync else 18)
+    elif action == "select":
+        await loc.select_option(val)
+    else:
+        if multi_step_sync:
+            await asyncio.sleep(0.32)
+        await loc.click(timeout=5000)
+
+    if on_frame is not None:
+        await on_frame()
+
+    if multi_step_sync and spoken_sec > 0:
+        remaining = spoken_sec - (time.monotonic() - step_t0)
+        if remaining > 0.15:
+            kept_going = await _wait_with_cancel(
+                min(remaining, 4.2),
+                is_cancelled=is_cancelled,
+                on_frame=on_frame,
+            )
+            if not kept_going:
+                await clear_highlight(page)
+                return SkillResult(
+                    success=True,
+                    feature_id=feature_id,
+                    steps_run=steps_run + 1,
+                    current_page=urlparse(page.url).path or current_path,
+                    message="Paused walkthrough for your next question.",
+                )
+    await clear_highlight(page)
+    if on_frame is not None:
+        await on_frame()
+
+    expected_path = step.get("expect_path")
+    if not expected_path and action == "click":
+        testid = str(target.get("testid") or "")
+        if testid.startswith("nav-") and feature.get("page"):
+            expected_path = str(feature["page"])
+
+    if expected_path:
+        await page.wait_for_url(f"**{expected_path}**", timeout=4000)
+        await page.wait_for_timeout(160)
+    elif step.get("expect_testid"):
+        await page.get_by_test_id(str(step["expect_testid"])).first.wait_for(
+            state="visible", timeout=4000
+        )
+    else:
+        await page.wait_for_timeout(140)
+    return None
+
+
 async def execute_feature_skill(
     page: Any,
     feature: dict[str, Any],
     *,
     base_url: str,
     accent_hex: str = "#7C3AED",
+    llm_router: Any = None,
     on_step: StepEventHook | None = None,
     on_frame: FrameHook | None = None,
     on_auth_retry: Callable[[], Awaitable[bool]] | None = None,
     on_step_speak: StepSpeakHook | None = None,
+    on_repaired: StepEventHook | None = None,
     is_cancelled: CancelCheck | None = None,
 ) -> SkillResult:
-    """Execute a product-map feature's steps with highlight, verification, voice sync, and guardrail."""
+    """Execute a feature skill with highlight, verification, voice sync, guardrails, and self-healing."""
     feature_id = str(feature.get("id", "unknown"))
     feature_safe = bool(feature.get("safe", False))
     steps: list[dict[str, Any]] = list(feature.get("steps") or [])
@@ -140,6 +239,7 @@ async def execute_feature_skill(
         )
 
     steps_run = 0
+    healed_steps: list[dict[str, Any]] = []
     # Fallback direct navigation if a feature declares a page without explicit steps
     if not steps and feature.get("page"):
         target_path = str(feature["page"])
@@ -200,9 +300,28 @@ async def execute_feature_skill(
         if on_step:
             await on_step({"step": idx, "total": len(steps), "action": action, "caption": caption})
 
+        step_spoken_already = False
+
+        async def _speak_once(
+            _idx: int = idx,
+            _action: str = action,
+            _caption: str = caption,
+            _val: str = val,
+        ) -> float:
+            nonlocal spoken_idx, step_spoken_already
+            if step_spoken_already or not multi_step_sync or on_step_speak is None:
+                return 0.0
+            step_spoken_already = True
+            spoken_idx += 1
+            remaining_steps = len(steps) - _idx + 1
+            guidance = _format_step_guidance(
+                _action, _caption, _val, spoken_idx, spoken_idx + remaining_steps - 1
+            )
+            return await on_step_speak(guidance)
+
         succeeded = False
         last_err: str | None = None
-        for _attempt in range(2):
+        for attempt in range(2):
             try:
                 if action == "goto":
                     path = str(target.get("path") or feature.get("page") or "/")
@@ -219,91 +338,89 @@ async def execute_feature_skill(
                         )
                     await page.goto(full_url, wait_until="domcontentloaded", timeout=10000)
                 else:
-                    loc = _resolve_locator(page, target)
-                    await loc.wait_for(state="visible", timeout=5000)
-                    hold_before = 150 if multi_step_sync else (340 if len(steps) > 1 else 220)
-                    await highlight_locator(
-                        page, loc, caption, accent_hex=accent_hex, hold_ms=hold_before
+                    early_res = await _run_target_step(
+                        page,
+                        feature_id=feature_id,
+                        feature=feature,
+                        step=step,
+                        target=target,
+                        action=action,
+                        caption=caption,
+                        val=val,
+                        current_path=current_path,
+                        steps_run=steps_run,
+                        steps_count=len(steps),
+                        accent_hex=accent_hex,
+                        wait_timeout=3200 if attempt == 0 else 1800,
+                        multi_step_sync=multi_step_sync,
+                        speak_step_once=_speak_once if multi_step_sync else None,
+                        on_frame=on_frame,
+                        is_cancelled=is_cancelled,
                     )
-                    if on_frame is not None:
-                        await on_frame()
-
-                    spoken_sec = 0.0
-                    step_t0 = time.monotonic()
-                    if multi_step_sync and on_step_speak is not None:
-                        spoken_idx += 1
-                        remaining_steps = len(steps) - idx + 1
-                        guidance = _format_step_guidance(
-                            action, caption, val, spoken_idx, spoken_idx + remaining_steps - 1
-                        )
-                        spoken_sec = await on_step_speak(guidance)
-                        step_t0 = time.monotonic()
-
-                    if is_cancelled and is_cancelled():
-                        await clear_highlight(page)
-                        return SkillResult(
-                            success=True,
-                            feature_id=feature_id,
-                            steps_run=steps_run,
-                            current_page=urlparse(page.url).path or current_path,
-                            message="Stopped walkthrough when you interrupted.",
-                        )
-
-                    if action == "fill":
-                        await type_human_text(
-                            page, loc, val, delay_ms=36 if multi_step_sync else 18
-                        )
-                    elif action == "select":
-                        await loc.select_option(val)
-                    else:
-                        if multi_step_sync:
-                            await asyncio.sleep(0.32)
-                        await loc.click(timeout=5000)
-
-                    if on_frame is not None:
-                        await on_frame()
-
-                    if multi_step_sync and spoken_sec > 0:
-                        remaining = spoken_sec - (time.monotonic() - step_t0)
-                        if remaining > 0.15:
-                            kept_going = await _wait_with_cancel(
-                                min(remaining, 4.2),
-                                is_cancelled=is_cancelled,
-                                on_frame=on_frame,
-                            )
-                            if not kept_going:
-                                await clear_highlight(page)
-                                return SkillResult(
-                                    success=True,
-                                    feature_id=feature_id,
-                                    steps_run=steps_run + 1,
-                                    current_page=urlparse(page.url).path or current_path,
-                                    message="Paused walkthrough for your next question.",
-                                )
-                    await clear_highlight(page)
-                    if on_frame is not None:
-                        await on_frame()
-
-                expected_path = step.get("expect_path")
-                if not expected_path and action == "click":
-                    testid = str(target.get("testid") or "")
-                    if testid.startswith("nav-") and feature.get("page"):
-                        expected_path = str(feature["page"])
-
-                if expected_path:
-                    await page.wait_for_url(f"**{expected_path}**", timeout=4000)
-                    await page.wait_for_timeout(160)
-                elif step.get("expect_testid"):
-                    await page.get_by_test_id(str(step["expect_testid"])).first.wait_for(
-                        state="visible", timeout=4000
-                    )
-                else:
-                    await page.wait_for_timeout(140)
+                    if early_res is not None:
+                        return early_res
                 succeeded = True
                 break
             except Exception as exc:
                 last_err = f"{type(exc).__name__}: {str(exc).splitlines()[0]}"
                 await clear_highlight(page)
+
+        if not succeeded and action != "goto":
+            # Self-healing recovery: scan live DOM elements safely and update the broken selector in-place.
+            try:
+                from .dynamic_planner import resolve_broken_skill_step
+
+                repaired_pick = await resolve_broken_skill_step(
+                    page,
+                    caption=caption,
+                    action=action,
+                    failed_target=target,
+                    current_page=current_path,
+                    llm_router=llm_router,
+                )
+                if repaired_pick is not None:
+                    new_target = dict(repaired_pick["target"])
+                    picked_el = dict(repaired_pick["element"])
+                    early_res = await _run_target_step(
+                        page,
+                        feature_id=feature_id,
+                        feature=feature,
+                        step=step,
+                        target=new_target,
+                        action=action,
+                        caption=caption,
+                        val=val,
+                        current_path=current_path,
+                        steps_run=steps_run,
+                        steps_count=len(steps),
+                        accent_hex=accent_hex,
+                        wait_timeout=3200,
+                        multi_step_sync=multi_step_sync,
+                        speak_step_once=_speak_once if multi_step_sync else None,
+                        on_frame=on_frame,
+                        is_cancelled=is_cancelled,
+                    )
+                    if early_res is not None:
+                        return early_res
+                    step["target"] = new_target
+                    repair_info = {
+                        "step": idx,
+                        "caption": caption,
+                        "old_target": target,
+                        "new_target": new_target,
+                        "element_text": str(
+                            picked_el.get("text")
+                            or picked_el.get("aria")
+                            or picked_el.get("testid")
+                            or ""
+                        ),
+                    }
+                    healed_steps.append(repair_info)
+                    if on_repaired is not None:
+                        await on_repaired(repair_info)
+                    succeeded = True
+            except Exception as heal_exc:
+                last_err = f"{last_err or ''} | heal={type(heal_exc).__name__}".strip(" |")
 
         if not succeeded:
             # Polite recovery: attempt direct URL navigation to the feature's page if specified.
@@ -323,6 +440,8 @@ async def execute_feature_skill(
                             feature_id=feature_id,
                             steps_run=steps_run,
                             current_page=current_path,
+                            repaired=bool(healed_steps),
+                            healed_steps=healed_steps,
                             message=(
                                 "That button took a moment to respond, so I navigated directly to the page."
                             ),
@@ -334,6 +453,8 @@ async def execute_feature_skill(
                 feature_id=feature_id,
                 steps_run=steps_run,
                 current_page=urlparse(page.url).path,
+                repaired=bool(healed_steps),
+                healed_steps=healed_steps,
                 message="That screen did not load cleanly — let me try another view or bring in a teammate.",
                 error=last_err,
             )
@@ -356,10 +477,13 @@ async def execute_feature_skill(
                 message="The demo workspace session expired and redirected to login.",
                 error="Unauthenticated at /login",
             )
+    repair_note = f" (self-healed {len(healed_steps)} UI selector)" if healed_steps else ""
     return SkillResult(
         success=True,
         feature_id=feature_id,
         steps_run=steps_run,
         current_page=current_path,
-        message=f"Demonstrated {feature.get('name', feature_id)} live on {current_path}.",
+        repaired=bool(healed_steps),
+        healed_steps=healed_steps,
+        message=f"Demonstrated {feature.get('name', feature_id)} live on {current_path}{repair_note}.",
     )

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from ..config import AgentConfig, get_agent_config
@@ -35,6 +36,87 @@ SUPPORTED_LANGUAGES: dict[str, dict[str, Any]] = {
     "ig": {"label": "Igbo", "short": "IG", "provider": "spitch", "beta": True},
     "hi": {"label": "Hindi", "short": "HI", "provider": "sarvam", "beta": True},
 }
+
+LANGUAGE_LABELS: dict[str, str] = {
+    code: str(meta["label"]) for code, meta in SUPPORTED_LANGUAGES.items()
+}
+
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+_YORUBA_CHARS_RE = re.compile(r"[ẹọṣẸỌṢńŃ]|gbọ́|káàrọ̀|báwo")
+_IGBO_CHARS_RE = re.compile(r"[ịụṅỊỤṄ]")
+_HAUSA_CHARS_RE = re.compile(r"[ɓɗƙƴƁƊƘƳ]")
+
+_LANGUAGE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "hi",
+        re.compile(
+            r"\b(?:namaste|namaskar|kaise\s+hai|kya\s+hai|kitna\s+hai|batao|dikhao|samjhao|kripya|chahiye|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?)\s+hindi)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "yo",
+        re.compile(
+            r"\b(?:bawo\s+ni|e\s+kaaro|e\s+kaabo|se\s+o\s+le|mo\s+fe|fi\s+han\s+mi|jowo|odabo|o\s+se|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|n[ií])\s+yor[uù]b[aá])\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ig",
+        re.compile(
+            r"\b(?:kedu|ndewo|biko|daalu|nnoo|imela|gosi\s+m|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|asụsụ)\s+igbo)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "ha",
+        re.compile(
+            r"\b(?:sannu|ina\s+kwana|yaya\s+aiki|barka\s+da|nagode|nuna\s+mini|don\s+allah|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?|a)\s+hausa)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "pcm",
+        re.compile(
+            r"\b(?:abeg|wetin|how\s+far|no\s+wahala|dey\s+work|na\s+how\s+much|make\s+i|make\s+we|wan\s+see|wan\s+check|sharp\s+sharp|una|dis\s+app|(?:in|for|to|speak|reply|talk|switch(?:\s+to)?)\s+pidgin)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    ("en-IN", re.compile(r"\b(?:indian\s+english|switch\s+to\s+en-in)\b", re.IGNORECASE)),
+    (
+        "en-NG",
+        re.compile(
+            r"\b(?:back\s+to\s+english|speak\s+english|in\s+english|nigerian\s+english)\b",
+            re.IGNORECASE,
+        ),
+    ),
+)
+
+
+def detect_utterance_language(text: str, *, current_lang: str = "en-NG") -> str | None:
+    """Detect code-switching in an utterance without dropdown interaction; None if unchanged."""
+    clean = text.strip()
+    if not clean:
+        return None
+
+    detected: str | None = None
+    if _DEVANAGARI_RE.search(clean):
+        detected = "hi"
+    elif _YORUBA_CHARS_RE.search(clean):
+        detected = "yo"
+    elif _IGBO_CHARS_RE.search(clean):
+        detected = "ig"
+    elif _HAUSA_CHARS_RE.search(clean):
+        detected = "ha"
+    else:
+        for code, pat in _LANGUAGE_PATTERNS:
+            if pat.search(clean):
+                detected = code
+                break
+
+    if not detected or detected == current_lang:
+        return None
+    return detected
 
 
 def build_speech_engines(

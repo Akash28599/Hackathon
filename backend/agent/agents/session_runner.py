@@ -13,6 +13,7 @@ from ..browser.controller import BrowserController
 from ..browser.locate import get_visible_page_text
 from ..config import AgentConfig, get_agent_config
 from ..llm import LLMResult, LLMRouter, ToolCallRequest
+from ..speech.language_router import LANGUAGE_LABELS, detect_utterance_language
 from ..speech.tts_synthesize import synthesize_speech_b64
 from ..state import CallState, EventBus
 from ..tools.demo_tools import TOOL_SCHEMAS, DemoToolExecutor, openai_tool_definitions
@@ -264,10 +265,19 @@ class ConversationSession:
         if not history:
             history = [{"role": "user", "content": text}]
 
+        prev_lang = self.state.language
+        auto_lang = detect_utterance_language(text, current_lang=prev_lang)
+
         hint_for_turn = self.state.coach_hint if self._has_introduced else ""
         if self._has_introduced and "recording" not in hint_for_turn.lower():
             hint_for_turn = (
                 f"{hint_for_turn} (Already introduced; answer directly without re-asking recording consent.)"
+            ).strip()
+        if auto_lang:
+            lang_label = LANGUAGE_LABELS.get(auto_lang, auto_lang)
+            hint_for_turn = (
+                f"{hint_for_turn} (The prospect just code-switched to {lang_label} [{auto_lang}]. "
+                f"Reply naturally in {lang_label} matching their switch while keeping Orbit CRM feature names exact.)"
             ).strip()
 
         system_prompt = (
@@ -276,7 +286,11 @@ class ConversationSession:
             else build_metamate_system_prompt(self.product_map, coach_hint=hint_for_turn)
         )
 
-        fast_nav = self._maybe_fast_nav_result(text) if self._has_introduced else None
+        fast_nav = (
+            self._maybe_fast_nav_result(text)
+            if self._has_introduced and auto_lang is None
+            else None
+        )
         if fast_nav is not None:
             result = fast_nav
         else:
@@ -297,7 +311,7 @@ class ConversationSession:
                 mock_context={
                     "user_text": text,
                     "agent_role": self.state.active_agent,
-                    "language": self.state.language,
+                    "language": prev_lang,
                     "prospect": self.state.prospect,
                     "has_introduced": self._has_introduced,
                     "product_map": self.product_map,
@@ -307,7 +321,7 @@ class ConversationSession:
                 result = self.llm.mock.generate_turn(
                     user_text=text,
                     agent_role=self.state.active_agent,
-                    language=self.state.language,
+                    language=prev_lang,
                     prospect=self.state.prospect,
                     has_introduced=self._has_introduced,
                     product_map=self.product_map,
@@ -319,7 +333,19 @@ class ConversationSession:
         predicted_text = "" if self._is_meta_commentary(raw_predicted) else raw_predicted
         if not predicted_text and result.tool_calls:
             predicted_text = self._predict_reply_from_calls(result.tool_calls)
-        target_lang = self.state.language
+        target_lang = auto_lang or self.state.language
+        has_explicit_set_lang = any(tc.name == "set_language" for tc in result.tool_calls)
+        if auto_lang and not has_explicit_set_lang:
+            self.state.language = auto_lang
+            self.state.prospect["language"] = auto_lang
+            await self.bus.emit(
+                "language.switched",
+                {
+                    "code": auto_lang,
+                    "label": LANGUAGE_LABELS.get(auto_lang, auto_lang),
+                    "auto_detected": True,
+                },
+            )
         target_persona = self.state.active_agent
         for tc in result.tool_calls:
             if tc.name == "set_language" and tc.arguments.get("code"):

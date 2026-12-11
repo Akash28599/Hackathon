@@ -231,8 +231,10 @@ class BrowserController:
         feature: dict[str, Any],
         *,
         accent_hex: str = "#9147FF",
+        llm_router: Any = None,
         on_step: Any | None = None,
         on_step_speak: Any | None = None,
+        on_repaired: Any | None = None,
         is_cancelled: Any | None = None,
     ) -> SkillResult:
         """Execute a feature skill inside the shared Chromium page."""
@@ -254,10 +256,12 @@ class BrowserController:
             feature,
             base_url=self.base_url,
             accent_hex=accent_hex,
+            llm_router=llm_router,
             on_step=on_step,
             on_frame=self.capture_snapshot_b64,
             on_auth_retry=self._pre_login,
             on_step_speak=on_step_speak,
+            on_repaired=on_repaired,
             is_cancelled=is_cancelled,
         )
         if result.current_page:

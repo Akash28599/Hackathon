@@ -573,3 +573,82 @@ async def execute_dynamic_goal(
         keep_highlight=last_action == "highlight",
         message=last_summary or f"Completed workflow on {cur_path}: {', '.join(history_notes)}.",
     )
+
+
+async def resolve_broken_skill_step(
+    page: Any,
+    *,
+    caption: str,
+    action: str,
+    failed_target: dict[str, Any],
+    current_page: str,
+    llm_router: LLMRouter | None = None,
+) -> dict[str, Any] | None:
+    """Self-heal a broken skill selector by finding a safe matching live DOM element."""
+    elements = await list_interactive_elements(page)
+    if not elements:
+        return None
+
+    safe_elements: list[dict[str, Any]] = []
+    for el in elements:
+        label = " ".join(
+            str(el.get(k) or "").strip() for k in ("text", "aria", "testid") if el.get(k)
+        )
+        if check_action_allowed(label, safe=False, require_label=True).allowed:
+            safe_elements.append(el)
+    if not safe_elements:
+        return None
+
+    if action == "fill":
+        preferred = [e for e in safe_elements if e.get("tag") in {"input", "textarea"}]
+    elif action == "select":
+        preferred = [e for e in safe_elements if e.get("tag") == "select"]
+    else:
+        preferred = [e for e in safe_elements if e.get("tag") in {"button", "a"}]
+    pool = preferred or safe_elements
+
+    query_parts = [
+        caption,
+        str(failed_target.get("text") or ""),
+        str(failed_target.get("name") or ""),
+        str(failed_target.get("testid") or "").replace("-", " ").replace("_", " "),
+    ]
+    query = " ".join(p.strip() for p in query_parts if p and p.strip())
+
+    best = score_best_element(pool, query, current_page)
+    providers = llm_router.config.available_llm_providers() if llm_router else ["mock"]
+    if best is None and llm_router is not None and providers and providers[0] != "mock":
+        visible_text = await get_visible_page_text(page)
+        plan = await _plan_ui_steps(
+            goal=f"Find the single UI control matching: {query}",
+            current_page=current_page,
+            elements=pool,
+            visible_text=visible_text,
+            known_pages=[],
+            llm_router=llm_router,
+            history_notes=[f"Selector failed cleanly: {failed_target}"],
+        )
+        if plan.steps:
+            chosen = plan.steps[0]
+            by_idx = {int(el["index"]): el for el in pool}
+            if chosen.element_index is not None and chosen.element_index in by_idx:
+                best = by_idx[chosen.element_index]
+
+    if best is None:
+        return None
+
+    if best.get("testid"):
+        new_target: dict[str, Any] = {"testid": str(best["testid"])}
+    elif best.get("text"):
+        new_target = {"text": str(best["text"])}
+    elif best.get("aria"):
+        role_guess = (
+            "button"
+            if best.get("tag") == "button"
+            else ("combobox" if best.get("tag") == "select" else "textbox")
+        )
+        new_target = {"role": role_guess, "name": str(best["aria"])}
+    else:
+        return None
+
+    return {"target": new_target, "element": best}

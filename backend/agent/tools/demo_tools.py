@@ -15,6 +15,7 @@ from ..browser.controller import BrowserController
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
+from ..speech.language_router import LANGUAGE_LABELS
 from ..state import CallState, EventBus
 from .handoff import (
     build_slack_card,
@@ -250,12 +251,20 @@ class DemoToolExecutor:
         async def _on_step(step_info: dict[str, Any]) -> None:
             await self.bus.emit("skill.step", {"feature_id": feat["id"], **step_info})
 
+        async def _on_repaired(repair_info: dict[str, Any]) -> None:
+            await self.bus.emit(
+                "skill.repaired",
+                {"feature_id": feat["id"], "name": feat.get("name"), **repair_info},
+            )
+
         if self.browser is not None:
             result = await self.browser.show_feature(
                 feat,
                 accent_hex=accent,
+                llm_router=self.llm_router,
                 on_step=_on_step,
                 on_step_speak=self._step_speak_hook,
+                on_repaired=_on_repaired,
                 is_cancelled=self._cancel_check,
             )
             if result.blocked:
@@ -670,18 +679,9 @@ class DemoToolExecutor:
 
     async def _set_language(self, code: str) -> dict[str, Any]:
         norm = code.strip()
-        labels = {
-            "en-NG": "Nigerian English",
-            "en-IN": "Indian English",
-            "pcm": "Nigerian Pidgin",
-            "yo": "Yorùbá",
-            "ha": "Hausa",
-            "ig": "Igbo",
-            "hi": "Hindi",
-        }
         self.state.language = norm
         self.state.prospect["language"] = norm
-        payload = {"code": norm, "label": labels.get(norm, norm)}
+        payload = {"code": norm, "label": LANGUAGE_LABELS.get(norm, norm)}
         await self.bus.emit("language.switched", payload)
         return payload
 
