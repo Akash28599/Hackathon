@@ -114,6 +114,7 @@ export default function CallRoomPage() {
   const {
     voiceOn,
     setVoiceOn,
+    syncVoiceGender,
     audioBlocked,
     audioRef,
     latestVoiceRef,
@@ -229,6 +230,7 @@ export default function CallRoomPage() {
       latest_frame_b64: string | null;
       latest_audio_b64?: string | null;
       latest_audio_mime?: string;
+      greeting_audio_pending?: boolean;
     }>(`/api/calls/${callId}`)
       .then((data) => {
         if (!active) return;
@@ -247,6 +249,7 @@ export default function CallRoomPage() {
         setMode(callRec.mode);
         setLanguage(callRec.language || "en-IN");
         if (callRec.voice_gender === "male" || callRec.voice_gender === "female") {
+          syncVoiceGender(callRec.voice_gender);
           setVoiceGender(callRec.voice_gender);
         }
         if (callRec.team_language) setTeamLanguage(callRec.team_language);
@@ -288,7 +291,8 @@ export default function CallRoomPage() {
           .find((t) => t.role === "metamate" || t.role === "ava" || t.role === "interpreter");
         if (
           lastAgent &&
-          isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience)
+          isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience) &&
+          (Boolean(data.latest_audio_b64) || !data.greeting_audio_pending)
         ) {
           const turnKey = `${lastAgent.ts || ""}:${lastAgent.text}`;
           playVoice(
@@ -386,6 +390,7 @@ export default function CallRoomPage() {
           const st = (data.state as Record<string, unknown>) ?? {};
           if (typeof st.language === "string") setLanguage(st.language);
           if (st.voice_gender === "male" || st.voice_gender === "female") {
+            syncVoiceGender(st.voice_gender);
             setVoiceGender(st.voice_gender);
           }
           if (typeof st.team_language === "string") setTeamLanguage(st.team_language);
@@ -422,7 +427,8 @@ export default function CallRoomPage() {
               .find((t) => t.role === "metamate" || t.role === "ava" || t.role === "interpreter");
             if (
               lastAgent &&
-              isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience)
+              isAudienceAllowed(participantRole, latestAudioAud ?? lastAgent.audience) &&
+              (typeof data.latest_audio_b64 === "string" || !data.greeting_audio_pending)
             ) {
               const turnKey = `${lastAgent.ts || ""}:${lastAgent.text}`;
               playVoice(
@@ -488,6 +494,7 @@ export default function CallRoomPage() {
           );
         } else if (msg.type === "voice.switched") {
           const g = String(data.gender || "female").toLowerCase() === "male" ? "male" : "female";
+          syncVoiceGender(g);
           setVoiceGender(g);
           pushTrace("switch", "Voice Switch", `Active voice: ${String(data.label || g)}`);
         } else if (msg.type === "interpreter.started") {
@@ -653,7 +660,7 @@ export default function CallRoomPage() {
       wsRef.current = null;
       ws?.close();
     };
-  }, [appendTranscriptTurn, callId, participantRole, playChunk, playVoice, pushTrace]);
+  }, [appendTranscriptTurn, callId, participantRole, playChunk, playVoice, pushTrace, syncVoiceGender]);
 
   // Live recording elapsed timer (00:00)
   useEffect(() => {
@@ -712,6 +719,7 @@ export default function CallRoomPage() {
   }
 
   function switchVoice(gender: "female" | "male") {
+    syncVoiceGender(gender);
     setVoiceGender(gender);
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: "voice.set", gender }));

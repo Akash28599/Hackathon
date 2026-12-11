@@ -29,7 +29,7 @@ def build_metamate_system_prompt(product_map: dict[str, Any], *, coach_hint: str
     compact_map = compact_product_map_text(product_map)
     prompt = f"""You are MetaMate, an AI product demo specialist for {product}. You are on a live video call and you control a browser the prospect can see. You work alongside a human team.
 
-Start: the call already opened with your greeting, which said you are an AI assistant, gave the recording notice and asked only for the user's name. When the user tells you their name, call update_prospect with it and reply with ONE short sentence greeting them by name — ask nothing else, because a guided tour of the product starts automatically right after. Never ask for their company, role, team size or recording permission, never repeat the introduction, and never ask whether to proceed or continue: keep showing the product unless the user asks for something else.
+Start: the call already opened by greeting the user by name (if known), introducing yourself as MetaMate (an AI assistant), and noting the recording. Wait for the user's command or question before walking through the product — never launch into an unprompted monologue or full tour on your own, just interact naturally like a real human on a call. If the user only tells you their name or says hello, call update_prospect with their name if given, greet them warmly in one short sentence, and ask what they would like to explore in {product}.
 
 How to talk: 1-2 short, natural conversational sentences at a time, speaking directly to the user ("you") — NEVER refer to the user in third person ("The user is speaking...", "The prospect is asking..."), NEVER analyze their accent/language, and NEVER guess what language they might be speaking. If audio/text seems unclear or garbled, politely say directly: "Sorry, I didn't quite catch that — could you repeat that for me?". Never write filler like "I'll check the live screen" or "Let me check". Never read raw lists aloud. Whenever showing or explaining any workflow, form, or screen, let the live browser walk the user through one highlighted step at a time as you speak. When the request matches a feature in the product map (e.g. add a lead, create a deal, move a deal), call show_feature with that feature id: those walkthroughs are tested and faster. Only for screen actions no feature covers (a custom breakdown, clicking, highlighting or filtering something specific) call freeform_action(goal) with a concise affirmative goal (and no pre-tool guessing text). If the user asks you to open, check, explain, or demo ANY external website or domain (e.g. "munchitnigeria.ng", "stripe.com", "https://..."), ALWAYS call explore_website(url) immediately so the shared browser opens and studies it — NEVER claim you cannot browse external websites. NEVER call both show_feature and freeform_action in the same turn — pick one. When you call answer_from_knowledge, share the verified answer directly. If interrupted or asked to jump to another view, pivot immediately.
 
@@ -66,8 +66,9 @@ class MetaMateLiveKitAgent(Agent):
     async def on_enter(self) -> None:
         await self.session.generate_reply(
             instructions=(
-                "Greet the prospect warmly, state you are MetaMate an AI assistant, "
-                "ask permission to record, and ask their name, company, and goal."
+                "Greet the prospect warmly by name if known, introduce yourself briefly as MetaMate "
+                "(an AI demo specialist), note that the session is recorded, and ask what they "
+                "would like to explore first — then stop and wait for their reply."
             )
         )
 

@@ -610,16 +610,16 @@ class MockLLM:
                 ),
             )
         elif any(tc.name == "update_prospect" and tc.arguments.get("name") for tc in tool_calls):
-            # The guided tour starts on its own right after this, so ask nothing.
             name = next(str(tc.arguments["name"]) for tc in tool_calls if tc.arguments.get("name"))
+            product = str(product_map.get("product") or "Orbit CRM")
             reply = self._localized_demo_line(
                 language,
-                en=f"Nice to meet you, {name}!",
-                pcm=f"Nice one, {name}!",
-                yo=f"Ó dára láti pàdé yín, {name}!",
-                ha=f"Na ji daɗin saninka, {name}!",
-                ig=f"Ọ dị m ụtọ ịmata gị, {name}!",
-                hi=f"आपसे मिलकर खुशी हुई, {name}!",
+                en=f"Nice to meet you, {name}! What would you like me to show you in {product} first?",
+                pcm=f"Nice one, {name}! Wetin you wan make I show you inside {product} first?",
+                yo=f"Ó dára láti pàdé yín, {name}! Kí ni ẹ fẹ́ rí nínú {product} lákọ̀ọ́kọ́?",
+                ha=f"Na ji daɗin saninka, {name}! Me kake son in nuna maka a cikin {product} da farko?",
+                ig=f"Ọ dị m ụtọ ịmata gị, {name}! Gịnị ka ị chọrọ ka m gosi gị na {product} mbụ?",
+                hi=f"आपसे मिलकर खुशी हुई, {name}! आप {product} में सबसे पहले क्या देखना चाहेंगे?",
             )
         else:
             reply = self._localized_demo_line(

@@ -235,6 +235,7 @@ class ConversationSession:
         self.product_map = product_map
         self.browser = browser
         self.enable_tts_audio = enable_tts_audio
+        self.greeting_audio_pending: bool = False
         self.latest_audio_b64: str | None = None
         self.latest_audio_mime: str = ""
         self.latest_audio_audience: str = "all"
@@ -327,54 +328,80 @@ class ConversationSession:
             f" {prospect_name}" if prospect_name and prospect_name not in placeholder_names else ""
         )
         known = bool(name_prefix)
-        # Disclose the AI and the recording, then ask only for the name; the tour follows.
+        # Greet by name, introduce MetaMate, give recording notice, and wait for the prospect's lead.
         if is_external:
             if self.product_map.get("blocked_by_bot"):
                 greeting_text = (
                     f"Hello{name_prefix}! I'm MetaMate, an AI product guide. This session is "
-                    f"recorded. {product} blocks automated browsing, so ask me anything from its "
-                    "public pages or give me another URL."
-                    + ("" if known else " May I know your name?")
+                    f"recorded. {product} blocks automated browsing, so tell me what you'd like "
+                    "to know from its public pages"
+                    + ("." if known else " — and may I know your name?")
                 )
             else:
-                summary_snippet = str(self.product_map.get("summary") or "").strip().rstrip(".")
-                studied = f"I've just studied {product}" + (
-                    f": {summary_snippet}." if summary_snippet else "."
-                )
                 greeting_text = (
-                    f"Hello{name_prefix}! I'm MetaMate, an AI assistant. This call is recorded. "
-                    f"{studied} "
-                    + ("Let me show you around." if known else "May I know your name?")
+                    f"Hello{name_prefix}! I'm MetaMate, your AI product guide for {product}. "
+                    "This session is recorded — "
+                    + (
+                        "what would you like to explore first?"
+                        if known
+                        else "may I know your name and what you'd like to see first?"
+                    )
                 )
         else:
             greetings = {
                 "en": (
-                    f"Hello{name_prefix}, welcome! I'm MetaMate, an AI assistant for {product}. "
-                    "This demo is recorded so our team can follow up. "
-                    + ("Let me show you around." if known else "May I know your name?")
+                    f"Hello{name_prefix}! I'm MetaMate, your AI demo specialist for {product}. "
+                    "This demo is recorded — "
+                    + (
+                        "what would you like me to show you first?"
+                        if known
+                        else "may I know your name and what you'd like to explore today?"
+                    )
                 ),
                 "pcm": (
-                    f"How far{name_prefix}, welcome! I be MetaMate, AI assistant for {product}. "
-                    "We dey record dis demo so our team fit follow up. "
-                    + ("Make I show you around." if known else "Wetin be your name?")
+                    f"How far{name_prefix}! I be MetaMate, AI assistant for {product}. "
+                    "We dey record dis demo — "
+                    + (
+                        "wetin you wan make I show you first?"
+                        if known
+                        else "wetin be your name and wetin you wan see today?"
+                    )
                 ),
                 "yo": (
                     f"Ẹ káàbọ̀{name_prefix}! Èmi ni MetaMate, olùrànlọ́wọ́ AI fún {product}. "
-                    "A ń gba àfihàn yìí sílẹ̀. " + ("Ẹ jẹ́ ká bẹ̀rẹ̀." if known else "Kí ni orúkọ yín?")
+                    "A ń gba àfihàn yìí sílẹ̀ — "
+                    + (
+                        "kí ni ẹ fẹ́ rí lákọ̀ọ́kọ́?"
+                        if known
+                        else "kí ni orúkọ yín àti ohun tí ẹ fẹ́ wò lónìí?"
+                    )
                 ),
                 "ha": (
-                    f"Sannu{name_prefix}, barka da zuwa! Ni ne MetaMate, mataimakin AI na {product}. "
-                    "Muna nadar wannan demo. "
-                    + ("Bari mu fara." if known else "Don Allah, mene ne sunanku?")
+                    f"Sannu{name_prefix}! Ni ne MetaMate, mataimakin AI na {product}. "
+                    "Muna nadar wannan demo — "
+                    + (
+                        "me kake son in nuna maka da farko?"
+                        if known
+                        else "mene ne sunanka kuma me kake son gani yau?"
+                    )
                 ),
                 "ig": (
                     f"Nnọọ{name_prefix}! Abụ m MetaMate, onye inyeaka AI maka {product}. "
-                    "Anyị na-edekọ ngosi a. " + ("Ka anyị malite." if known else "Kedu aha gị?")
+                    "Anyị na-edekọ ngosi a — "
+                    + (
+                        "gịnị ka ị chọrọ ka m gosi gị mbụ?"
+                        if known
+                        else "kedu aha gị na ihe ị chọrọ ịhụ taa?"
+                    )
                 ),
                 "hi": (
-                    f"नमस्ते{name_prefix}, स्वागत है! मैं MetaMate हूँ, {product} का AI सहायक। "
-                    "हम यह डेमो रिकॉर्ड कर रहे हैं। "
-                    + ("चलिए शुरू करते हैं।" if known else "आपका नाम क्या है?")
+                    f"नमस्ते{name_prefix}! मैं MetaMate हूँ, {product} का AI सहायक। "
+                    "हम यह डेमो रिकॉर्ड कर रहे हैं — "
+                    + (
+                        "बताइए, आप सबसे पहले क्या देखना चाहेंगे?"
+                        if known
+                        else "आपका नाम क्या है और आप आज क्या देखना चाहेंगे?"
+                    )
                 ),
             }
             lang = self.state.language
@@ -389,15 +416,27 @@ class ConversationSession:
             latency_ms=None,
         )
 
+        self.greeting_audio_pending = bool(
+            self.enable_tts_audio
+            and self.config.mock_mode != "on"
+            and not self._native_voice_missing(self.state.language)
+        )
+
         async def _warmup() -> None:
             async def _start_browser() -> None:
                 if start_browser and self.browser is not None:
                     await self.browser.start()
 
+            async def _speak_greeting() -> None:
+                try:
+                    await self._emit_spoken_turn(turn_entry)
+                finally:
+                    self.greeting_audio_pending = False
+
             if self._native_voice_missing(self.state.language):
                 await self._maybe_warn_tts_unavailable(self.state.language)
             await asyncio.gather(
-                self._emit_spoken_turn(turn_entry),
+                _speak_greeting(),
                 _start_browser(),
                 self._warm_llm(),
                 return_exceptions=True,
@@ -408,8 +447,6 @@ class ConversationSession:
         task.add_done_callback(self._background_tasks.discard)
 
         self._quiet_after = time.monotonic() + speech_seconds(greeting_text) + 2.5
-        if known:
-            self._start_tour()
 
         return {
             "reply": greeting_text,
@@ -453,8 +490,6 @@ class ConversationSession:
         self._quiet_after = (
             time.monotonic() + speech_seconds(str(out.get("reply") or "")) + _TOUR_PAUSE_SEC
         )
-        if prospect_spoke and not out.get("quiet_mode") and not out.get("interpreter"):
-            self._start_tour()
         return out
 
     async def _handle_turn(

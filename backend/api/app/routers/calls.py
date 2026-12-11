@@ -239,6 +239,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "latest_audio_b64": session.latest_audio_b64,
             "latest_audio_mime": session.latest_audio_mime,
             "latest_audio_audience": session.latest_audio_audience,
+            "greeting_audio_pending": session.greeting_audio_pending,
             "has_report": False,
             "has_proposal": False,
         }
@@ -304,7 +305,9 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
             "status": call_row.status,
             "mode": call_row.mode,
             "language": session.state.language if session else call_row.language,
-            "voice_gender": session.state.voice_gender if session else "female",
+            "voice_gender": normalize_voice_gender(
+                session.state.voice_gender if session else rt.agent_config.agent_voice
+            ),
             "team_language": session.state.team_language if session else "en-NG",
             "interpreter_mode": session.state.interpreter_mode if session else False,
             "prospect_name": call_row.prospect_name,
@@ -360,6 +363,7 @@ async def get_call(call_id: str, request: Request) -> dict[str, Any]:
         "latest_audio_b64": session.latest_audio_b64 if session else None,
         "latest_audio_mime": session.latest_audio_mime if session else "",
         "latest_audio_audience": session.latest_audio_audience if session else "all",
+        "greeting_audio_pending": bool(session.greeting_audio_pending) if session else False,
         "has_report": report is not None,
         "has_proposal": proposal is not None,
     }
@@ -544,6 +548,7 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                     "latest_audio_b64": session.latest_audio_b64,
                     "latest_audio_mime": session.latest_audio_mime,
                     "latest_audio_audience": session.latest_audio_audience,
+                    "greeting_audio_pending": session.greeting_audio_pending,
                 },
             }
         )

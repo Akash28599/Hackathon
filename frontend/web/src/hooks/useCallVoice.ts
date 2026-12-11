@@ -58,6 +58,8 @@ export function useCallVoice({
   const languageRef = useRef(language);
   const localRoleRef = useRef(localRole);
   const voiceGenderRef = useRef(voiceGender);
+  const voicesRef = useRef<SpeechSynthesisVoice[]>([]);
+  const activeTurnUsedServerAudioRef = useRef(false);
   const revealCaptionRef = useRef(onRevealCaption);
 
   useEffect(() => {
@@ -71,6 +73,24 @@ export function useCallVoice({
   useEffect(() => {
     voiceGenderRef.current = voiceGender;
   }, [voiceGender]);
+
+  const syncVoiceGender = useCallback((gender: "female" | "male") => {
+    voiceGenderRef.current = gender;
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const synth = window.speechSynthesis;
+    const loadVoices = () => {
+      if (typeof synth.getVoices === "function") {
+        const list = synth.getVoices();
+        if (list.length > 0) voicesRef.current = list;
+      }
+    };
+    loadVoices();
+    synth.addEventListener?.("voiceschanged", loadVoices);
+    return () => synth.removeEventListener?.("voiceschanged", loadVoices);
+  }, []);
 
   useEffect(() => {
     revealCaptionRef.current = onRevealCaption;
@@ -112,18 +132,45 @@ export function useCallVoice({
         utt.lang =
           code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
         if (typeof window.speechSynthesis.getVoices === "function") {
-          const voices = window.speechSynthesis.getVoices();
+          const liveVoices = window.speechSynthesis.getVoices();
+          const voices = liveVoices.length > 0 ? liveVoices : voicesRef.current;
           const wantMale = voiceGenderRef.current === "male";
-          const femaleHints = ["female", "zira", "hazel", "samantha", "aria", "jenny", "heera", "kalpana", "google uk english female"];
-          const maleHints = ["male", "david", "mark", "daniel", "guy", "rishi", "prabhat", "google uk english male"];
+          const femaleHints = [
+            "female",
+            "zira",
+            "hazel",
+            "samantha",
+            "aria",
+            "jenny",
+            "heera",
+            "kalpana",
+            "google uk english female",
+            "google हिन्दी",
+          ];
+          const maleHints = [
+            "male",
+            "david",
+            "mark",
+            "george",
+            "ryan",
+            "daniel",
+            "guy",
+            "rishi",
+            "prabhat",
+            "ravi",
+            "google uk english male",
+          ];
           const matchLang = voices.filter((v) =>
             v.lang.toLowerCase().startsWith(utt.lang.slice(0, 2).toLowerCase())
           );
           const pool = matchLang.length > 0 ? matchLang : voices;
-          const hints = wantMale ? maleHints : femaleHints;
-          const picked = pool.find((v) =>
-            hints.some((h) => v.name.toLowerCase().includes(h))
-          );
+          const wantHints = wantMale ? maleHints : femaleHints;
+          const avoidHints = wantMale ? femaleHints : maleHints;
+          const picked =
+            pool.find((v) => {
+              const n = v.name.toLowerCase();
+              return wantHints.some((h) => n.includes(h)) && !avoidHints.some((h) => n.includes(h));
+            }) || pool.find((v) => !avoidHints.some((h) => v.name.toLowerCase().includes(h)));
           if (picked) utt.voice = picked;
         }
         utt.onend = () => finishOrAdvance();
@@ -154,6 +201,7 @@ export function useCallVoice({
       setOrbState("speaking");
 
       if (item.b64 && item.mime) {
+        activeTurnUsedServerAudioRef.current = true;
         const audio = new Audio(`data:${item.mime};base64,${item.b64}`);
         audioRef.current = audio;
         audio.onended = () => {
@@ -173,14 +221,16 @@ export function useCallVoice({
               setOrbState(micActiveRef.current ? "listening" : "idle");
               return;
             }
-            if (!speakWithBrowserFallback(item.text)) {
+            if (activeTurnUsedServerAudioRef.current || !speakWithBrowserFallback(item.text)) {
               finishOrAdvance();
             }
           });
         return;
       }
 
-      if (speakWithBrowserFallback(item.text)) {
+      // If this turn already spoke via server neural TTS, never fall back to OS browser speech
+      // for a missing chunk — switching voices mid-sentence sounds like a second person cut in.
+      if (!activeTurnUsedServerAudioRef.current && speakWithBrowserFallback(item.text)) {
         return;
       }
 
@@ -250,6 +300,7 @@ export function useCallVoice({
       stopPlaybackOnly();
       if (!queueStep) {
         activeTurnKeyRef.current = turnKey ?? "";
+        activeTurnUsedServerAudioRef.current = Boolean(audioB64);
         latestChunksRef.current = [];
       }
       startClip(item);
@@ -342,6 +393,7 @@ export function useCallVoice({
   return {
     voiceOn,
     setVoiceOn,
+    syncVoiceGender,
     audioBlocked,
     audioRef,
     latestVoiceRef,
