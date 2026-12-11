@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
+from .dialogs import close_open_dialogs, open_dialog_name, target_is_in_dialog
 from .guardrail import check_action_allowed, is_same_origin
 from .highlight import clear_highlight, highlight_locator, type_human_text
 from .scroll import scroll_to_element
@@ -274,6 +275,23 @@ async def execute_feature_skill(
                 "say": f"Opening {feature.get('name', target_path)}",
             }
         ]
+
+    # An open form or pop-up covers the page: close it first, like a person would, unless this
+    # skill works inside it (filling or saving that form).
+    if await open_dialog_name(page):
+        first_target = next(
+            (dict(st.get("target") or {}) for st in steps if st.get("action") != "goto"), {}
+        )
+        try:
+            works_inside = bool(first_target) and await target_is_in_dialog(
+                page, _resolve_locator(page, first_target)
+            )
+        except ValueError:
+            works_inside = False
+        if not works_inside:
+            await close_open_dialogs(page, accent_hex=accent_hex)
+            if on_frame is not None:
+                await on_frame()
 
     current_path = urlparse(page.url).path or "/"
     multi_step_sync = len(steps) > 1 and on_step_speak is not None

@@ -45,6 +45,14 @@ _TOUR_PAUSE_SEC = 1.6  # silence left after a reply before the tour moves on
 # After the prospect directs the browser ("go to leads", "scroll down"), the tour waits this
 # long for a follow-up ("explain this section") before picking up where it left off.
 _TOUR_DIRECTED_HOLD_SEC = 10.0
+# "Close the form", "close this lead page", "cancel that", "close it": the open form or pop-up.
+# Never the call, the app or the laptop (those are not things on the shared screen).
+_CLOSE_REQUEST = re.compile(
+    r"\b(?:close|cancel|dismiss|exit|shut)\b(?:\s+(?:the|this|that|out|of|add|new))*"
+    r"(?:\s+[a-z]+){0,2}?\s*\b(?:form|modal|popup|pop-up|pop|dialog|window|page|box|panel|it|this|that)\b"
+    r"|^\s*(?:close|cancel)\s*[.!]?\s*$",
+    re.IGNORECASE,
+)
 # Ends the guided tour for good.
 _TOUR_END = re.compile(
     r"\b(?:(?:stop|end|skip|cancel|quit|finish)\s+(?:the\s+|this\s+)?(?:demo|tour|walkthrough)"
@@ -100,7 +108,7 @@ _DESTRUCTIVE_REQUEST_RE = re.compile(
     r"|users|history|tables|settings|reports)\b)",
     re.IGNORECASE,
 )
-_BROWSER_TOOLS = {"show_feature", "freeform_action", "scroll_page"}
+_BROWSER_TOOLS = {"show_feature", "freeform_action", "scroll_page", "close_dialog"}
 _SENTENCE_END_RE = re.compile(r"(?<=[.!?।])\s+")
 
 
@@ -1103,7 +1111,10 @@ class ConversationSession:
             try:
                 # Open any page first, then scroll it: "go to leads and scroll down".
                 calls = result.tool_calls
-                first = [i for i, tc in enumerate(calls) if tc.name != "scroll_page"]
+                first = sorted(
+                    (i for i, tc in enumerate(calls) if tc.name != "scroll_page"),
+                    key=lambda i: calls[i].name != "close_dialog",
+                )
                 later = [i for i, tc in enumerate(calls) if tc.name == "scroll_page"]
                 outs: list[dict[str, Any] | BaseException] = [{} for _ in calls]
                 firsts = await asyncio.gather(
@@ -1127,7 +1138,7 @@ class ConversationSession:
                 for pending in step_clips.values():
                     pending.cancel()
 
-        ui_tool_names = {"show_feature", "show_roi", "scroll_page"}
+        ui_tool_names = {"show_feature", "show_roi", "scroll_page", "close_dialog"}
         # Tools whose result does not change what is said: speak first, run them after. If one
         # fails, the emitted_early branch below sends a corrected reply.
         speak_first_tools = ui_tool_names | {
@@ -1966,9 +1977,15 @@ class ConversationSession:
         if scroll is not None:
             direction, section, (a, b) = scroll
             nav_text = f"{lower[:a]} {lower[b:]}"  # "go to leads and scroll down" -> "go to leads"
-        elif len(words) > 7:
+        elif len(words) > 7 and not _CLOSE_REQUEST.search(lower):
             return None
 
+        close_match = _CLOSE_REQUEST.search(nav_text)
+        if close_match:
+            calls.append(ToolCallRequest(id="fast-close-1", name="close_dialog", arguments={}))
+            acks.append("Sure, closed.")
+            # "close the leads page, take me to the dashboard": navigate by what follows "close".
+            nav_text = f"{nav_text[: close_match.start()]} {nav_text[close_match.end():]}"
         feat_id, name = self._fast_nav_target(nav_text)
         if feat_id:
             calls.append(
@@ -2037,6 +2054,16 @@ class ConversationSession:
                 return f"Here's {str(feat.get('name', 'that view')).strip()}."
         if name_of == "scroll_page":
             return self._scroll_ack(str(args.get("direction") or "down"), str(args.get("section") or ""))
+        if name_of == "close_dialog":
+            if len(tool_calls) > 1:
+                nxt = tool_calls[1]
+                if getattr(nxt, "name", "") == "show_feature":
+                    feat = find_feature(
+                        self.product_map, str((getattr(nxt, "arguments", {}) or {}).get("feature_id") or "")
+                    )
+                    if feat:
+                        return f"Sure, closing that. Here's {str(feat.get('name', 'that view')).strip()}."
+            return "Sure, closed."
         return ""
 
     @staticmethod
@@ -2205,6 +2232,8 @@ class ConversationSession:
             feat = find_feature(self.product_map, str(args.get("feature_id") or ""))
             if feat:
                 return f"Here's {str(feat.get('name', 'that view')).strip()}."
+        if tool_name == "close_dialog":
+            return str(res.get("message") or "Closed.")
         if tool_name == "scroll_page":
             if res.get("success") is False and res.get("message"):
                 return str(res["message"])

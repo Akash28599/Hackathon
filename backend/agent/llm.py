@@ -322,6 +322,15 @@ class MockLLM:
             reply = f"Opening {url_match.group(0)} live on screen and analyzing the site now."
             return self._finish(reply, tool_calls, t0)
 
+        # 7a. Closing the open form or pop-up ("close the form", "cancel", "close this page")
+        if re.search(
+            r"\b(?:close|cancel|dismiss)\b.*\b(?:form|modal|popup|pop-up|dialog|window|page|it|this|that)\b"
+            r"|^\s*(?:close|cancel)\s*[.!]?\s*$",
+            lower,
+        ) and not re.search(r"\b(?:call|app|laptop|meeting)\b", lower):
+            tool_calls.append(ToolCallRequest(id="mock-close", name="close_dialog", arguments={}))
+            return self._finish("Sure, closed.", tool_calls, t0)
+
         # 7b. Plain scrolling ("scroll down", "go to the bottom", "scroll to the X section")
         scroll = parse_scroll_request(lower)
         if scroll is not None:

@@ -193,6 +193,10 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
             ScrollPageArgs,
         ),
         _schema(
+            "close_dialog",
+            "Close the open form, modal or pop-up on screen (Cancel / Escape, nothing saved)",
+        ),
+        _schema(
             "freeform_action",
             "Dynamically inspect live DOM & execute any multi-step safe UI workflow, click, highlight, filter, or form fill",
             FreeformActionArgs,
@@ -290,6 +294,8 @@ class DemoToolExecutor:
             return await self._scroll_page(
                 str(args.get("direction") or "down"), str(args.get("section") or "")
             )
+        if name == "close_dialog":
+            return await self._close_dialog()
         if name == "freeform_action":
             return await self._freeform_action(str(args.get("goal", "")))
         if name == "explore_website":
@@ -434,6 +440,23 @@ class DemoToolExecutor:
                 "direction": direction,
                 "section": section,
                 "scroll_y": result.get("scroll_y"),
+                "success": bool(result.get("success")),
+                "page": self.state.current_page,
+            },
+        )
+        return result
+
+    async def _close_dialog(self) -> dict[str, Any]:
+        """Close the open form or pop-up (Escape / its Cancel button): nothing is saved."""
+        if self.browser is None:
+            result: dict[str, Any] = {"ok": True, "success": True, "closed": [], "message": "Closed."}
+        else:
+            accent = "#14B8A6" if self.state.active_agent == "ava" else "#9147FF"
+            result = await self.browser.close_dialog(accent_hex=accent)
+        await self.bus.emit(
+            "dialog.closed",
+            {
+                "closed": result.get("closed") or [],
                 "success": bool(result.get("success")),
                 "page": self.state.current_page,
             },
