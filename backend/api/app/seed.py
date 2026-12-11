@@ -221,6 +221,27 @@ ORBIT_PRODUCT_MAP: dict[str, Any] = {
             ],
             "safe": True,
         },
+        {
+            "id": "workspace_settings",
+            "name": "Workspace Settings",
+            "page": "/settings",
+            "description": (
+                "Workspace defaults such as currency (Naira, NGN) and timezone (Africa/Lagos). "
+                "Billing, payment and workspace reset controls are on this page but locked "
+                "during AI-led demos."
+            ),
+            "benefit": "Admins set currency and timezone once for the whole team.",
+            "personas": ["founder", "operations", "admin"],
+            "steps": [
+                {
+                    "action": "click",
+                    "target": {"testid": "nav-settings"},
+                    "expect_path": "/settings",
+                    "say": "Opening Workspace Settings",
+                }
+            ],
+            "safe": True,
+        },
     ],
     "plans": [
         {

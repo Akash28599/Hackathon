@@ -64,7 +64,9 @@ class RequestHumanArgs(BaseModel):
 
 
 class SetLanguageArgs(BaseModel):
-    code: str = Field(description="Language code: en-NG, pcm, yo, ha, ig, or hi")
+    code: str = Field(
+        description="Language code: en-IN (Indian English, default), en-NG, pcm, yo, ha, ig, or hi"
+    )
 
 
 class SecureNextStepArgs(BaseModel):
@@ -109,7 +111,7 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
         _schema("request_human", "Bring a human specialist onto this call", RequestHumanArgs),
         _schema(
             "set_language",
-            "Switch STT/TTS/reply language (en-NG, pcm, yo, ha, ig, hi)",
+            "Switch STT/TTS/reply language (en-IN default, en-NG, pcm, yo, ha, ig, hi)",
             SetLanguageArgs,
         ),
         _schema(
@@ -203,7 +205,7 @@ class DemoToolExecutor:
                 str(args.get("reason", "Human assistance requested")),
             )
         if name == "set_language":
-            return await self._set_language(str(args.get("code", "en-NG")))
+            return await self._set_language(str(args.get("code", "en-IN")))
         if name == "secure_next_step":
             return await self._secure_next_step(
                 str(args.get("type", "meeting")),

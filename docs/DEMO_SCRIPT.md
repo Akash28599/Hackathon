@@ -10,9 +10,10 @@
 3. Watch Scout crawl pages in real time and populate the interactive 3D Knowledge Graph (`react-force-graph-3d`). Click a node to inspect steps and safety flags.
 
 ## 3. Live Call Walkthrough (6 min)
-1. Open `/` (`http://localhost:3000`) and select **Nigerian English** (or enter fictional Lagos prospect details). Click **Start live demo**.
-2. **AI Disclosure & Consent:** MetaMate introduces itself as an AI assistant and asks permission to record.
-3. **Discovery & Tailored Demo:** Type or speak: *"Yes, recording is fine. We have 14 reps in Lagos and lose leads in Excel — show me Leads and add a new lead."*
+1. Open `/` (`http://localhost:3000`); **Indian English** is the default language (or enter fictional Lagos prospect details). Click **Start live demo**.
+2. **AI Disclosure & Name:** MetaMate introduces itself as an AI assistant, says the demo is recorded, and asks only for your name (it skips the question if the launch form gave one).
+3. **Guided Tour:** Say your name. MetaMate then walks through Dashboard, Leads, Deals, Reports and Settings on its own, without waiting for "next"; speak at any time to ask something, and the tour continues once you are quiet ("stop" or "wait" ends it).
+   Then type or speak: *"We have 14 reps in Lagos and lose leads in Excel — show me how to add a new lead."*
    - Show the live Orbit CRM screen streaming in the call room with glowing spotlight highlights.
 4. **Multilingual Switch:** Ask in Pidgin (*"Abeg show me deals pipeline for Pidgin"*), then switch to Yorùbá (*"Ẹ káàrọ̀, fi Leads hàn mí ní Yorùbá"*), showing captions preserving diacritics and the language badge updating.
 5. **ROI Overlay:** Ask *"What ROI would 14 reps save?"* → Naira (₦) ROI estimate card appears on screen.

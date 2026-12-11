@@ -40,7 +40,7 @@ export default function LandingPage() {
           prospect_name: "Lagos Prospect",
           prospect_company: "Victoria Island Demo Co",
           team_size: 12,
-          language: "en-NG",
+          language: "en-IN",
           start_browser: true,
         }),
       });

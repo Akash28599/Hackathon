@@ -38,7 +38,7 @@ class CallState(BaseModel):
             "role": "",
             "industry": "",
             "team_size": None,
-            "language": "en-NG",
+            "language": "en-IN",
             "email": "",
         }
     )
@@ -62,7 +62,7 @@ class CallState(BaseModel):
     next_step: dict[str, Any] | None = None
     owner: dict[str, Any] | None = None
     current_page: str = "/dashboard"
-    language: str = "en-NG"
+    language: str = "en-IN"
     active_agent: str = "metamate"
     recording_consent: bool = False
     unsure_count: int = 0

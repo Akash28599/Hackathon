@@ -29,12 +29,12 @@ interface BrowserSpeechRecognition {
 }
 
 function speechLangForCode(code: string): string {
-  if (code === "en-IN") return "en-IN";
+  if (code === "en-NG" || code === "pcm") return "en-NG";
   if (code === "hi") return "hi-IN";
   if (code === "yo") return "yo-NG";
   if (code === "ha") return "ha-NG";
   if (code === "ig") return "ig-NG";
-  return "en-NG";
+  return "en-IN";
 }
 
 function pickSupportedAudioMime(): string | undefined {

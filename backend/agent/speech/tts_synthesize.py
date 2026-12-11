@@ -46,7 +46,7 @@ def _get_http_client() -> httpx.AsyncClient:
 async def synthesize_speech_b64(
     text: str,
     *,
-    language: str = "en-NG",
+    language: str = "en-IN",
     persona: str = "metamate",
     config: AgentConfig | None = None,
 ) -> tuple[str | None, str]:

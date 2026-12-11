@@ -7,7 +7,7 @@ export default function SettingsPage() {
   return (
     <OrbitShell
       title="Workspace Settings"
-      subtitle="Protected administrative controls (guarded against automated demo actions)"
+      subtitle="Workspace defaults (billing and reset are locked during AI-led demos)"
     >
       <div className="max-w-2xl space-y-6">
         <div className="rounded-xl bg-white border border-slate-200 p-6">

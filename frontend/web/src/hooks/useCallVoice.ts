@@ -32,6 +32,10 @@ export function useCallVoice({
   const staleAudioSkipsRef = useRef(0);
   const lastSpokenKeyRef = useRef("");
   const latestVoiceRef = useRef<PendingVoice | null>(null);
+  // The turn whose remaining sentence clips (voice.chunk events) may still be queued, and the
+  // clips received for it, so an autoplay-blocked reply can be replayed in full.
+  const activeTurnKeyRef = useRef("");
+  const latestChunksRef = useRef<PendingVoice[]>([]);
   const languageRef = useRef(language);
 
   useEffect(() => {
@@ -89,7 +93,9 @@ export function useCallVoice({
       if (item.text && typeof window !== "undefined" && "speechSynthesis" in window) {
         try {
           const utt = new SpeechSynthesisUtterance(item.text);
-          utt.lang = languageRef.current === "hi" ? "hi-IN" : "en-NG";
+          const code = languageRef.current;
+          utt.lang =
+            code === "hi" ? "hi-IN" : code === "en-NG" || code === "pcm" ? "en-NG" : "en-IN";
           utt.onend = () => finishOrAdvance();
           utt.onerror = () => finishOrAdvance();
           window.speechSynthesis.speak(utt);
@@ -143,14 +149,40 @@ export function useCallVoice({
       }
 
       stopPlaybackOnly();
+      if (!queueStep) {
+        activeTurnKeyRef.current = turnKey ?? "";
+        latestChunksRef.current = [];
+      }
       startClip(item);
     },
     [startClip, stopPlaybackOnly]
   );
 
+  /** Play a later sentence of the current reply after the clips before it. */
+  const playChunk = useCallback(
+    (turnKey: string, audioB64?: string | null, audioMime?: string, text?: string) => {
+      if (!turnKey || activeTurnKeyRef.current !== turnKey) return;
+      const item: PendingVoice = { b64: audioB64, mime: audioMime, text: (text ?? "").trim() };
+      latestChunksRef.current.push(item);
+      if (!voiceOnRef.current) return;
+      const isPlaying =
+        Boolean(audioRef.current && !audioRef.current.paused) ||
+        (typeof window !== "undefined" &&
+          "speechSynthesis" in window &&
+          window.speechSynthesis.speaking);
+      if (isPlaying || audioQueueRef.current.length > 0) {
+        audioQueueRef.current.push(item);
+        return;
+      }
+      startClip(item);
+    },
+    [startClip]
+  );
+
   const stopAgentSpeech = useCallback(
     (abortInFlight: boolean = true) => {
       stopPlaybackOnly();
+      activeTurnKeyRef.current = "";
       if (abortInFlight && abortControllerRef.current) {
         abortControllerRef.current.abort();
         abortControllerRef.current = null;
@@ -165,7 +197,10 @@ export function useCallVoice({
     const pending = latestVoiceRef.current;
     lastSpokenKeyRef.current = "";
     if (pending) {
+      const chunks = [...latestChunksRef.current];
       playVoice(pending.b64, pending.mime, pending.text, pending.key);
+      latestChunksRef.current = chunks;
+      audioQueueRef.current.push(...chunks);
     } else {
       setAudioBlocked(false);
     }
@@ -203,6 +238,7 @@ export function useCallVoice({
     staleAudioSkipsRef,
     stopPlaybackOnly,
     playVoice,
+    playChunk,
     stopAgentSpeech,
     replayPendingVoice,
   };

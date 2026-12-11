@@ -32,7 +32,7 @@ class CreateCallRequest(BaseModel):
     prospect_role: str = ""
     prospect_email: str = ""
     team_size: int | None = None
-    language: str = "en-NG"
+    language: str = "en-IN"
     start_browser: bool = True
 
 
@@ -69,7 +69,7 @@ async def create_call(body: CreateCallRequest, request: Request) -> dict[str, An
         room_name=room_name,
         status="active",
         mode=mode,
-        language=body.language or "en-NG",
+        language=body.language or "en-IN",
         product_id=product_id,
         prospect_name=body.prospect_name,
         prospect_company=body.prospect_company,
@@ -499,7 +499,7 @@ async def call_websocket(websocket: WebSocket, call_id: str) -> None:
                         speaker_role=str(msg.get("speaker_role", "prospect")),
                     )
             elif msg_type == "language.set":
-                code = str(msg.get("code", "en-NG"))
+                code = str(msg.get("code", "en-IN"))
                 await session.executor.execute("set_language", {"code": code})
             elif msg_type == "turn.cancel":
                 session.cancel_active_turn()

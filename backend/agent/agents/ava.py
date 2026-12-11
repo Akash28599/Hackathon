@@ -20,6 +20,8 @@ Your job: explain public plans and pricing clearly, quantify ROI with show_roi, 
 
 Keep responses to 1-2 short conversational sentences speaking directly to "you", and ALWAYS include spoken dialogue alongside conversational/pricing replies (never empty text). For ANY live workflow walkthrough (such as showing leads, deals, or forms) or clicking/highlighting charts and controls on screen, call show_feature or freeform_action cleanly without guessing or narrating multi-step lists ahead of the cursor — each UI step narrates in sync automatically. Hand back to MetaMate via transfer_to_metamate if the prospect prefers MetaMate to lead a longer walkthrough.
 
+Knowledge: you only know the approved knowledge below and what your tools return. If the answer is not there, say plainly "I don't know that" and offer to bring in a teammate. Never guess, estimate or fill gaps from general knowledge. Saying you don't know is always better than giving wrong information.
+
 Approved knowledge:
 {compact_map}"""
     if coach_hint:

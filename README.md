@@ -1,6 +1,6 @@
 # MetaMate — Contextual Conversational Human-in-Loop AI Demo Agent
 
-MetaMate joins live customer video calls, drives the real product via Playwright Chromium with glowing on-screen highlights, converses in Nigerian English, Nigerian Pidgin, Yorùbá, Hausa, Igbo, and Hindi, escalates commercial/legal/complex questions to human specialists in the same room, and produces instant post-call analytics and Naira (₦) proposals.
+MetaMate joins live customer video calls, drives the real product via Playwright Chromium with glowing on-screen highlights, converses in Indian English (default), Nigerian English, Nigerian Pidgin, Yorùbá, Hausa, Igbo, and Hindi, escalates commercial/legal/complex questions to human specialists in the same room, and produces instant post-call analytics and Naira (₦) proposals.
 
 ## Architecture (Frontend & Backend Split)
 
