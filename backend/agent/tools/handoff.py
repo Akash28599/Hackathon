@@ -1,4 +1,4 @@
-"""Human handoff routing, Google Calendar free/busy + booking, Slack Block Kit, and LiveKit tokens."""
+"""Human handoff routing, Google Calendar free/busy (API key), Slack/Teams cards, and LiveKit tokens."""
 
 from __future__ import annotations
 
@@ -7,13 +7,13 @@ import hashlib
 import hmac
 import logging
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import httpx as httpx
 
 from ..config import AgentConfig, get_agent_config
+from .scheduling import google_busy_sync, is_real_calendar_id
 
 logger = logging.getLogger(__name__)
 
@@ -97,43 +97,12 @@ def select_team_member(
     return select_candidates_for_role(role, team_members, routing_rules)[0]
 
 
-def _calendar_service(config: AgentConfig) -> Any | None:
-    sa_path = Path(config.google_service_account_file)
-    if config.mock_mode == "on" or not sa_path.exists():
-        return None
-    try:
-        from google.oauth2 import service_account
-        from googleapiclient.discovery import build
-
-        creds = service_account.Credentials.from_service_account_file(  # type: ignore[no-untyped-call]
-            str(sa_path), scopes=["https://www.googleapis.com/auth/calendar"]
-        )
-        return build("calendar", "v3", credentials=creds, cache_discovery=False)
-    except Exception as exc:
-        logger.warning(
-            "Google Calendar client init failed (%s) – using mock calendar", type(exc).__name__
-        )
-        return None
-
-
-def _parse_iso_dt(value: str) -> datetime:
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
-
-
 def _find_next_open_slot(
-    busy_windows: list[dict[str, Any]],
+    busy_windows: list[tuple[datetime, datetime]],
     start_after: datetime,
     duration_minutes: int = 30,
 ) -> datetime | None:
-    parsed_busy: list[tuple[datetime, datetime]] = []
-    for item in busy_windows:
-        try:
-            parsed_busy.append((_parse_iso_dt(str(item["start"])), _parse_iso_dt(str(item["end"]))))
-        except Exception:
-            continue
-
-    # Advance to next quarter/half hour boundary
+    # Advance to next half-hour boundary
     candidate = start_after.replace(second=0, microsecond=0)
     rem = candidate.minute % 30
     if rem:
@@ -141,140 +110,10 @@ def _find_next_open_slot(
     horizon = start_after + timedelta(hours=24)
     while candidate < horizon:
         cand_end = candidate + timedelta(minutes=duration_minutes)
-        if not any(b_start < cand_end and b_end > candidate for b_start, b_end in parsed_busy):
+        if not any(b_start < cand_end and b_end > candidate for b_start, b_end in busy_windows):
             return candidate
         candidate += timedelta(minutes=30)
     return None
-
-
-def check_free_busy_and_maybe_book(
-    *,
-    member: dict[str, Any],
-    prospect_email: str,
-    reason: str,
-    config: AgentConfig | None = None,
-) -> dict[str, Any]:
-    """Check free/busy for now -> +15 min. If busy, verify & book next genuinely open 30-min slot."""
-    cfg = config or get_agent_config()
-    now = datetime.now(UTC)
-    window_end = now + timedelta(minutes=15)
-    cal_id = str(
-        member.get("calendar_id") or cfg.google_calendar_ids.split(",")[0].strip() or "primary"
-    )
-    svc = _calendar_service(cfg)
-
-    if svc is None:
-        is_free = bool(member.get("is_available", True))
-        if is_free:
-            return {
-                "mode": "mock",
-                "is_free_now": True,
-                "calendar_id": cal_id,
-                "booked_slot": None,
-            }
-        lagos = ZoneInfo(cfg.prospect_timezone)
-        next_slot = (
-            (now + timedelta(minutes=45))
-            .astimezone(lagos)
-            .replace(minute=30, second=0, microsecond=0)
-        )
-        # No calendar API: nothing is booked and no invite is sent. Offer a PROPOSED time
-        # that a teammate must confirm, never a "booked" slot (honest-selling rule).
-        return {
-            "mode": "mock",
-            "is_free_now": False,
-            "calendar_id": cal_id,
-            "booked_slot": None,
-            "calendar_booked": False,
-            "proposed_slot": next_slot.strftime("%Y-%m-%d %H:%M %Z"),
-        }
-
-    try:
-        horizon_end = now + timedelta(hours=24)
-        fb = (
-            svc.freebusy()
-            .query(
-                body={
-                    "timeMin": now.isoformat(),
-                    "timeMax": horizon_end.isoformat(),
-                    "items": [{"id": cal_id}],
-                }
-            )
-            .execute()
-        )
-        busy = list(fb.get("calendars", {}).get(cal_id, {}).get("busy", []))
-        now_busy = any(
-            _parse_iso_dt(str(b["start"])) < window_end and _parse_iso_dt(str(b["end"])) > now
-            for b in busy
-            if b.get("start") and b.get("end")
-        )
-        if not now_busy:
-            return {
-                "mode": "google_calendar",
-                "is_free_now": True,
-                "calendar_id": cal_id,
-                "booked_slot": None,
-            }
-
-        slot_start = _find_next_open_slot(busy, now + timedelta(minutes=15)) or (
-            now + timedelta(hours=1)
-        )
-        slot_end = slot_start + timedelta(minutes=30)
-        desc = f"Handoff reason: {reason}"
-        if prospect_email:
-            desc += f"\nProspect contact: {prospect_email}"
-        event_body: dict[str, Any] = {
-            "summary": f"MetaMate Live Demo Follow-up ({member.get('name')})",
-            "description": desc,
-            "start": {"dateTime": slot_start.isoformat(), "timeZone": cfg.prospect_timezone},
-            "end": {"dateTime": slot_end.isoformat(), "timeZone": cfg.prospect_timezone},
-        }
-        if prospect_email:
-            event_body["attendees"] = [{"email": prospect_email}]
-        try:
-            created = svc.events().insert(calendarId=cal_id, body=event_body).execute()
-        except Exception:
-            # Service accounts without domain-wide delegation cannot invite external attendees.
-            event_body.pop("attendees", None)
-            created = svc.events().insert(calendarId=cal_id, body=event_body).execute()
-        lagos = ZoneInfo(cfg.prospect_timezone)
-        return {
-            "mode": "google_calendar",
-            "is_free_now": False,
-            "calendar_id": cal_id,
-            "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
-            "calendar_booked": True,  # a real Google Calendar event was created
-            "event_link": created.get("htmlLink"),
-        }
-    except Exception as exc:
-        logger.warning(
-            "Google Calendar check failed (%s); cannot confirm instant availability",
-            type(exc).__name__,
-        )
-        return {
-            "mode": "calendar-error",
-            "is_free_now": False,
-            "calendar_id": cal_id,
-            "booked_slot": None,
-            "error": type(exc).__name__,
-        }
-
-
-async def check_free_busy_and_maybe_book_async(
-    *,
-    member: dict[str, Any],
-    prospect_email: str,
-    reason: str,
-    config: AgentConfig | None = None,
-) -> dict[str, Any]:
-    """Run Google Calendar check off the event loop so WebSocket frames and audio never stall."""
-    return await asyncio.to_thread(
-        check_free_busy_and_maybe_book,
-        member=member,
-        prospect_email=prospect_email,
-        reason=reason,
-        config=config,
-    )
 
 
 def _member_calendar_id(member: dict[str, Any], cfg: AgentConfig) -> str:
@@ -297,146 +136,99 @@ def check_team_calendars_and_route(
     reason: str,
     config: AgentConfig | None = None,
 ) -> dict[str, Any]:
-    """Check ALL matching team members' calendars (Google batch freebusy or roster) & route to first free."""
+    """Check ALL matching teammates' calendars (Google free/busy via API key, else roster).
+
+    Routes to the first teammate free in the next 15 minutes. An API key can read calendars but
+    cannot create events, so when everyone is busy this PROPOSES the earliest open slot; the
+    prospect can then book it properly with the schedule_call tool.
+    """
     cfg = config or get_agent_config()
     candidates = select_candidates_for_role(role, team_members, routing_rules)
     now = datetime.now(UTC)
     window_end = now + timedelta(minutes=15)
     horizon_end = now + timedelta(hours=24)
     lagos = ZoneInfo(cfg.prospect_timezone)
-    svc = _calendar_service(cfg)
+    api_key = cfg.google_calendar_api_key.get_secret_value().strip()
 
     checked: list[dict[str, Any]] = []
-    if svc is not None:
-        cal_pairs = [(m, _member_calendar_id(m, cfg)) for m in candidates]
-        live_cals = [
-            cal_id
-            for _, cal_id in cal_pairs
-            if cal_id and not cal_id.endswith(".test") and not cal_id.endswith(".example")
-        ]
-        if live_cals:
-            try:
-                fb = (
-                    svc.freebusy()
-                    .query(
-                        body={
-                            "timeMin": now.isoformat(),
-                            "timeMax": horizon_end.isoformat(),
-                            "items": [{"id": cid} for cid in dict.fromkeys(live_cals)],
-                        }
-                    )
-                    .execute()
-                )
-                cal_map = fb.get("calendars", {})
-                earliest_option: tuple[datetime, dict[str, Any], str] | None = None
-                for member, cal_id in cal_pairs:
-                    if cal_id.endswith((".test", ".example")):
-                        avail = bool(member.get("is_available", True))
-                        checked.append(
-                            {
-                                "name": member.get("name"),
-                                "role": member.get("role"),
-                                "calendar_id": cal_id,
-                                "available_now": avail,
-                                "source": "team_roster",
-                            }
-                        )
-                        if avail and not any(c["source"] == "google_calendar" for c in checked):
-                            return {
-                                "member": member,
-                                "mode": "team_roster",
-                                "calendar_mode": "team_roster",
-                                "is_free_now": True,
-                                "calendar_id": cal_id,
-                                "booked_slot": None,
-                                "checked_candidates": checked,
-                            }
-                        continue
-
-                    cal_info = cal_map.get(cal_id, {})
-                    if cal_info.get("errors"):
-                        checked.append(
-                            {
-                                "name": member.get("name"),
-                                "role": member.get("role"),
-                                "calendar_id": cal_id,
-                                "available_now": False,
-                                "source": "calendar_error",
-                            }
-                        )
-                        continue
-                    busy = list(cal_info.get("busy", []))
-                    now_busy = any(
-                        _parse_iso_dt(str(b["start"])) < window_end
-                        and _parse_iso_dt(str(b["end"])) > now
-                        for b in busy
-                        if b.get("start") and b.get("end")
-                    )
+    cal_pairs = [(m, _member_calendar_id(m, cfg)) for m in candidates]
+    live_cals = [cal_id for _, cal_id in cal_pairs if is_real_calendar_id(cal_id)]
+    if cfg.mock_mode != "on" and api_key and live_cals:
+        try:
+            cal_map = google_busy_sync(
+                live_cals, now, horizon_end, api_key=api_key, timezone=cfg.app_timezone
+            )
+        except Exception as exc:
+            logger.warning("Google Calendar free/busy check failed (%s)", type(exc).__name__)
+            cal_map = {}
+        if any(v is not None for v in cal_map.values()):
+            earliest_option: tuple[datetime, dict[str, Any], str] | None = None
+            for member, cal_id in cal_pairs:
+                busy = cal_map.get(cal_id)
+                if busy is None:
+                    # Fake (.test) or unreadable calendar: fall back to the roster toggle.
+                    avail = bool(member.get("is_available", True))
+                    source = "team_roster" if not is_real_calendar_id(cal_id) else "calendar_error"
                     checked.append(
                         {
                             "name": member.get("name"),
                             "role": member.get("role"),
                             "calendar_id": cal_id,
-                            "available_now": not now_busy,
-                            "source": "google_calendar",
+                            "available_now": avail and source == "team_roster",
+                            "source": source,
                         }
                     )
-                    if not now_busy:
+                    if avail and source == "team_roster":
                         return {
                             "member": member,
-                            "mode": "google_calendar",
-                            "calendar_mode": "google_calendar",
+                            "mode": "team_roster",
+                            "calendar_mode": "team_roster",
                             "is_free_now": True,
                             "calendar_id": cal_id,
                             "booked_slot": None,
                             "checked_candidates": checked,
                         }
-                    slot_start = _find_next_open_slot(busy, now + timedelta(minutes=15)) or (
-                        now + timedelta(hours=1)
-                    )
-                    if earliest_option is None or slot_start < earliest_option[0]:
-                        earliest_option = (slot_start, member, cal_id)
-
-                if earliest_option is not None:
-                    slot_start, chosen_member, chosen_cal = earliest_option
-                    slot_end = slot_start + timedelta(minutes=30)
-                    event_body: dict[str, Any] = {
-                        "summary": f"MetaMate Live Demo Follow-up ({chosen_member.get('name')})",
-                        "description": f"Handoff reason: {reason}"
-                        + (f"\nProspect contact: {prospect_email}" if prospect_email else ""),
-                        "start": {
-                            "dateTime": slot_start.isoformat(),
-                            "timeZone": cfg.prospect_timezone,
-                        },
-                        "end": {
-                            "dateTime": slot_end.isoformat(),
-                            "timeZone": cfg.prospect_timezone,
-                        },
+                    continue
+                now_busy = any(b_start < window_end and b_end > now for b_start, b_end in busy)
+                free_now = not now_busy and bool(member.get("is_available", True))
+                checked.append(
+                    {
+                        "name": member.get("name"),
+                        "role": member.get("role"),
+                        "calendar_id": cal_id,
+                        "available_now": free_now,
+                        "source": "google_calendar",
                     }
-                    if prospect_email:
-                        event_body["attendees"] = [{"email": prospect_email}]
-                    try:
-                        created = (
-                            svc.events().insert(calendarId=chosen_cal, body=event_body).execute()
-                        )
-                    except Exception:
-                        event_body.pop("attendees", None)
-                        created = (
-                            svc.events().insert(calendarId=chosen_cal, body=event_body).execute()
-                        )
+                )
+                if free_now:
                     return {
-                        "member": chosen_member,
+                        "member": member,
                         "mode": "google_calendar",
                         "calendar_mode": "google_calendar",
-                        "is_free_now": False,
-                        "calendar_id": chosen_cal,
-                        "booked_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
-                        "calendar_booked": True,  # a real Google Calendar event was created
-                        "event_link": created.get("htmlLink"),
+                        "is_free_now": True,
+                        "calendar_id": cal_id,
+                        "booked_slot": None,
                         "checked_candidates": checked,
                     }
-            except Exception as exc:
-                logger.warning("Batch Google Calendar check failed (%s)", type(exc).__name__)
+                slot_start = _find_next_open_slot(busy, now + timedelta(minutes=15)) or (
+                    now + timedelta(hours=1)
+                )
+                if earliest_option is None or slot_start < earliest_option[0]:
+                    earliest_option = (slot_start, member, cal_id)
+
+            if earliest_option is not None:
+                slot_start, chosen_member, chosen_cal = earliest_option
+                return {
+                    "member": chosen_member,
+                    "mode": "google_calendar",
+                    "calendar_mode": "google_calendar",
+                    "is_free_now": False,
+                    "calendar_id": chosen_cal,
+                    "booked_slot": None,
+                    "calendar_booked": False,  # API key is read-only: nothing was created
+                    "proposed_slot": slot_start.astimezone(lagos).strftime("%Y-%m-%d %H:%M %Z"),
+                    "checked_candidates": checked,
+                }
 
     # Team Roster schedule fallback when Google Calendar API isn't configured for these calendars.
     checked = []

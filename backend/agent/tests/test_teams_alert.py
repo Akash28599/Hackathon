@@ -113,12 +113,21 @@ async def test_busy_roster_slot_is_proposed_not_booked() -> None:
     from agent.tools.demo_tools import DemoToolExecutor
 
     roster = [
-        {"id": "m1", "name": "Amaka Okafor", "role": "sales", "email": "a@orbit.test",
-         "is_available": False},
+        {
+            "id": "m1",
+            "name": "Amaka Okafor",
+            "role": "sales",
+            "email": "a@orbit.test",
+            "is_available": False,
+        },
     ]
     route = await handoff.check_team_calendars_and_route_async(
-        role="sales", team_members=roster, routing_rules=None,
-        prospect_email="guest@lagos.example", reason="Discount", config=_offline_cfg(),
+        role="sales",
+        team_members=roster,
+        routing_rules=None,
+        prospect_email="guest@lagos.example",
+        reason="Discount",
+        config=_offline_cfg(),
     )
     assert route["booked_slot"] is None and route["calendar_booked"] is False
     assert route["proposed_slot"] and "invite_sent_to" not in route
@@ -132,7 +141,10 @@ async def test_busy_roster_slot_is_proposed_not_booked() -> None:
     bus = EventBus("busy-1")
     bus.subscribe(_cap)
     ex = DemoToolExecutor(
-        state=state, bus=bus, product_map={"features": []}, team_members=roster,
+        state=state,
+        bus=bus,
+        product_map={"features": []},
+        team_members=roster,
         config=_offline_cfg(),
     )
     entry = await ex.execute("request_human", {"role": "sales", "reason": "15% discount"})

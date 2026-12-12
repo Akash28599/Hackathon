@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
@@ -59,6 +61,36 @@ class TeamMemberInput(BaseModel):
     calendar_id: str = ""
     slack_handle: str = ""
     is_available: bool = True
+    timezone: str = ""
+    work_days: str = "mon,tue,wed,thu,fri"
+    work_start: str = "09:00"
+    work_end: str = "18:00"
+
+
+_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+_HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+
+
+def _clean_roster(item: TeamMemberInput) -> tuple[str, str, str, str]:
+    """Validate roster fields; bad values raise 422 instead of silently breaking scheduling."""
+    tz = item.timezone.strip()
+    if tz:
+        try:
+            ZoneInfo(tz)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=422, detail=f"{item.name}: unknown timezone '{tz}'"
+            ) from exc
+    days = [d.strip().lower()[:3] for d in item.work_days.split(",") if d.strip()]
+    if not days or any(d not in _DAY_KEYS for d in days):
+        raise HTTPException(status_code=422, detail=f"{item.name}: work days must be mon..sun")
+    start, end = item.work_start.strip(), item.work_end.strip()
+    if not _HHMM.match(start) or not _HHMM.match(end) or start >= end:
+        raise HTTPException(
+            status_code=422, detail=f"{item.name}: working hours must be HH:MM with start < end"
+        )
+    ordered = ",".join(d for d in _DAY_KEYS if d in days)
+    return tz, ordered, start, end
 
 
 class UpdateTeamRequest(BaseModel):
@@ -104,6 +136,10 @@ async def get_setup(request: Request) -> dict[str, Any]:
                 "calendar_id": m.calendar_id,
                 "slack_handle": m.slack_handle,
                 "is_available": m.is_available,
+                "timezone": m.timezone,
+                "work_days": m.work_days,
+                "work_start": m.work_start,
+                "work_end": m.work_end,
             }
             for m in members
         ],
@@ -120,7 +156,9 @@ async def get_setup(request: Request) -> dict[str, Any]:
         "integrations": {
             "mock_mode": rt.settings.mock_mode,
             "mocked": rt.settings.mocked_services(),
-            "google_calendar_configured": bool(rt.settings.google_calendar_ids.strip()),
+            "google_calendar_configured": bool(
+                rt.settings.google_calendar_api_key.get_secret_value().strip()
+            ),
         },
     }
 
@@ -200,6 +238,7 @@ async def update_team_members(body: UpdateTeamRequest, request: Request) -> dict
             )
             clean_cal = item.calendar_id.strip() or clean_email
             clean_slack = item.slack_handle.strip() or f"@{clean_name.lower().replace(' ', '.')}"
+            tz, work_days, work_start, work_end = _clean_roster(item)
             if item.id and item.id in existing_by_id:
                 row = existing_by_id[item.id]
                 row.name = clean_name
@@ -208,6 +247,8 @@ async def update_team_members(body: UpdateTeamRequest, request: Request) -> dict
                 row.calendar_id = clean_cal
                 row.slack_handle = clean_slack
                 row.is_available = item.is_available
+                row.timezone, row.work_days = tz, work_days
+                row.work_start, row.work_end = work_start, work_end
                 kept_ids.add(row.id)
                 updated_members.append(row)
             else:
@@ -218,6 +259,10 @@ async def update_team_members(body: UpdateTeamRequest, request: Request) -> dict
                     calendar_id=clean_cal,
                     slack_handle=clean_slack,
                     is_available=item.is_available,
+                    timezone=tz,
+                    work_days=work_days,
+                    work_start=work_start,
+                    work_end=work_end,
                 )
                 db_sess.add(new_row)
                 await db_sess.flush()

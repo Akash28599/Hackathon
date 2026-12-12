@@ -5,9 +5,10 @@ from __future__ import annotations
 import ipaddress
 import logging
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, time, timedelta
 from typing import Any, Literal, cast
 from urllib.parse import quote, urlparse
+from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -16,6 +17,7 @@ from ..browser.scroll import ScrollDirection
 from ..config import AgentConfig, get_agent_config
 from ..crawler.build_map import build_product_map_from_crawl, enrich_product_map_descriptions
 from ..crawler.crawl import crawl_product
+from ..demo_progress import normalize_line
 from ..speech.language_router import LANGUAGE_LABELS, normalize_voice_gender
 from ..state import CallState, EventBus
 from .handoff import (
@@ -29,6 +31,20 @@ from .handoff import (
     send_teams_notification,
 )
 from .knowledge import answer_from_knowledge, find_feature
+from .scheduling import (
+    SEARCH_DAYS,
+    InMemoryMeetingStore,
+    MeetingStore,
+    SlotTakenError,
+    collect_busy,
+    compute_open_slots,
+    format_slot_label,
+    members_for_role,
+    parse_day,
+    resolve_requested_slot,
+    roster_for,
+    within_roster,
+)
 from .self_demo import SELF_DEMO_RE, is_metamate_url, metamate_product_map
 
 logger = logging.getLogger(__name__)
@@ -36,6 +52,13 @@ logger = logging.getLogger(__name__)
 
 class ShowFeatureArgs(BaseModel):
     feature_id: str = Field(description="Feature ID from product map")
+    walk: bool = Field(
+        default=False,
+        description=(
+            "Website pages only: true to scroll through and explain every section of the page "
+            "top to bottom; false just opens it so you can answer the question yourself"
+        ),
+    )
 
 
 class ScrollPageArgs(BaseModel):
@@ -159,6 +182,32 @@ class SecureNextStepArgs(BaseModel):
     details: str = ""
 
 
+_TEAM_ROLES = Literal["sales", "marketing", "ba", "account_manager", "product", "operations"]
+
+
+class CheckAvailabilityArgs(BaseModel):
+    role: _TEAM_ROLES = "sales"
+    day: str = Field(
+        default="",
+        description="Day the prospect asked for: today, tomorrow, thursday, 18 dec, 2026-12-18; empty = next 7 days",
+    )
+    time_of_day: Literal["any", "morning", "afternoon", "evening"] = "any"
+    duration_minutes: int = Field(default=30, ge=15, le=120)
+
+
+class ScheduleCallArgs(BaseModel):
+    slot: str = Field(
+        description="The prospect's choice: an offered slot id (S1, S2...), 'option 2', or a day and time like 'thursday 3pm'"
+    )
+    role: _TEAM_ROLES = "sales"
+    email: str = Field(
+        default="", description="Prospect email for the invite, if they just said it"
+    )
+    name: str = ""
+    topic: str = ""
+    duration_minutes: int = Field(default=30, ge=15, le=120)
+
+
 TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "show_feature": ShowFeatureArgs,
     "scroll_page": ScrollPageArgs,
@@ -171,6 +220,8 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
     "set_language": SetLanguageArgs,
     "set_voice": SetVoiceArgs,
     "secure_next_step": SecureNextStepArgs,
+    "check_availability": CheckAvailabilityArgs,
+    "schedule_call": ScheduleCallArgs,
 }
 
 
@@ -224,8 +275,18 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
         ),
         _schema(
             "secure_next_step",
-            "Log booked meeting, trial, or proposal next step",
+            "Log a trial or proposal next step (use schedule_call to book a meeting)",
             SecureNextStepArgs,
+        ),
+        _schema(
+            "check_availability",
+            "Find open meeting times on the team roster + calendars when the prospect wants to schedule a call",
+            CheckAvailabilityArgs,
+        ),
+        _schema(
+            "schedule_call",
+            "Book the meeting slot the prospect picked and email the invite",
+            ScheduleCallArgs,
         ),
         _schema("end_call", "Wrap up the call and generate analytics report"),
     ]
@@ -254,6 +315,7 @@ class DemoToolExecutor:
         routing_rules: list[dict[str, Any]] | None = None,
         config: AgentConfig | None = None,
         llm_router: Any = None,
+        meeting_store: MeetingStore | None = None,
     ) -> None:
         self.state = state
         self.bus = bus
@@ -264,6 +326,8 @@ class DemoToolExecutor:
         self.routing_rules = routing_rules or []
         self.config = config or get_agent_config()
         self.llm_router = llm_router
+        # Booked meetings: the API injects its database store; memory is the safe default.
+        self.meeting_store: MeetingStore = meeting_store or InMemoryMeetingStore()
         self._narration_hook: Any = None
         self._step_speak_hook: Any = None
         self._cancel_check: Any = None
@@ -289,7 +353,7 @@ class DemoToolExecutor:
         await self.bus.emit("tool.called", {"tool": name, "args": args})
 
         if name == "show_feature":
-            return await self._show_feature(str(args.get("feature_id", "")))
+            return await self._show_feature(str(args.get("feature_id", "")), args)
         if name == "scroll_page":
             return await self._scroll_page(
                 str(args.get("direction") or "down"), str(args.get("section") or "")
@@ -337,6 +401,22 @@ class DemoToolExecutor:
                 str(args.get("type", "meeting")),
                 str(args.get("details", "")),
             )
+        if name == "check_availability":
+            return await self._check_availability(
+                role=str(args.get("role") or "sales"),
+                day=str(args.get("day") or ""),
+                time_of_day=str(args.get("time_of_day") or "any"),
+                duration_minutes=int(args.get("duration_minutes") or 30),
+            )
+        if name == "schedule_call":
+            return await self._schedule_call(
+                slot=str(args.get("slot") or ""),
+                role=str(args.get("role") or self.state.offered_slots_role or "sales"),
+                email=str(args.get("email") or ""),
+                name=str(args.get("name") or ""),
+                topic=str(args.get("topic") or ""),
+                duration_minutes=int(args.get("duration_minutes") or 30),
+            )
         if name == "end_call":
             await self.bus.emit("call.ending", {"call_id": self.state.call_id})
             return {"ok": True, "ended": True}
@@ -356,15 +436,58 @@ class DemoToolExecutor:
                 },
             )
 
-    async def _show_feature(self, feature_id: str) -> dict[str, Any]:
+    def feature_steps_for(self, feat: dict[str, Any], args: dict[str, Any]) -> list[dict[str, Any]]:
+        """The steps one show_feature call runs.
+
+        A website page's section walk (`point` steps) runs when asked for (the guided tour, or
+        ``walk``) or to finish a walk that was cut off. Opening a page to answer a question only
+        navigates, so the model's own answer is what gets spoken.
+        """
+        steps = list(feat.get("steps") or [])
+        if not feat.get("walk") or args.get("walk"):
+            return steps
+        earlier = self.state.demo.feature(str(feat.get("id", "")))
+        if earlier is not None and earlier.status == "partial":
+            return steps
+        return [s for s in steps if str(s.get("action")) != "point"]
+
+    async def _show_feature(self, feature_id: str, args: dict[str, Any]) -> dict[str, Any]:
         feat = find_feature(self.product_map, feature_id)
         if feat is None:
             return {"ok": False, "error": f"Feature '{feature_id}' not found in product map"}
 
         accent = "#14B8A6" if self.state.active_agent == "ava" else "#9147FF"
+        fid = str(feat["id"])
+        demo = self.state.demo
+        earlier = demo.feature(fid)
+        actions_already_done = earlier is not None and earlier.actions_finished
+        run_steps = self.feature_steps_for(feat, args)  # before start_feature changes the status
+        demo.start_feature(fid, name=str(feat.get("name") or fid), page=str(feat.get("page") or ""))
+        run_feat = {**feat, "steps": run_steps}
+        if actions_already_done:
+            # Every click, fill and save already happened (e.g. the lead was saved before the
+            # prospect cut in): going back must not repeat them, only return to the page.
+            # `point` only scrolls and explains, so unheard sections are still walked.
+            nav_steps = [s for s in run_steps if str(s.get("action")) in ("goto", "point")]
+            run_feat = {**feat, "steps": nav_steps}
 
         async def _on_step(step_info: dict[str, Any]) -> None:
             await self.bus.emit("skill.step", {"feature_id": feat["id"], **step_info})
+
+        # Re-opening a feature restores the screen (every action runs again) but only narrates
+        # the steps the prospect has not heard yet, so an interrupted walkthrough resumes.
+        speak_hook = self._step_speak_hook
+        already_heard = demo.heard_lines(fid)
+        step_speak: Any = speak_hook
+        if speak_hook is not None and already_heard:
+
+            async def _speak_unheard(text: str) -> float:
+                if normalize_line(text) in already_heard:
+                    return 0.0
+                spoken: float = await speak_hook(text)
+                return spoken
+
+            step_speak = _speak_unheard
 
         async def _on_repaired(repair_info: dict[str, Any]) -> None:
             await self.bus.emit(
@@ -374,13 +497,17 @@ class DemoToolExecutor:
 
         if self.browser is not None:
             result = await self.browser.show_feature(
-                feat,
+                run_feat,
                 accent_hex=accent,
                 llm_router=self.llm_router,
                 on_step=_on_step,
-                on_step_speak=self._step_speak_hook,
+                on_step_speak=step_speak,
                 on_repaired=_on_repaired,
                 is_cancelled=self._cancel_check,
+            )
+            stopped = result.cancelled
+            demo.finish_actions(
+                fid, completed=actions_already_done or (result.success and not stopped)
             )
             if result.blocked:
                 await self.bus.emit(
@@ -390,8 +517,8 @@ class DemoToolExecutor:
                 return result.model_dump()
             if result.current_page:
                 self.state.current_page = result.current_page
-            if feat["id"] not in self.state.features_shown:
-                self.state.features_shown.append(str(feat["id"]))
+            if result.success and not stopped and fid not in self.state.features_shown:
+                self.state.features_shown.append(fid)
             await self.bus.emit(
                 "skill.executed",
                 {
@@ -404,6 +531,7 @@ class DemoToolExecutor:
             return result.model_dump()
 
         # Headless fallback when no browser is attached (e.g. unit tests)
+        demo.finish_actions(fid, completed=True)
         self.state.current_page = str(feat.get("page", self.state.current_page))
         if feat["id"] not in self.state.features_shown:
             self.state.features_shown.append(str(feat["id"]))
@@ -479,6 +607,7 @@ class DemoToolExecutor:
                 on_narration=self._narration_hook,
                 on_step_speak=self._step_speak_hook,
                 is_cancelled=self._cancel_check,
+                read_only=self.product_map.get("mode") == "external",
             )
             if res.blocked:
                 await self.bus.emit("guardrail.blocked", {"goal": goal, "reason": res.message})
@@ -733,6 +862,17 @@ class DemoToolExecutor:
         target_plan = (
             plans[1] if (len(plans) > 1 and team_size >= 8) else (plans[0] if plans else {})
         )
+        foreign_price = re.search(
+            r"[$€£]|\b(?:USD|EUR|GBP|INR)\b|₹", str(target_plan.get("public_price", ""))
+        )
+        if self.product_map.get("mode") == "external" and foreign_price:
+            return {
+                "ok": False,
+                "message": (
+                    "This product's published prices aren't in Naira, so I won't convert them into "
+                    "an ROI estimate. I can open their pricing page or bring in a specialist."
+                ),
+            }
         unit_price = 95000 if team_size >= 8 else 45000
         price_match = re.search(r"[\d,]+", str(target_plan.get("public_price", "")))
         if price_match:
@@ -980,7 +1120,11 @@ class DemoToolExecutor:
         )
         unbooked_label = (
             clean_details
-            or (f"Proposed {proposed_slot} (to be confirmed by {owner_name})" if proposed_slot else "")
+            or (
+                f"Proposed {proposed_slot} (to be confirmed by {owner_name})"
+                if proposed_slot
+                else ""
+            )
             or "Pending owner confirmation"
         )
         when_label = (
@@ -996,3 +1140,257 @@ class DemoToolExecutor:
         self.state.intent_score = min(100, self.state.intent_score + 10)
         await self.bus.emit("next_step.secured", next_step)
         return next_step
+
+    # ------------------------------------------------------------------
+    # Meeting scheduling (roster + Google busy via API key + booked meetings)
+    # ------------------------------------------------------------------
+
+    def _schedule_candidates(self, role: str) -> list[dict[str, Any]]:
+        """Teammates for a role in routing-priority order (only real roster rows with an id)."""
+        return members_for_role(role, self.team_members, self.routing_rules)
+
+    def _display_tz(self) -> ZoneInfo:
+        try:
+            return ZoneInfo(self.config.prospect_timezone)
+        except Exception:
+            return ZoneInfo("UTC")
+
+    async def _search_slots(
+        self,
+        members: list[dict[str, Any]],
+        *,
+        day: datetime | None,
+        time_of_day: str,
+        duration_minutes: int,
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        tz = self._display_tz()
+        now = datetime.now(UTC)
+        if day is not None:
+            start, end = day, day + timedelta(days=1)
+        else:
+            start, end = now, now + timedelta(days=SEARCH_DAYS)
+        busy, sources = await collect_busy(
+            members, self.meeting_store, start, end, config=self.config
+        )
+        slots = compute_open_slots(
+            members,
+            busy,
+            now=now,
+            window_start=start,
+            window_end=end,
+            duration_minutes=duration_minutes,
+            display_tz=tz,
+            default_timezone=self.config.app_timezone,
+            time_of_day=time_of_day,
+            max_per_day=6 if day is not None else 2,
+        )
+        return slots, sources
+
+    async def _check_availability(
+        self, *, role: str, day: str, time_of_day: str, duration_minutes: int
+    ) -> dict[str, Any]:
+        role = (
+            role
+            if role in {"sales", "marketing", "ba", "account_manager", "product", "operations"}
+            else "sales"
+        )
+        members = self._schedule_candidates(role)
+        if not members:
+            return {
+                "ok": False,
+                "message": f"There's no one on the {role} roster yet, so I can't offer times. "
+                "I'll pass your request to the team instead.",
+            }
+        tz = self._display_tz()
+        today = datetime.now(UTC).astimezone(tz).date()
+        wanted = parse_day(day, today=today) if day else None
+        day_start = datetime.combine(wanted, time.min, tzinfo=tz) if wanted else None
+
+        slots, sources = await self._search_slots(
+            members, day=day_start, time_of_day=time_of_day, duration_minutes=duration_minutes
+        )
+        note = ""
+        if wanted is not None and not slots:
+            # Nothing that day: offer the nearest days instead of a dead end.
+            slots, sources = await self._search_slots(
+                members, day=None, time_of_day=time_of_day, duration_minutes=duration_minutes
+            )
+            note = f"Nothing is open on {wanted.strftime('%A %d %b')}. "
+
+        self.state.offered_slots = slots
+        self.state.offered_slots_role = role
+        payload = {
+            "role": role,
+            "slots": slots,
+            "timezone": self.config.prospect_timezone,
+            "duration_minutes": duration_minutes,
+            "calendar_sources": sources,
+        }
+        await self.bus.emit("availability.offered", payload)
+        if not slots:
+            return {
+                "ok": False,
+                **payload,
+                "message": f"{note}I couldn't find an open {duration_minutes}-minute slot with "
+                f"our {role} team in the next {SEARCH_DAYS} days. I'll ask a teammate to reach out.",
+            }
+        spoken = ", ".join(s["label"] for s in slots[:3])
+        return {
+            "ok": True,
+            **payload,
+            "message": f"{note}Our {role} team is free at {spoken}. Which works best for you?",
+        }
+
+    async def _schedule_call(
+        self,
+        *,
+        slot: str,
+        role: str,
+        email: str,
+        name: str,
+        topic: str,
+        duration_minutes: int,
+    ) -> dict[str, Any]:
+        role = (
+            role
+            if role in {"sales", "marketing", "ba", "account_manager", "product", "operations"}
+            else "sales"
+        )
+        tz = self._display_tz()
+        if email.strip():
+            self.state.prospect["email"] = email.strip()
+        if name.strip() and not self.state.prospect.get("name"):
+            self.state.prospect["name"] = name.strip()
+        slot = slot.strip() or self.state.pending_meeting_slot
+        prospect_email = str(self.state.prospect.get("email") or "").strip()
+        if "@" not in prospect_email:
+            self.state.pending_meeting_slot = slot
+            return {
+                "ok": False,
+                "needs": "email",
+                "message": "Happy to book that. What email address should I send the invite to?",
+            }
+
+        members = self._schedule_candidates(role)
+        if not members:
+            return {
+                "ok": False,
+                "message": f"There's no one on the {role} roster to book with yet.",
+            }
+
+        start, offered = resolve_requested_slot(
+            slot, self.state.offered_slots, now=datetime.now(UTC), tz=tz
+        )
+        if start is None:
+            alt = await self._check_availability(
+                role=role, day=slot, time_of_day="any", duration_minutes=duration_minutes
+            )
+            return {
+                **alt,
+                "ok": False,
+                "message": "I couldn't pin down that time. " + str(alt.get("message", "")),
+            }
+        end = start + timedelta(minutes=duration_minutes)
+        if start < datetime.now(UTC) + timedelta(minutes=15):
+            return {
+                "ok": False,
+                "message": "That time has already passed or is too soon. Could you pick a later time?",
+            }
+
+        # Re-check right before booking: offered slots can go stale while the prospect decides.
+        preferred = list((offered or {}).get("member_ids") or [])
+        ordered = sorted(
+            members,
+            key=lambda m: (
+                preferred.index(str(m["id"])) if str(m["id"]) in preferred else len(preferred)
+            ),
+        )
+        busy, _ = await collect_busy(ordered, self.meeting_store, start, end, config=self.config)
+        free = [
+            m
+            for m in ordered
+            if within_roster(roster_for(m, self.config.app_timezone), start, end)
+            and not any(b_s < end and b_e > start for b_s, b_e in busy.get(str(m["id"]), []))
+        ]
+        meeting: dict[str, Any] | None = None
+        member: dict[str, Any] | None = None
+        for cand in free:
+            try:
+                meeting = await self.meeting_store.create_meeting(
+                    {
+                        "call_id": self.state.call_id,
+                        "team_member_id": str(cand["id"]),
+                        "role": role,
+                        "start_at": start.astimezone(UTC).isoformat(),
+                        "end_at": end.astimezone(UTC).isoformat(),
+                        "timezone": self.config.prospect_timezone,
+                        "prospect_name": str(self.state.prospect.get("name") or ""),
+                        "prospect_email": prospect_email,
+                        "prospect_company": str(self.state.prospect.get("company") or ""),
+                        "topic": topic.strip()
+                        or f"{self.product_map.get('product', 'Product')} follow-up call",
+                        "created_by": self.state.active_agent,
+                    }
+                )
+                member = cand
+                break
+            except SlotTakenError:
+                continue
+
+        label = format_slot_label(start, tz)
+        if meeting is None or member is None:
+            alt = await self._check_availability(
+                role=role,
+                day=start.astimezone(tz).date().isoformat(),
+                time_of_day="any",
+                duration_minutes=duration_minutes,
+            )
+            return {
+                **alt,
+                "ok": False,
+                "message": f"{label} isn't free on the {role} roster. "
+                + str(alt.get("message", "")),
+            }
+
+        person = str(member.get("name") or "our team")
+        invited = bool(meeting.get("invite_delivered"))
+        entry = {
+            "id": meeting.get("id"),
+            "role": role,
+            "team_member_id": member.get("id"),
+            "person": person,
+            "start": start.astimezone(UTC).isoformat(),
+            "end": end.astimezone(UTC).isoformat(),
+            "label": label,
+            "prospect_email": prospect_email,
+            "invite_delivered": invited,
+        }
+        self.state.meetings.append(entry)
+        self.state.offered_slots = []
+        self.state.pending_meeting_slot = ""
+        self.state.owner = {
+            "id": member.get("id"),
+            "name": person,
+            "role": member.get("role", role),
+            "email": member.get("email"),
+        }
+        self.state.next_step = {
+            "type": "meeting",
+            "details": entry["label"],
+            "when": label,
+            "owner": person,
+            "booked": True,
+        }
+        self.state.intent_score = min(100, self.state.intent_score + 10)
+        await self.bus.emit("meeting.scheduled", entry)
+        await self.bus.emit("next_step.secured", self.state.next_step)
+        invite_note = (
+            f"The calendar invite is on its way to {prospect_email}."
+            if invited
+            else f"{person} will send the invite to {prospect_email}."
+        )
+        return {
+            "ok": True,
+            **entry,
+            "message": f"You're booked with {person} from {role} on {label}. {invite_note}",
+        }

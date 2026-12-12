@@ -6,21 +6,77 @@ import json
 import re
 from typing import Any
 
+_FACT_CHARS = 220
+_FACTS_BUDGET = 2200
+
+
+def _website_facts_text(product_map: dict[str, Any]) -> list[str]:
+    """Facts read from the public website, capped so the voice prompt stays small."""
+    # Take facts from every page in turn, so one long home page can't use up the budget.
+    per_page: list[tuple[str, list[str]]] = []
+    for wf in product_map.get("website_facts", []) or []:
+        title = str(wf.get("title") or wf.get("source_url") or "page").strip()
+        snippets = [str(h).strip() for h in (wf.get("headings") or [])[:1]] + [
+            str(f).strip() for f in (wf.get("facts") or [])[:6]
+        ]
+        snippets = [s for s in dict.fromkeys(snippets) if s]
+        if snippets:
+            per_page.append((title, snippets))
+    lines: list[str] = []
+    used = 0
+    for rank in range(max((len(s) for _, s in per_page), default=0)):
+        for title, snippets in per_page:
+            if rank >= len(snippets):
+                continue
+            snippet = snippets[rank]
+            snippet = snippet if len(snippet) <= _FACT_CHARS else f"{snippet[: _FACT_CHARS - 1]}…"
+            line = f"- ({title}) {snippet}"
+            if used + len(line) > _FACTS_BUDGET:
+                return lines
+            used += len(line)
+            lines.append(line)
+    return lines
+
 
 def compact_product_map_text(product_map: dict[str, Any]) -> str:
     """Build a compact voice-loop representation (feature id + 1 line) to fit free-tier limits."""
+    external = product_map.get("mode") == "external"
     lines = [
         f"Product: {product_map.get('product', 'Orbit CRM')} - {product_map.get('summary', '')}",
-        "Features:",
     ]
-    for feat in product_map.get("features", []):
-        lines.append(
-            f"- {feat.get('id')}: {feat.get('name')} ({feat.get('page')}) — {feat.get('benefit', '')}"
-        )
+    if external and product_map.get("target_url"):
+        lines.append(f"Website: {product_map.get('target_url')}")
+
+    facts = _website_facts_text(product_map)
+    if facts:
+        lines.append("What its pages say (your only source on what this product is and does):")
+        lines.extend(facts)
+
+    if external:
+        pages = product_map.get("pages", []) or []
+        if pages:
+            lines.append("Pages found:")
+            for page in pages[:10]:
+                lines.append(f"- {page.get('path')}: {page.get('title')}")
+        # Crawled feature descriptions are written from button labels alone, so only the
+        # id, name and page are given here; what a screen does comes from the facts above.
+        lines.append("Screens you can open with show_feature (id: name, page):")
+        for feat in (product_map.get("features", []) or [])[:16]:
+            lines.append(f"- {feat.get('id')}: {feat.get('name')} ({feat.get('page')})")
+    else:
+        lines.append("Features:")
+        for feat in product_map.get("features", []):
+            lines.append(
+                f"- {feat.get('id')}: {feat.get('name')} ({feat.get('page')}) — {feat.get('benefit', '')}"
+            )
 
     plans = product_map.get("plans", [])
     if plans:
-        lines.append("Public Plans:")
+        lines.append(
+            "Prices seen on its pages (quote as written, say where they came from):"
+            if external
+            else "Public Plans:"
+        )
         for plan in plans:
             lines.append(f"- {plan.get('name')}: {plan.get('public_price')}")
 
@@ -310,7 +366,10 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
     content = {
         w
         for w in _tokens(question)
-        if len(w) > 2 and w not in _STOPWORDS and w not in _GENERIC_WORDS and w not in product_tokens
+        if len(w) > 2
+        and w not in _STOPWORDS
+        and w not in _GENERIC_WORDS
+        and w not in product_tokens
     }
     if not content or _NEGOTIATION_RE.search(question):
         return _not_found()
@@ -322,7 +381,9 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
     faq_need = 1 if n <= 1 else max(2, -(-3 * n // 5))
     min_score = 2 if n >= 3 else 1
     plans: list[dict[str, Any]] = list(product_map.get("plans") or [])
-    plan_source = "from public pricing" if product_map.get("mode") == "external" else "approved_plans"
+    plan_source = (
+        "from public pricing" if product_map.get("mode") == "external" else "approved_plans"
+    )
 
     def _names_ok(hay: set[str]) -> bool:
         return named <= hay
@@ -334,7 +395,9 @@ def answer_from_knowledge(product_map: dict[str, Any], question: str) -> dict[st
                 if str(obj.get("type", "")).lower() == "price" and obj.get("approved_answer"):
                     return _found(str(obj["approved_answer"]), "approved_objections")
         plan_hays = [
-            _tokens(f"{p.get('name', '')} {p.get('public_price', '')} {' '.join(p.get('includes') or [])}")
+            _tokens(
+                f"{p.get('name', '')} {p.get('public_price', '')} {' '.join(p.get('includes') or [])}"
+            )
             for p in plans
         ]
         if named and not any(_names_ok(h) for h in plan_hays):

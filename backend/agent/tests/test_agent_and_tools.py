@@ -573,7 +573,9 @@ async def test_voice_gender_customization_and_detection() -> None:
     )
     await sess.handle_prospect_message("Switch to a male voice please")
     assert sess.state.voice_gender == "male"
-    assert any(evt == "voice.switched" and payload.get("gender") == "male" for evt, payload in events)
+    assert any(
+        evt == "voice.switched" and payload.get("gender") == "male" for evt, payload in events
+    )
 
 
 async def test_interpreter_mode_hindi_team_join_and_commitments() -> None:
@@ -612,11 +614,15 @@ async def test_interpreter_mode_hindi_team_join_and_commitments() -> None:
         for evt, payload in events
     )
     assert any(
-        evt == "transcript.turn" and payload.get("audience") == "prospect" and payload.get("lang") == "hi"
+        evt == "transcript.turn"
+        and payload.get("audience") == "prospect"
+        and payload.get("lang") == "hi"
         for evt, payload in events
     )
     assert any(
-        evt == "transcript.turn" and payload.get("audience") == "team" and not payload.get("audio_b64")
+        evt == "transcript.turn"
+        and payload.get("audience") == "team"
+        and not payload.get("audio_b64")
         for evt, payload in events
     )
 
@@ -759,7 +765,9 @@ async def test_interpreter_mode_english_prospect_stays_quiet_and_tts_warning() -
     assert len(warnings) == 1
     assert warnings[0][1]["language"] == "yo"
     # Second turn still suppresses duplicate warning while keeping captions-only flag
-    yo_turn = await sess_yo._interpret_turn("Welcome to Orbit CRM", role_norm="team", speaker="Rahul")
+    yo_turn = await sess_yo._interpret_turn(
+        "Welcome to Orbit CRM", role_norm="team", speaker="Rahul"
+    )
     assert yo_turn["tts_unavailable"] is True
     assert yo_turn["audio_b64"] is None
     assert sum(1 for e in yo_events if e[0] == "interpreter.tts_unavailable") == 1
@@ -923,7 +931,9 @@ async def test_remote_click_guards_title_and_never_reads_input_values() -> None:
         icon_res = await controller.remote_click_at(60, 60)
         link_res = await controller.remote_click_at(80, 155)
         field_res = await controller.remote_click_at(100, 255)
-        flags = await page.evaluate("() => [Boolean(window.__deleted), Boolean(window.__loggedOut)]")
+        flags = await page.evaluate(
+            "() => [Boolean(window.__deleted), Boolean(window.__loggedOut)]"
+        )
         await browser.close()
 
     assert icon_res["blocked"] is True and link_res["blocked"] is True

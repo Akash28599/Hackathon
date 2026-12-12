@@ -14,7 +14,7 @@ from urllib.parse import urljoin, urlparse
 
 from pydantic import BaseModel, Field
 
-from .guardrail import check_action_allowed, is_same_origin
+from .guardrail import check_action_allowed, check_external_site_action, is_same_origin
 from .highlight import clear_highlight, highlight_locator, type_human_text
 from .locate import format_elements_summary, get_visible_page_text, list_interactive_elements
 from .skills import SkillResult, _wait_with_cancel
@@ -330,8 +330,13 @@ async def execute_dynamic_goal(
     on_auth_retry: Callable[[], Awaitable[bool]] | None = None,
     on_step_speak: StepSpeakHook | None = None,
     is_cancelled: CancelCheck | None = None,
+    read_only: bool = False,
 ) -> SkillResult:
-    """Dynamically inspect live DOM, synthesize safe Playwright steps, verify guardrails, and execute."""
+    """Dynamically inspect live DOM, synthesize safe Playwright steps, verify guardrails, and execute.
+
+    ``read_only`` is set on real websites studied from a URL: navigating and highlighting are
+    allowed, but typing, choosing options and clicking submit/join/sign-up style controls are not.
+    """
     # Only ignore explicit trailing disclaimers like "without deleting/changing settings" after a safe action;
     # never strip clauses starting with "never mind..." or targeting destructive verbs directly.
     affirmative_goal = re.sub(
@@ -458,6 +463,17 @@ async def execute_dynamic_goal(
                 )
                 if not label_hay and step.action == "click":
                     step_guard = check_action_allowed("", safe=False, require_label=True)
+                if step_guard.allowed and read_only:
+                    if step.action in {"fill", "select"}:
+                        step_guard = check_external_site_action("fill in")
+                        step_guard.reason = (
+                            "On a real website I only show and explain; I won't type into its "
+                            "forms. You can fill it in yourself once you're ready."
+                        )
+                    elif step.action == "click":
+                        step_guard = check_external_site_action(
+                            f"{label_hay} {target_el.get('href', '') if target_el else ''}"
+                        )
                 if not step_guard.allowed:
                     return SkillResult(
                         success=False,
@@ -663,7 +679,9 @@ async def resolve_broken_skill_step(
     safe_elements: list[dict[str, Any]] = []
     for el in elements:
         label = " ".join(
-            str(el.get(k) or "").strip() for k in ("text", "aria", "title", "testid", "href") if el.get(k)
+            str(el.get(k) or "").strip()
+            for k in ("text", "aria", "title", "testid", "href")
+            if el.get(k)
         )
         if check_action_allowed(label, safe=False, require_label=True).allowed:
             safe_elements.append(el)

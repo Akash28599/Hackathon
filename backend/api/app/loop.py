@@ -3,9 +3,10 @@
 With ``--reload`` (or ``--workers``), uvicorn runs the app on ``asyncio.SelectorEventLoop`` on
 Windows. That loop cannot start subprocesses, so Playwright cannot launch Chromium: calls then run
 with no product screen and every "show feature" step fails. Pass this factory with ``--loop`` to
-keep a ``ProactorEventLoop``:
+keep a ``ProactorEventLoop``.
 
-    python -m uvicorn app.main:app --app-dir backend/api --reload --loop app.loop:proactor_loop
+``--reload`` plus a Proactor loop breaks after the first reload (``WinError 87``), so for
+development use ``python backend/api/run_dev.py``, which restarts the whole process instead.
 """
 
 from __future__ import annotations

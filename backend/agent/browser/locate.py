@@ -98,6 +98,48 @@ def format_elements_summary(elements: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
+async def get_viewport_text(page: Any, limit: int = 600) -> str:
+    """Text inside the current viewport (or an open dialog), top to bottom.
+
+    Unlike ``get_visible_page_text`` this follows scrolling, so after a walkthrough moves down a
+    long page the agent describes the section on screen, not the top of the page.
+    """
+    try:
+        raw: str = await page.evaluate(
+            """(maxLen) => {
+                const shown = (el) => {
+                    const st = window.getComputedStyle(el);
+                    return st.display !== 'none' && st.visibility !== 'hidden';
+                };
+                const modal = Array.from(
+                    document.querySelectorAll('[role="dialog"], [aria-modal="true"]')
+                ).filter((m) => shown(m) && m.getBoundingClientRect().width > 0).pop();
+                if (modal) return (modal.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, maxLen);
+                const vh = window.innerHeight;
+                const parts = [];
+                let total = 0;
+                const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+                for (let n = walker.nextNode(); n && total < maxLen; n = walker.nextNode()) {
+                    const el = n.parentElement;
+                    if (!el || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(el.tagName)) continue;
+                    if (el.closest('#metamate-spotlight-root')) continue;
+                    const t = (n.textContent || '').replace(/\\s+/g, ' ').trim();
+                    if (!t) continue;
+                    const r = el.getBoundingClientRect();
+                    if (r.width === 0 || r.height === 0 || r.bottom <= 0 || r.top >= vh) continue;
+                    if (!shown(el)) continue;
+                    parts.push(t);
+                    total += t.length + 1;
+                }
+                return parts.join(' ').slice(0, maxLen);
+            }""",
+            limit,
+        )
+        return raw.strip()
+    except Exception:
+        return ""
+
+
 async def get_visible_page_text(page: Any, limit: int = 900) -> str:
     """Return compact visible screen text so the planner can spot charts, KPIs, or labels dynamically."""
     try:

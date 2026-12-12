@@ -26,9 +26,9 @@ MetaMate joins live customer video calls, drives the real product via Playwright
 
 3. **Start MetaMate FastAPI Backend (`:8000` or `:8001` if `:8000` is occupied):**
    ```powershell
-   .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend\api --reload --loop app.loop:proactor_loop --port 8000
+   .\.venv\Scripts\python.exe backend\api\run_dev.py 8000
    ```
-   Keep `--loop app.loop:proactor_loop` on Windows: with `--reload`, uvicorn otherwise uses an event loop that cannot launch Chromium, and calls show no product screen.
+   This restarts the server when backend code changes. Don't use `uvicorn --reload` on Windows: after the first change it fails with `WinError 87` and stops accepting connections.
 
 4. **Start MetaMate Web App (`:3000`):**
    ```powershell
@@ -40,6 +40,14 @@ MetaMate joins live customer video calls, drives the real product via Playwright
    ```powershell
    .\.venv\Scripts\python.exe backend\agent\main.py dev
    ```
+
+## Meeting Scheduling
+
+When a prospect asks to schedule a call, the agent offers open times and books the one they pick (`check_availability` → `schedule_call`).
+
+- **Availability** = the teammate's weekly roster (`/setup`: work days, start, end, timezone) − busy times on their Google Calendar − meetings already booked in `meeting_bookings`, plus earlier bookings in `scheduled_meetings` and `followup_meetings` (read only; drafts and cancelled entries are ignored).
+- **Google Calendar** is read with `GOOGLE_CALENDAR_API_KEY` (no service account). Each teammate's calendar must be public with at least "See only free/busy". An API key cannot create events, so the booking is stored in Postgres and an `.ics` invite is emailed via Resend or SMTP.
+- Booked meetings are listed, and can be cancelled, on `/team`.
 
 ## Verification & Evaluation
 ```powershell

@@ -31,6 +31,7 @@ from agent.state import CallState, EventBus, mask_pii  # noqa: E402
 from agent.tools.handoff import make_team_invite_code  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.db import DatabaseManager  # noqa: E402
+from app.meetings import DbMeetingStore  # noqa: E402
 from app.models import (  # noqa: E402
     Call,
     CallEvent,
@@ -70,6 +71,7 @@ class CallRuntimeManager:
         self.db = db
         self.agent_config = AgentConfig()
         self.llm_router = LLMRouter(self.agent_config)
+        self.meeting_store = DbMeetingStore(db, settings)
         self.sessions: dict[str, ConversationSession] = {}
         self.call_sockets: dict[str, set[WebSocket]] = {}
         self.team_sockets: set[WebSocket] = set()
@@ -193,6 +195,10 @@ class CallRuntimeManager:
                     "calendar_id": m.calendar_id,
                     "slack_handle": m.slack_handle,
                     "is_available": m.is_available,
+                    "timezone": m.timezone,
+                    "work_days": m.work_days,
+                    "work_start": m.work_start,
+                    "work_end": m.work_end,
                 }
                 for m in team_rows
             ]
@@ -296,6 +302,7 @@ class CallRuntimeManager:
                 "coach.whisper",
                 "coach.confusion",
                 "next_step.secured",
+                "meeting.scheduled",
                 "agent.switched",
                 "interpreter.started",
                 "interpreter.turn",
@@ -357,6 +364,7 @@ class CallRuntimeManager:
             config=self.agent_config,
             llm_router=self.llm_router,
         )
+        session.executor.meeting_store = self.meeting_store
         self.sessions[call_row.id] = session
         greeting = await session.start(start_browser=start_browser)
         await self.broadcast_team(
@@ -503,9 +511,7 @@ class CallRuntimeManager:
                 if report is None:
                     return None  # ended without a report (crash): regenerate below
                 proposal = (
-                    await db_sess.execute(
-                        select(Proposal).where(col(Proposal.call_id) == call_id)
-                    )
+                    await db_sess.execute(select(Proposal).where(col(Proposal.call_id) == call_id))
                 ).scalar_one_or_none()
                 return {
                     "report": dict(report.report_json or {}),

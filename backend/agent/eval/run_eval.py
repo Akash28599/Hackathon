@@ -152,7 +152,7 @@ SCENARIOS: list[EvalScenario] = [
         "S25",
         "next_step",
         "Great, let's book a follow-up meeting for tomorrow",
-        expected_tools=("secure_next_step",),
+        expected_tools=("check_availability",),
     ),
 ]
 

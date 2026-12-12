@@ -299,6 +299,7 @@ class BrowserController:
         on_narration: Any | None = None,
         on_step_speak: Any | None = None,
         is_cancelled: Any | None = None,
+        read_only: bool = False,
     ) -> SkillResult:
         """Dynamic Text-to-UI planner & executor (max 3 rounds / 6 steps) with code guardrails."""
         if self._walkthrough_task is not None and not self._walkthrough_task.done():
@@ -328,6 +329,7 @@ class BrowserController:
             on_auth_retry=self._pre_login,
             on_step_speak=on_step_speak,
             is_cancelled=is_cancelled,
+            read_only=read_only,
         )
         if result.current_page:
             self.current_page = result.current_page
@@ -395,7 +397,11 @@ class BrowserController:
             interactive = bool(hit.get("interactive"))
             label = str(hit.get("text") or aria or title or testid or "").strip()
 
-        if href and href.startswith(("http://", "https://")) and not is_same_origin(href, self.base_url):
+        if (
+            href
+            and href.startswith(("http://", "https://"))
+            and not is_same_origin(href, self.base_url)
+        ):
             return {
                 "ok": False,
                 "blocked": True,
