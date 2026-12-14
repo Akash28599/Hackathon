@@ -1047,6 +1047,21 @@ class ConversationSession:
                 # (in the prospect's language) and drop the rest.
                 result.text = _first_sentences(result.text, 2)
             result.tool_calls = kept
+        if any(tc.name == "start_guided_tour" for tc in result.tool_calls):
+            # The tour opens every page itself: drop page moves from the same turn so the
+            # first page is not shown twice.
+            result.tool_calls = [
+                tc
+                for tc in result.tool_calls
+                if tc.name != "start_guided_tour" and tc.name not in _BROWSER_TOOLS
+            ]
+            started = self.state.active_agent == "metamate" and self._start_tour(restart=True)
+            if started and not result.text.strip():
+                result.text = await self._localize("Great, let's start.")
+            elif not started and not result.text.strip():
+                result.text = await self._localize(
+                    "I can't open the product right now, but ask me anything about it."
+                )
         self._has_introduced = True
 
         # Run TTS audio synthesis and Playwright/tool execution concurrently for Karumi-speed parallel response.
@@ -2507,8 +2522,20 @@ class ConversationSession:
                 "Do not re-show pages the tour will cover."
             )
         if self._tour_state == "done":
-            return "Guided tour: finished."
-        return ""
+            return (
+                "Guided tour: finished. Call start_guided_tour only if the user asks to see "
+                "the whole tour again."
+            )
+        if (
+            self.state.active_agent != "metamate"
+            or self.product_map.get("blocked_by_bot")
+            or not self._tour_features()
+        ):
+            return ""  # no tour this agent can start
+        return (
+            "Guided tour: not started. Call start_guided_tour when the user agrees to the "
+            "walkthrough or asks for a full demo."
+        )
 
     def _tour_should_stop(self) -> bool:
         return (
