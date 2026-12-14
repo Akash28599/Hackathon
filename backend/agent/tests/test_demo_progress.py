@@ -339,43 +339,6 @@ async def test_resuming_a_step_whose_actions_finished_does_not_repeat_them() -> 
     assert browser.actions == []  # only navigation; nothing clicked or saved again
 
 
-async def test_asking_again_for_a_finished_walkthrough_replays_it_in_full() -> None:
-    """Whether it was seen in one go, or finished after an interruption."""
-    for interrupted_first in (False, True):
-        state = CallState(call_id="demo-again")
-        state.demo.rebuild(WALKTHROUGH)
-        browser = FakeBrowser()
-        executor = DemoToolExecutor(
-            state=state,
-            bus=EventBus("demo-again"),
-            product_map=WALKTHROUGH,
-            browser=browser,  # type: ignore[arg-type]
-            config=AgentConfig(mock_mode="on"),
-        )
-        spoken: list[str] = []
-
-        async def speak(
-            text: str, spoken: list[str] = spoken, state: CallState = state
-        ) -> float:
-            spoken.append(text)
-            state.demo.line_sent(f"t{text}", text, feature_id="orders_tour", heard_now=False)
-            return 0.0
-
-        executor.set_step_hooks(on_step_speak=speak, is_cancelled=lambda: False)
-        await executor.execute("show_feature", {"feature_id": "orders_tour"})
-        if interrupted_first:
-            state.demo.interrupted()
-            await executor.execute("show_feature", {"feature_id": "orders_tour"})  # resume
-        state.demo.new_turn()
-        assert status(state.demo, "orders_tour") == "done"
-
-        browser.actions.clear()
-        spoken.clear()
-        await executor.execute("show_feature", {"feature_id": "orders_tour"})
-        assert browser.actions == [s["say"] for s in WALKTHROUGH["features"][0]["steps"]]
-        assert len(spoken) == 3
-
-
 def test_same_product_keeps_progress() -> None:
     demo = DemoProgress()
     demo.rebuild(WALKTHROUGH)

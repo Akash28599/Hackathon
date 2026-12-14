@@ -138,12 +138,6 @@ class DemoProgress(BaseModel):
         item = self.feature(feature_id)
         return set(item.heard) if item else set()
 
-    def forget_heard(self, feature_id: str) -> None:
-        """The prospect asked to see a finished feature again: narrate it from the start."""
-        item = self.feature(feature_id)
-        if item is not None:
-            item.heard = []
-
     # ---- what was heard ---------------------------------------------------------------
 
     def line_sent(

@@ -468,15 +468,8 @@ class DemoToolExecutor:
         fid = str(feat["id"])
         demo = self.state.demo
         earlier = demo.feature(fid)
-        # Read before start_feature changes the status. Only a walkthrough that was cut off is
-        # resumed; one the prospect saw to the end runs in full when they ask for it again.
-        seen_to_the_end = earlier is not None and earlier.status == "done"
-        actions_already_done = (
-            earlier is not None and earlier.actions_finished and not seen_to_the_end
-        )
-        run_steps = self.feature_steps_for(feat, args)
-        if seen_to_the_end and any(str(s.get("action")) != "goto" for s in run_steps):
-            demo.forget_heard(fid)  # narrate the replay too
+        actions_already_done = earlier is not None and earlier.actions_finished
+        run_steps = self.feature_steps_for(feat, args)  # before start_feature changes the status
         demo.start_feature(fid, name=str(feat.get("name") or fid), page=str(feat.get("page") or ""))
         run_feat = {**feat, "steps": run_steps}
         if actions_already_done:
@@ -489,8 +482,8 @@ class DemoToolExecutor:
         async def _on_step(step_info: dict[str, Any]) -> None:
             await self.bus.emit("skill.step", {"feature_id": feat["id"], **step_info})
 
-        # Re-opening an interrupted feature restores the screen but only narrates the steps the
-        # prospect has not heard yet, so the walkthrough resumes.
+        # Re-opening a feature restores the screen (every action runs again) but only narrates
+        # the steps the prospect has not heard yet, so an interrupted walkthrough resumes.
         speak_hook = self._step_speak_hook
         already_heard = demo.heard_lines(fid)
         step_speak: Any = speak_hook
