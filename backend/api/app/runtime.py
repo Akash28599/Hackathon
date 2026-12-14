@@ -23,7 +23,11 @@ if _BACKEND_ROOT not in sys.path:
 from agent.agents.analyst import generate_call_report  # noqa: E402
 from agent.agents.deal_desk import generate_proposal  # noqa: E402
 from agent.agents.session_runner import ConversationSession  # noqa: E402
-from agent.browser.controller import BrowserController  # noqa: E402
+from agent.browser.controller import (  # noqa: E402
+    BrowserController,
+    close_shared_browser,
+    prewarm_shared_browser,
+)
 from agent.config import AgentConfig  # noqa: E402
 from agent.llm import LLMRouter  # noqa: E402
 from agent.speech.language_router import normalize_voice_gender  # noqa: E402
@@ -754,6 +758,10 @@ class CallRuntimeManager:
         now_lagos = datetime.now(ZoneInfo(self.settings.prospect_timezone))
         return now_lagos.hour < 8 or now_lagos.hour >= 18
 
+    async def prewarm_browser(self) -> bool:
+        """Launch the shared Chromium now so the first call's product screen is not delayed."""
+        return await prewarm_shared_browser()
+
     async def shutdown(self) -> None:
         self.active_call_meta.clear()
         self.active_call_events.clear()
@@ -763,3 +771,4 @@ class CallRuntimeManager:
                 await sess.close()
         for task in list(self._bg_tasks):
             task.cancel()
+        await close_shared_browser()

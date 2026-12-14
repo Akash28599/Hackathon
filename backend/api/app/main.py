@@ -59,10 +59,17 @@ def create_app(
             except Exception as exc:
                 logger.debug("Initial setup cache warmup skipped (%s)", type(exc).__name__)
         warm_task = asyncio.create_task(runtime.keep_warm())
+        if cfg.browser_prewarm and loop_can_start_browser():
+            # Background: startup stays fast, and the first call reuses this Chromium.
+            prewarm_task: asyncio.Task[bool] | None = asyncio.create_task(runtime.prewarm_browser())
+        else:
+            prewarm_task = None
         try:
             yield
         finally:
             warm_task.cancel()
+            if prewarm_task is not None and not prewarm_task.done():
+                prewarm_task.cancel()
             await runtime.shutdown()
             await db.dispose()
 

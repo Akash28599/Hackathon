@@ -34,6 +34,80 @@ logger = logging.getLogger(__name__)
 FrameCallback = Callable[[str], Awaitable[None]]  # receives base64-encoded JPEG frame
 
 
+class _SharedChromium:
+    """One Chromium process shared by every call on this event loop.
+
+    Launching Chromium is the slow part of a call's start on a small container, so it is done
+    once (at API startup via ``prewarm_shared_browser``) and each call only opens a new,
+    isolated browser context, which takes milliseconds.
+    """
+
+    def __init__(self) -> None:
+        self.playwright: Playwright | None = None
+        self.browser: Browser | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.headless = True
+        # Cookies/localStorage of a finished sandbox login, keyed by sandbox origin. A new
+        # context starts already signed in, so the login form is skipped on later calls.
+        self.storage_states: dict[str, Any] = {}
+        self._lock: asyncio.Lock | None = None
+
+    def _usable(self) -> bool:
+        return (
+            self.browser is not None
+            and self.loop is asyncio.get_running_loop()
+            and self.browser.is_connected()
+        )
+
+    async def get(self, *, headless: bool = True) -> Browser:
+        loop = asyncio.get_running_loop()
+        if self._lock is None or self.loop is not loop:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._usable() and self.headless == headless and self.browser is not None:
+                return self.browser
+            if self.loop is loop:
+                await self.close()
+            else:
+                # Objects bound to another (closed) loop cannot be awaited here; drop them.
+                self.playwright = None
+                self.browser = None
+                self.storage_states.clear()
+            self.playwright = await async_playwright().start()
+            self.browser = await self.playwright.chromium.launch(headless=headless)
+            self.loop = loop
+            self.headless = headless
+            return self.browser
+
+    async def close(self) -> None:
+        if self.browser is not None:
+            with contextlib.suppress(Exception):
+                await self.browser.close()
+        if self.playwright is not None:
+            with contextlib.suppress(Exception):
+                await self.playwright.stop()
+        self.browser = None
+        self.playwright = None
+        self.storage_states.clear()
+
+
+_shared = _SharedChromium()
+
+
+async def prewarm_shared_browser() -> bool:
+    """Launch the shared Chromium ahead of the first call. Returns False if it cannot start."""
+    try:
+        await _shared.get()
+        return True
+    except Exception as exc:
+        logger.warning("Chromium pre-warm failed (%s)", type(exc).__name__)
+        return False
+
+
+async def close_shared_browser() -> None:
+    await _shared.close()
+
+
 def _origin(url: str) -> str:
     """scheme://host[:port] in lower case, or "" for non-http(s) URLs."""
     parsed = urlparse(url)
@@ -63,8 +137,6 @@ class BrowserController:
             demo_pass if demo_pass is not None else self.config.demo_pass.get_secret_value()
         )
         self.bot_blocked = False
-        self._playwright: Playwright | None = None
-        self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._cdp: CDPSession | None = None
@@ -94,24 +166,34 @@ class BrowserController:
         self._video_source = video_source
 
     async def start(self, *, headless: bool = True) -> bool:
-        """Launch Chromium 1280x720, pre-login to DEMO_APP_URL, and start CDP screencast."""
+        """Open a 1280x720 page on the shared Chromium, stream it, then pre-login to the site.
+
+        The screencast starts on the blank page, before navigation, so the call room shows the
+        product screen as soon as the first paint lands instead of after the whole login.
+        """
         async with self._lock:
             if self._page is not None:
                 return True
             try:
-                self._playwright = await async_playwright().start()
-                self._browser = await self._playwright.chromium.launch(headless=headless)
-                self._context = await self._browser.new_context(
-                    viewport={"width": self.WIDTH, "height": self.HEIGHT}
+                browser = await _shared.get(headless=headless)
+                demo_origin = _origin(self.config.demo_app_url)
+                saved_state = (
+                    _shared.storage_states.get(demo_origin)
+                    if demo_origin and _origin(self.base_url) == demo_origin
+                    else None
+                )
+                self._context = await browser.new_context(
+                    viewport={"width": self.WIDTH, "height": self.HEIGHT},
+                    storage_state=saved_state,
                 )
                 self._page = await self._context.new_page()
-                await self._pre_login()
                 await self._start_screencast()
+                await self._pre_login()
                 await self.capture_snapshot_b64()
                 return True
             except Exception as exc:
                 logger.warning("BrowserController failed to start (%s)", type(exc).__name__)
-                await self.close()
+                await self._close_unlocked()
                 return False
 
     async def _dismiss_banners(self) -> None:
@@ -138,17 +220,29 @@ class BrowserController:
         is_orbit_sandbox = bool(demo_origin) and _origin(base) == demo_origin
         try:
             if is_orbit_sandbox:
-                login_url = f"{self.config.demo_app_url.rstrip('/')}/login"
-                await self._page.goto(login_url, wait_until="domcontentloaded", timeout=8000)
-                email_loc = self._page.get_by_test_id("login-email")
-                if _origin(self._page.url) == demo_origin and await email_loc.is_visible(
-                    timeout=2000
-                ):
-                    await email_loc.fill(self.demo_user)
-                    # Secret stays exclusively inside Playwright fill; never logged or sent to LLM.
-                    await self._page.get_by_test_id("login-password").fill(self.demo_pass)
-                    await self._page.get_by_test_id("login-submit").click(timeout=5000)
-                    await self._page.wait_for_url("**/dashboard**", timeout=5000)
+                sandbox = self.config.demo_app_url.rstrip("/")
+                if demo_origin in _shared.storage_states:
+                    # Signed-in session from an earlier call: go straight to the dashboard.
+                    await self._page.goto(
+                        f"{sandbox}/dashboard", wait_until="domcontentloaded", timeout=10000
+                    )
+                if "/dashboard" not in self._page.url:
+                    await self._page.goto(
+                        f"{sandbox}/login", wait_until="domcontentloaded", timeout=10000
+                    )
+                    email_loc = self._page.get_by_test_id("login-email")
+                    if _origin(self._page.url) == demo_origin and await email_loc.is_visible(
+                        timeout=3000
+                    ):
+                        await email_loc.fill(self.demo_user)
+                        # Secret stays exclusively inside Playwright fill; never logged or sent
+                        # to an LLM.
+                        await self._page.get_by_test_id("login-password").fill(self.demo_pass)
+                        await self._page.get_by_test_id("login-submit").click(timeout=5000)
+                        await self._page.wait_for_url("**/dashboard**", timeout=8000)
+                if self._context is not None and "/dashboard" in self._page.url:
+                    with contextlib.suppress(Exception):
+                        _shared.storage_states[demo_origin] = await self._context.storage_state()
             else:
                 await self._page.goto(base, wait_until="domcontentloaded", timeout=10000)
                 page_text = (await self._page.inner_text("body") or "")[:900].lower()
@@ -582,18 +676,17 @@ class BrowserController:
         if self._walkthrough_task is not None and not self._walkthrough_task.done():
             self._walkthrough_task.cancel()
         async with self._lock:
-            if self._cdp is not None and self._screencast_active:
-                with contextlib.suppress(Exception):
-                    await self._cdp.send("Page.stopScreencast")
-            self._screencast_active = False
-            self._cdp = None
-            if self._browser is not None:
-                with contextlib.suppress(Exception):
-                    await self._browser.close()
-            self._browser = None
-            self._context = None
-            self._page = None
-            if self._playwright is not None:
-                with contextlib.suppress(Exception):
-                    await self._playwright.stop()
-            self._playwright = None
+            await self._close_unlocked()
+
+    async def _close_unlocked(self) -> None:
+        """Close this call's context; the shared Chromium stays up for the next call."""
+        if self._cdp is not None and self._screencast_active:
+            with contextlib.suppress(Exception):
+                await self._cdp.send("Page.stopScreencast")
+        self._screencast_active = False
+        self._cdp = None
+        if self._context is not None:
+            with contextlib.suppress(Exception):
+                await self._context.close()
+        self._context = None
+        self._page = None
