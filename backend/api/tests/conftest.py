@@ -26,4 +26,5 @@ def sample_settings() -> Settings:
         mock_mode="auto",
         llm_provider="groq",
         demo_pass=SecretStr("super-secret-demo-password"),
+        browser_prewarm=False,
     )

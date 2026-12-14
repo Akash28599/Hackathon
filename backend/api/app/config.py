@@ -87,6 +87,8 @@ class Settings(BaseSettings):
     demo_user: str = "demo@orbitcrm.test"
     demo_pass: SecretStr = SecretStr("")
     demo_reset_token: SecretStr = SecretStr("")
+    # Launch Chromium at startup so the first call's product screen does not wait for it.
+    browser_prewarm: bool = True
 
     # App behavior
     mock_mode: MockMode = "auto"

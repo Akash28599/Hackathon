@@ -14,10 +14,10 @@ from typing import Any
 import pytest
 
 from agent.agents import session_runner
-from agent.agents.session_runner import ConversationSession
+from agent.agents.session_runner import ConversationSession, accepts_walkthrough
 from agent.browser.scroll import parse_scroll_request
 from agent.config import AgentConfig
-from agent.llm import MockLLM
+from agent.llm import LLMResult, MockLLM, ToolCallRequest
 from agent.state import CallState, EventBus
 from app.seed import ORBIT_PRODUCT_MAP
 
@@ -277,6 +277,80 @@ async def test_yes_to_the_offer_starts_the_walkthrough(quick_tour: None) -> None
     assert res["reply"] == "Great, let's start."
     await _until(lambda: "dashboard_overview" in sess._tour_done_ids)
     sess.stop_tour()
+
+
+async def test_a_longer_yes_to_the_offer_starts_the_walkthrough(quick_tour: None) -> None:
+    sess = await _started("greet-4")
+    res = await sess.handle_prospect_message("Yes you can go ahead")
+    assert res["reply"] == "Great, let's start."
+    await _until(lambda: "dashboard_overview" in sess._tour_done_ids)
+    sess.stop_tour()
+
+
+def _model_calls(sess: ConversationSession, *tool_names: str, text: str = "") -> list[str]:
+    """Stand in for the model: answer every turn with these tool calls; record the user text."""
+    seen: list[str] = []
+
+    async def _complete_turn(**kwargs: Any) -> LLMResult:
+        seen.append(str((kwargs.get("mock_context") or {}).get("user_text", "")))
+        return LLMResult(
+            text=text,
+            tool_calls=[
+                ToolCallRequest(
+                    id=f"t{i}",
+                    name=name,
+                    arguments={"feature_id": "dashboard_overview"}
+                    if name == "show_feature"
+                    else {},
+                )
+                for i, name in enumerate(tool_names)
+            ],
+            provider="test",
+            model="test",
+            latency_ms=0.0,
+        )
+
+    sess.llm.complete_turn = _complete_turn  # type: ignore[method-assign]
+    return seen
+
+
+async def test_a_yes_in_any_words_starts_the_tour_through_the_model(quick_tour: None) -> None:
+    """A go-ahead the shortcut doesn't know reaches the model, whose tool runs the full tour."""
+    sess = await _started("greet-5")
+    seen = _model_calls(sess, "start_guided_tour", "show_feature")
+    res = await sess.handle_prospect_message("haan chalo, u can go bro")
+    assert seen == ["haan chalo, u can go bro"]
+    assert res["reply"] == "Great, let's start."
+    # The page move in the same turn is dropped: the tour opens every page itself.
+    assert [t["tool"] for t in res["tools"]] == []
+    await _until(lambda: sess._tour_state == "done", timeout=30)
+    assert sess._tour_done_ids == {str(f["id"]) for f in sess._tour_features()}
+
+
+async def test_the_model_answering_a_question_does_not_start_the_tour(quick_tour: None) -> None:
+    sess = await _started("greet-6")
+    _model_calls(sess, text="Pricing is handled by our sales team.")
+    await sess.handle_prospect_message("yes, but what does it cost?")
+    await asyncio.sleep(0.3)
+    assert sess._tour_state == "idle"
+
+
+async def test_the_model_is_told_whether_the_tour_has_started(quick_tour: None) -> None:
+    sess = await _started("greet-7")
+    assert "Call start_guided_tour" in sess._tour_status_note()
+    sess._tour_state = "running"
+    assert "in progress" in sess._tour_status_note()
+    sess._tour_state = "idle"
+    sess.state.active_agent = "ava"  # Ava has no tour tool
+    assert sess._tour_status_note() == ""
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Yes, but what does it cost?", "yes show me deals first", "Okay not now", "No thanks"],
+)
+def test_a_yes_with_another_request_is_not_taken_as_go_ahead(text: str) -> None:
+    assert not accepts_walkthrough(text, "Orbit CRM")
 
 
 async def test_a_specific_request_after_the_greeting_does_not_start_the_tour(

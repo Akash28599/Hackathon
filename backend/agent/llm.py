@@ -833,6 +833,7 @@ class LLMRouter:
         self._anthropic_loop_id: int | None = None
         self._openai_clients: dict[tuple[str, int], AsyncOpenAI] = {}
         self._thinking_unsupported_models: set[str] = set()
+        self._effort_unsupported_models: set[str] = set()
 
     def _model_for(self, provider: str, tier: Tier) -> str:
         if provider == "groq":
@@ -1152,15 +1153,24 @@ class LLMRouter:
         }
         if model not in self._thinking_unsupported_models and "haiku" in model.lower():
             create_kwargs["thinking"] = {"type": "disabled"}
+        elif model not in self._effort_unsupported_models:
+            # Sonnet/Opus 5.x always think (Sonnet defaults to "high" effort). "medium" keeps
+            # answers accurate while cutting the pause a live voice turn can't afford.
+            create_kwargs["output_config"] = {"effort": "medium"}
         if anthropic_tools:
             create_kwargs["tools"] = anthropic_tools
 
         try:
             resp = await client.messages.create(**create_kwargs)
         except Exception as exc:
-            if "thinking" in str(exc).lower():
+            err = str(exc).lower()
+            if "thinking" in err and "thinking" in create_kwargs:
                 self._thinking_unsupported_models.add(model)
                 create_kwargs.pop("thinking", None)
+                resp = await client.messages.create(**create_kwargs)
+            elif ("effort" in err or "output_config" in err) and "output_config" in create_kwargs:
+                self._effort_unsupported_models.add(model)
+                create_kwargs.pop("output_config", None)
                 resp = await client.messages.create(**create_kwargs)
             else:
                 raise

@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -196,14 +197,42 @@ _NAME_QUESTION = {
 # "Yes" to the agent's offer of a walkthrough.
 _TOUR_YES = re.compile(
     r"^\W*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|alright|go ahead|please do|proceed|of course"
-    r"|definitely|why not|let'?s go|let'?s do it|sounds good|go on|haan|bẹ́ẹ̀ni|beeni|ee|yauwa|to)\b(?!\s+\w+\s+\w+\s+\w+)",
+    r"|definitely|why not|let'?s go|let'?s do it|sounds good|go on|haan|bẹ́ẹ̀ni|beeni|ee|yauwa|to)\b",
     re.IGNORECASE,
+)
+# Words that may follow the "yes" and still mean only "go ahead with the walkthrough":
+# "Yes you can go ahead", "Okay sure, please start the demo". Any other word ("yes, but what
+# does it cost?", "yes, show me deals first") leaves the reply to the model.
+_TOUR_YES_FILLER_WORDS = (
+    "a absolutely ahead alright alrighty and begin bẹ́ẹ̀ni beeni can carry course definitely demo "
+    "do dey ee fine for go good great haan hai i i'm im it ji just kindly let let's lets like "
+    "love me metamate nice now of ok okay on perfect please proceed ready right sounds start "
+    "sure that thank thanks the then theek through to tour us walk walkthrough we with would "
+    "yauwa yeah yep yes you yup"
+)
+_TOUR_YES_FILLER = frozenset(
+    unicodedata.normalize("NFC", word) for word in _TOUR_YES_FILLER_WORDS.split()
 )
 _WALKTHROUGH_OFFER = re.compile(
     r"(?:walk you through|show you around|quick tour|tour of|waka you through|fi .* hàn yín"
-    r"|nuna maka|gosi gị|दिखाऊँ)",
+    r"|nuna maka|gosi gị|दिखाऊँ"
+    r"|(?:start|begin|run|give you|show you)\s+(?:the|a|your)\s+(?:quick\s+|short\s+|full\s+)?"
+    r"(?:demo|tour|walkthrough))",
     re.IGNORECASE,
 )
+
+
+def accepts_walkthrough(text: str, product: str = "") -> bool:
+    """Is this reply only a "yes" to the offer of a walkthrough?"""
+    if not _TOUR_YES.search(text):
+        return False
+    lowered = re.sub(r"\bwhy not\b", " ", unicodedata.normalize("NFC", text.lower()))
+    words = [w.strip(".,!?;:\"'()-—…") for w in lowered.split()]
+    words = [w for w in words if w]
+    if len(words) > 10:
+        return False
+    allowed = _TOUR_YES_FILLER | set(product.lower().split())
+    return all(word in allowed for word in words)
 
 
 def speech_seconds(text: str) -> float:
@@ -659,8 +688,7 @@ class ConversationSession:
             return None, False
         if (
             self._tour_state in ("idle", "done", "stopped")
-            and len(text.split()) <= 6
-            and _TOUR_YES.search(text)
+            and accepts_walkthrough(text, str(self.product_map.get("product") or ""))
             and self._last_agent_offered_walkthrough()
             and self._start_tour(restart=True)
         ):
@@ -1019,6 +1047,21 @@ class ConversationSession:
                 # (in the prospect's language) and drop the rest.
                 result.text = _first_sentences(result.text, 2)
             result.tool_calls = kept
+        if any(tc.name == "start_guided_tour" for tc in result.tool_calls):
+            # The tour opens every page itself: drop page moves from the same turn so the
+            # first page is not shown twice.
+            result.tool_calls = [
+                tc
+                for tc in result.tool_calls
+                if tc.name != "start_guided_tour" and tc.name not in _BROWSER_TOOLS
+            ]
+            started = self.state.active_agent == "metamate" and self._start_tour(restart=True)
+            if started and not result.text.strip():
+                result.text = await self._localize("Great, let's start.")
+            elif not started and not result.text.strip():
+                result.text = await self._localize(
+                    "I can't open the product right now, but ask me anything about it."
+                )
         self._has_introduced = True
 
         # Run TTS audio synthesis and Playwright/tool execution concurrently for Karumi-speed parallel response.
@@ -2479,8 +2522,20 @@ class ConversationSession:
                 "Do not re-show pages the tour will cover."
             )
         if self._tour_state == "done":
-            return "Guided tour: finished."
-        return ""
+            return (
+                "Guided tour: finished. Call start_guided_tour only if the user asks to see "
+                "the whole tour again."
+            )
+        if (
+            self.state.active_agent != "metamate"
+            or self.product_map.get("blocked_by_bot")
+            or not self._tour_features()
+        ):
+            return ""  # no tour this agent can start
+        return (
+            "Guided tour: not started. Call start_guided_tour when the user agrees to the "
+            "walkthrough or asks for a full demo."
+        )
 
     def _tour_should_stop(self) -> bool:
         return (
