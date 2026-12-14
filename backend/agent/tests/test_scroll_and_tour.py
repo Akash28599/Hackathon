@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from agent.agents import session_runner
-from agent.agents.session_runner import ConversationSession
+from agent.agents.session_runner import ConversationSession, accepts_walkthrough
 from agent.browser.scroll import parse_scroll_request
 from agent.config import AgentConfig
 from agent.llm import MockLLM
@@ -277,6 +277,22 @@ async def test_yes_to_the_offer_starts_the_walkthrough(quick_tour: None) -> None
     assert res["reply"] == "Great, let's start."
     await _until(lambda: "dashboard_overview" in sess._tour_done_ids)
     sess.stop_tour()
+
+
+async def test_a_longer_yes_to_the_offer_starts_the_walkthrough(quick_tour: None) -> None:
+    sess = await _started("greet-4")
+    res = await sess.handle_prospect_message("Yes you can go ahead")
+    assert res["reply"] == "Great, let's start."
+    await _until(lambda: "dashboard_overview" in sess._tour_done_ids)
+    sess.stop_tour()
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Yes, but what does it cost?", "yes show me deals first", "Okay not now", "No thanks"],
+)
+def test_a_yes_with_another_request_is_not_taken_as_go_ahead(text: str) -> None:
+    assert not accepts_walkthrough(text, "Orbit CRM")
 
 
 async def test_a_specific_request_after_the_greeting_does_not_start_the_tour(

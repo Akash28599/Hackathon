@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -196,14 +197,42 @@ _NAME_QUESTION = {
 # "Yes" to the agent's offer of a walkthrough.
 _TOUR_YES = re.compile(
     r"^\W*(?:yes|yeah|yep|yup|sure|ok(?:ay)?|alright|go ahead|please do|proceed|of course"
-    r"|definitely|why not|let'?s go|let'?s do it|sounds good|go on|haan|bẹ́ẹ̀ni|beeni|ee|yauwa|to)\b(?!\s+\w+\s+\w+\s+\w+)",
+    r"|definitely|why not|let'?s go|let'?s do it|sounds good|go on|haan|bẹ́ẹ̀ni|beeni|ee|yauwa|to)\b",
     re.IGNORECASE,
+)
+# Words that may follow the "yes" and still mean only "go ahead with the walkthrough":
+# "Yes you can go ahead", "Okay sure, please start the demo". Any other word ("yes, but what
+# does it cost?", "yes, show me deals first") leaves the reply to the model.
+_TOUR_YES_FILLER_WORDS = (
+    "a absolutely ahead alright alrighty and begin bẹ́ẹ̀ni beeni can carry course definitely demo "
+    "do dey ee fine for go good great haan hai i i'm im it ji just kindly let let's lets like "
+    "love me metamate nice now of ok okay on perfect please proceed ready right sounds start "
+    "sure that thank thanks the then theek through to tour us walk walkthrough we with would "
+    "yauwa yeah yep yes you yup"
+)
+_TOUR_YES_FILLER = frozenset(
+    unicodedata.normalize("NFC", word) for word in _TOUR_YES_FILLER_WORDS.split()
 )
 _WALKTHROUGH_OFFER = re.compile(
     r"(?:walk you through|show you around|quick tour|tour of|waka you through|fi .* hàn yín"
-    r"|nuna maka|gosi gị|दिखाऊँ)",
+    r"|nuna maka|gosi gị|दिखाऊँ"
+    r"|(?:start|begin|run|give you|show you)\s+(?:the|a|your)\s+(?:quick\s+|short\s+|full\s+)?"
+    r"(?:demo|tour|walkthrough))",
     re.IGNORECASE,
 )
+
+
+def accepts_walkthrough(text: str, product: str = "") -> bool:
+    """Is this reply only a "yes" to the offer of a walkthrough?"""
+    if not _TOUR_YES.search(text):
+        return False
+    lowered = re.sub(r"\bwhy not\b", " ", unicodedata.normalize("NFC", text.lower()))
+    words = [w.strip(".,!?;:\"'()-—…") for w in lowered.split()]
+    words = [w for w in words if w]
+    if len(words) > 10:
+        return False
+    allowed = _TOUR_YES_FILLER | set(product.lower().split())
+    return all(word in allowed for word in words)
 
 
 def speech_seconds(text: str) -> float:
@@ -659,8 +688,7 @@ class ConversationSession:
             return None, False
         if (
             self._tour_state in ("idle", "done", "stopped")
-            and len(text.split()) <= 6
-            and _TOUR_YES.search(text)
+            and accepts_walkthrough(text, str(self.product_map.get("product") or ""))
             and self._last_agent_offered_walkthrough()
             and self._start_tour(restart=True)
         ):
