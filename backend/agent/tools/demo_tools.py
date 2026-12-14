@@ -294,6 +294,14 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
         defs.append(
             _schema("transfer_to_ava", "Transfer speaking turn to Ava for plans/pricing/closing")
         )
+        defs.append(
+            _schema(
+                "start_guided_tour",
+                "Start (or resume) the step-by-step guided tour that opens and explains every "
+                "product page in order; call when the user agrees to the walkthrough or asks for "
+                "a full demo, in any words or language",
+            )
+        )
     else:
         defs.append(
             _schema("transfer_to_metamate", "Return speaking turn to MetaMate for product demo")
