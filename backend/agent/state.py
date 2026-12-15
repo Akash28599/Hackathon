@@ -90,6 +90,9 @@ class CallState(BaseModel):
     coach_hint: str = ""
     team_invite_code: str = ""
     demo: DemoProgress = Field(default_factory=DemoProgress)
+    # The prospect said "don't walk me through, only explain what I ask": holds on every page
+    # until they ask for the demo again.
+    on_request_only: bool = False
     human_commitments: list[dict[str, Any]] = Field(default_factory=list)
     usage: dict[str, Any] = Field(
         default_factory=lambda: {
