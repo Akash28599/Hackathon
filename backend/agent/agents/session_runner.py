@@ -75,9 +75,53 @@ _TOUR_CONTINUE = re.compile(
 _TOUR_REQUEST = re.compile(
     r"\b(?:(?:give|show|run|start|do|begin)\s+(?:me\s+|us\s+)?(?:a\s+|the\s+|your\s+)?"
     r"(?:quick\s+|full\s+|short\s+|product\s+|guided\s+)*(?:demo|tour|walkthrough|walk-through)\b"
-    r"|show me around|walk me through (?:the product|everything|it all|the whole|the app|orbit)"
+    r"|show me around|walk me through (?:the product|everything|it all|the whole|the app|orbit"
+    r"|the demo|the tour|your demo)"
     r"|take me through (?:the product|everything|the app)|(?:quick\s+)?tour of\b)",
     re.IGNORECASE,
+)
+_TOUR_NOUN = r"(?:demo|tour|walk-?through)\b"
+# "Pause the demo", "hold the tour": held until the prospect asks for it again.
+_TOUR_HOLD = re.compile(
+    rf"(?:\b(?:pause|hold)\s+(?:the\s+|this\s+|your\s+)?{_TOUR_NOUN}"
+    rf"|\bput\s+(?:the\s+|this\s+)?{_TOUR_NOUN}\s+on\s+hold)"
+    r"(?![^.?!]*\b(?:tomorrow|later|next|on \w+day)\b)",
+    re.IGNORECASE,
+)
+# "Walk me through the leads page / this tab": one page, not the whole tour.
+_WALK_ONE_PAGE = re.compile(
+    r"\b(?:walk|take|guide)\s+(?:me|us)\s+through\s+(?:only\s+|just\s+)?(?:this|that|the|your)\b"
+    r"[^.?!]*?\b(?:page|section|tab|screen)\b",
+    re.IGNORECASE,
+)
+# "A demo of this page" asks about one page, not for the whole tour.
+_ONE_PAGE = re.compile(
+    r"\s+(?:of|for|on)\s+(?:only\s+|just\s+)?(?:this|that|the)\b[^.?!]*?"
+    r"\b(?:page|section|tab|screen)\b",
+    re.IGNORECASE,
+)
+# "Don't …" earlier in the same clause ("Why don't you …?" still asks).
+_NEGATED = re.compile(
+    r"(?<!why )\b(?:don'?t|do not|not|never|no need to|no)\b[^.,;:!?]*$", re.IGNORECASE
+)
+# "Don't start / give / walk me through the demo", said to the agent at the start of a clause.
+_DONT_TOUR = re.compile(
+    r"(?:^|[.,;:!?])\W*(?:(?:please|abeg|ok(?:ay)?|no|so|just|and)\W+)*(?:don'?t|do not|never|no)\s+"
+    r"(?:give|start|show|run|do|begin|walk|take)\b[^.,;:!?]{0,30}?\b(?:demo|tour|walk-?through)\b",
+    re.IGNORECASE,
+)
+_AGAIN = re.compile(r"\b(?:again|over|from the (?:beginning|start|top))\b", re.IGNORECASE)
+_TOUR_HELD_LINE = (
+    "Sure, I'll only explain what you ask about. Say resume the demo whenever you want it back."
+)
+# Tells the model which tool does what, so a request in any language changes the tour itself.
+_TOUR_TOOLS_HINT = (
+    "If the user asks to see the demo again or start it over, call start_guided_tour with "
+    "from_start true and do not ask whether to begin. If they say, in any language, that they "
+    "don't want to be walked through, only want what they ask about explained, or want the demo "
+    'paused or held ("skip the guided stuff", "demo mat dikhao, jo puchu wahi batao"), '
+    "you must call explain_only_on_request: the tour keeps talking otherwise, even if you "
+    "say you will hold it."
 )
 # The prospect asks about what is on screen: send the visible section's text to the model.
 _SCREEN_QUESTION = re.compile(
@@ -220,6 +264,38 @@ _WALKTHROUGH_OFFER = re.compile(
     r"(?:demo|tour|walkthrough))",
     re.IGNORECASE,
 )
+
+
+def _unnegated(pattern: re.Pattern[str], text: str) -> re.Match[str] | None:
+    """The first match of ``pattern`` that its own clause does not negate."""
+    for match in pattern.finditer(text):
+        if not _NEGATED.search(text[: match.start()]):
+            return match
+    return None
+
+
+def asks_for_tour(text: str) -> bool:
+    """Does the prospect ask for the whole tour, not decline it or ask about one page?"""
+    text = text.replace("\u2019", "'")
+    return any(
+        not _NEGATED.search(text[: m.start()]) and not _ONE_PAGE.match(text, m.end())
+        for m in _TOUR_REQUEST.finditer(text)
+    )
+
+
+def declines_tour(text: str) -> bool:
+    """Does the prospect tell the agent not to give the tour ("don't start the demo")?"""
+    text = text.replace("\u2019", "'")
+    return not asks_for_tour(text) and bool(_DONT_TOUR.search(text))
+
+
+def asks_for_one_page(text: str) -> bool:
+    """Is it a request for one page ("give me a demo of this page")?"""
+    text = text.replace("\u2019", "'")
+    return bool(_unnegated(_WALK_ONE_PAGE, text)) or any(
+        not _NEGATED.search(text[: m.start()]) and _ONE_PAGE.match(text, m.end())
+        for m in _TOUR_REQUEST.finditer(text)
+    )
 
 
 def accepts_walkthrough(text: str, product: str = "") -> bool:
@@ -686,6 +762,35 @@ class ConversationSession:
                     await self._localize("Sure, I'll stop the tour. What would you like to see?")
                 ), False
             return None, False
+        active = self._tour_state in ("running", "paused")
+        if declines_tour(text):
+            self._hold_tour()
+            if "?" in text or re.search(r"[,.;:!]\s*\S", text.strip()):
+                return None, False  # the model answers the rest of what they said
+            line = _TOUR_HELD_LINE if active else "Sure, I'll only explain what you ask about."
+            return self._scripted_reply(await self._localize(line)), False
+        page = self._one_page_feature(text)
+        if page is not None:
+            # A demo of one page: explain it once, as the tour would, without moving the tour.
+            if self._tour_state == "running":
+                self._tour_hold_until = time.monotonic() + _TOUR_DIRECTED_HOLD_SEC
+            name = str(page.get("name") or "this page").strip()
+            description = str(page.get("description") or "").strip().rstrip(".")
+            line = f"Here's {name}. {description}. {str(page.get('benefit') or '').strip()}"
+            call = ToolCallRequest(
+                id="page-demo",
+                name="show_feature",
+                arguments={"feature_id": str(page.get("id", "")), "walk": True},
+            )
+            return self._scripted_reply(await self._localize(line.strip()), [call]), False
+        if active and asks_for_tour(text) and _AGAIN.search(text):
+            # "Walk me through the demo again": from the first page, without asking again.
+            self.stop_tour()
+            if self._start_tour(restart=True):
+                return self._scripted_reply(
+                    await self._localize("Sure, starting again from the beginning.")
+                ), False
+            return None, False
         if (
             self._tour_state in ("idle", "done", "stopped")
             and accepts_walkthrough(text, str(self.product_map.get("product") or ""))
@@ -693,11 +798,12 @@ class ConversationSession:
             and self._start_tour(restart=True)
         ):
             return self._scripted_reply(await self._localize("Great, let's start.")), False
-        if _TOUR_REQUEST.search(text) and self._tour_state == "paused":
+        if asks_for_tour(text) and self._tour_state == "paused":
+            self.state.on_request_only = False
             self._tour_state = "running"
             self._tour_hold_until = 0.0
             return self._scripted_reply(await self._localize("Sure, let's continue.")), False
-        if _TOUR_REQUEST.search(text) and self._tour_state != "running":
+        if asks_for_tour(text) and self._tour_state != "running":
             if SELF_DEMO_RE.search(text) and self.product_map.get("mode") != "self":
                 # "Give me a demo of MetaMate": switch to MetaMate's own site, then tour it.
                 self.stop_tour()
@@ -708,17 +814,49 @@ class ConversationSession:
                     await self._localize(f"Sure, let me give you a quick tour of {product}.")
                 ), False
             return None, False
-        active = self._tour_state in ("running", "paused")
         if active and _TOUR_CONTINUE.search(text) and len(text.split()) <= 8:
+            self.state.on_request_only = False
             self._tour_state = "running"
             self._tour_hold_until = 0.0
             return self._scripted_reply(await self._localize("Sure, let's continue.")), False
+        if active and _unnegated(_TOUR_HOLD, text.replace("\u2019", "'")):
+            self._hold_tour()
+            if len(text.split()) <= 5 and not re.search(r"\band\b|\?", text):
+                return self._scripted_reply(
+                    await self._localize(
+                        "Sure, I've paused the demo. Say resume the demo when you're ready."
+                    )
+                ), True
+            return None, True  # the model answers the rest ("…and explain this")
         if active and _TOUR_PAUSE.search(text):
             self._tour_state = "paused"
             if len(text.split()) <= 4:
                 return self._scripted_reply(await self._localize("Sure, I'll wait.")), True
             return None, True
         return None, False
+
+    def _one_page_feature(self, text: str) -> dict[str, Any] | None:
+        """The view a "demo of this page" request means, or None to leave it to the model."""
+        if not asks_for_one_page(text):
+            return None
+        views = self._tour_features()
+        feat_id, _name = self._fast_nav_target(text.lower())
+        for view in views:
+            if feat_id and str(view.get("id", "")) == feat_id:
+                return view
+        if not re.search(r"\b(?:this|that)\b", text, re.IGNORECASE):
+            return None
+        here = self.state.current_page.rstrip("/") or "/"
+        for view in views:
+            if (str(view.get("page") or "").rstrip("/") or "/") == here:
+                return view
+        return None
+
+    def _hold_tour(self) -> None:
+        """Explain only what the prospect asks, on every page, until they want the demo back."""
+        self.state.on_request_only = True
+        if self._tour_state == "running":
+            self._tour_state = "paused"  # keeps its place for "resume the demo"
 
     def _last_agent_offered_walkthrough(self) -> bool:
         """Did the agent's last line ask whether to walk the prospect through the product?"""
@@ -730,6 +868,8 @@ class ConversationSession:
 
     def _after_prospect_turn(self, out: dict[str, Any], *, pause_requested: bool) -> None:
         """Decide when the tour picks up again after the prospect's own request."""
+        if self.state.on_request_only:
+            return  # held: opening another page or asking a question does not bring it back
         if pause_requested:
             self._tour_state = "paused"  # held until the prospect asks for something else
             return
@@ -1005,7 +1145,10 @@ class ConversationSession:
                 system_prompt=system_prompt,
                 system_context=system_context,
                 messages=llm_messages,
-                tools=openai_tool_definitions(include_transfer_to_ava=not is_ava),
+                tools=openai_tool_definitions(
+                    include_transfer_to_ava=not is_ava,
+                    tour_controls=self._tour_state != "idle",
+                ),
                 tool_schemas=TOOL_SCHEMAS,
                 tier="smart" if is_ava else "fast",
                 mock_context={
@@ -1047,7 +1190,31 @@ class ConversationSession:
                 # (in the prospect's language) and drop the rest.
                 result.text = _first_sentences(result.text, 2)
             result.tool_calls = kept
+        if self._is_meta_commentary(result.text) and any(
+            tc.name in ("explain_only_on_request", "start_guided_tour") for tc in result.tool_calls
+        ):
+            # The model wrote its reasoning ("The prospect wants…") instead of a reply: say the
+            # standard line for the tool rather than "Sorry, I didn't quite catch that".
+            result.text = ""
+        if any(tc.name == "explain_only_on_request" for tc in result.tool_calls):
+            # Holding wins over a tour start in the same turn.
+            result.tool_calls = [
+                tc
+                for tc in result.tool_calls
+                if tc.name not in ("explain_only_on_request", "start_guided_tour")
+            ]
+            self._hold_tour()
+            if not result.text.strip() and not result.tool_calls:
+                result.text = await self._localize(
+                    _TOUR_HELD_LINE
+                    if self._tour_state == "paused"
+                    else "Sure, I'll only explain what you ask about."
+                )
         if any(tc.name == "start_guided_tour" for tc in result.tool_calls):
+            from_start = any(
+                tc.name == "start_guided_tour" and tc.arguments.get("from_start")
+                for tc in result.tool_calls
+            )
             # The tour opens every page itself: drop page moves from the same turn so the
             # first page is not shown twice.
             result.tool_calls = [
@@ -1055,6 +1222,8 @@ class ConversationSession:
                 for tc in result.tool_calls
                 if tc.name != "start_guided_tour" and tc.name not in _BROWSER_TOOLS
             ]
+            if from_start and self.state.active_agent == "metamate":
+                self.stop_tour()  # "walk me through it again": from the first page
             started = self.state.active_agent == "metamate" and self._start_tour(restart=True)
             if started and not result.text.strip():
                 result.text = await self._localize("Great, let's start.")
@@ -2455,7 +2624,7 @@ class ConversationSession:
             await self.llm.complete_turn(
                 system_prompt=self._system_prompt(is_ava=False),
                 messages=[{"role": "user", "content": "Connection check. Reply with OK only."}],
-                tools=openai_tool_definitions(include_transfer_to_ava=True),
+                tools=openai_tool_definitions(include_transfer_to_ava=True, tour_controls=False),
                 tool_schemas=TOOL_SCHEMAS,
                 tier="fast",
                 max_tokens=16,
@@ -2473,6 +2642,7 @@ class ConversationSession:
     def _start_tour(self, *, restart: bool = False) -> bool:
         """Start the guided tour; ``restart`` begins again after one that finished or stopped."""
         if self._tour_task is not None and not self._tour_task.done():
+            self.state.on_request_only = False
             self._tour_state = "running"
             return True
         if self.product_map.get("blocked_by_bot") or not self._tour_features():
@@ -2482,6 +2652,7 @@ class ConversationSession:
         if self._tour_state in ("done", "stopped", "idle"):
             self._tour_done_ids = set()
             self._tour_current = ""
+        self.state.on_request_only = False
         self._tour_state = "running"
         self._tour_hold_until = 0.0
         self._tour_task = asyncio.create_task(self._run_tour())
@@ -2509,22 +2680,30 @@ class ConversationSession:
 
     def _tour_status_note(self) -> str:
         """One line for the model so it knows whether a tour is under way."""
+        if self.state.on_request_only:
+            return (
+                "Guided tour: held, on every page. Opening a page: acknowledge it in a few words. "
+                "A question: answer it directly. Explaining a page: call show_feature with walk "
+                "true for that page only. Never continue, bridge back to or offer the tour; call "
+                "start_guided_tour only to resume it when asked (from_start true for the "
+                "beginning)."
+            )
         if self._tour_state in ("running", "paused"):
             feat = find_feature(self.product_map, self._tour_current) if self._tour_current else None
             where = f" (on {feat.get('name')})" if feat else ""
             if self._tour_state == "paused":
                 return (
                     f"Guided tour: paused{where}; it resumes after this request or when the "
-                    "user says continue. Do not restart it."
+                    f"user says continue. {_TOUR_TOOLS_HINT}"
                 )
             return (
                 f"Guided tour: in progress{where}; it resumes by itself after this request. "
-                "Do not re-show pages the tour will cover."
+                f"Do not re-show pages the tour will cover. {_TOUR_TOOLS_HINT}"
             )
         if self._tour_state == "done":
             return (
-                "Guided tour: finished. Call start_guided_tour only if the user asks to see "
-                "the whole tour again."
+                "Guided tour: finished. Call start_guided_tour with from_start true only if "
+                "the user asks to see the whole tour again, without asking whether to begin."
             )
         if (
             self.state.active_agent != "metamate"

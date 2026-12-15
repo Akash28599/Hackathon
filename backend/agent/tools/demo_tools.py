@@ -50,6 +50,13 @@ from .self_demo import SELF_DEMO_RE, is_metamate_url, metamate_product_map
 logger = logging.getLogger(__name__)
 
 
+class StartGuidedTourArgs(BaseModel):
+    from_start: bool = Field(
+        default=False,
+        description="true when the user asks to see the demo again from the beginning",
+    )
+
+
 class ShowFeatureArgs(BaseModel):
     feature_id: str = Field(description="Feature ID from product map")
     walk: bool = Field(
@@ -225,8 +232,14 @@ TOOL_SCHEMAS: dict[str, type[BaseModel]] = {
 }
 
 
-def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dict[str, Any]]:
-    """Compact OpenAI-compatible function tool schemas (small for Groq free-tier token limits)."""
+def openai_tool_definitions(
+    *, include_transfer_to_ava: bool = True, tour_controls: bool = True
+) -> list[dict[str, Any]]:
+    """Compact OpenAI-compatible function tool schemas (small for Groq free-tier token limits).
+
+    ``tour_controls`` adds holding the tour and starting it over, which only mean something once
+    the tour has begun: before that the model gets the shorter list.
+    """
 
     def _schema(name: str, desc: str, model: type[BaseModel] | None = None) -> dict[str, Any]:
         params = model.model_json_schema() if model else {"type": "object", "properties": {}}
@@ -290,6 +303,17 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
         ),
         _schema("end_call", "Wrap up the call and generate analytics report"),
     ]
+    if tour_controls:
+        defs.insert(
+            len(defs) - 1,
+            _schema(
+                "explain_only_on_request",
+                "Hold the guided tour and stop explaining pages unasked, until the user asks to "
+                "resume the demo; call when the user says, in any words or language, that they "
+                "don't want to be walked through the product, only want what they ask about "
+                "explained, or want the demo paused or held",
+            ),
+        )
     if include_transfer_to_ava:
         defs.append(
             _schema("transfer_to_ava", "Transfer speaking turn to Ava for plans/pricing/closing")
@@ -300,6 +324,7 @@ def openai_tool_definitions(*, include_transfer_to_ava: bool = True) -> list[dic
                 "Start (or resume) the step-by-step guided tour that opens and explains every "
                 "product page in order; call when the user agrees to the walkthrough or asks for "
                 "a full demo, in any words or language",
+                StartGuidedTourArgs if tour_controls else None,
             )
         )
     else:
@@ -448,14 +473,15 @@ class DemoToolExecutor:
         """The steps one show_feature call runs.
 
         A website page's section walk (`point` steps) runs when asked for (the guided tour, or
-        ``walk``) or to finish a walk that was cut off. Opening a page to answer a question only
-        navigates, so the model's own answer is what gets spoken.
+        ``walk``) or to finish a walk that was cut off, unless the prospect wants explanations
+        only on request. Opening a page to answer a question only navigates, so the model's own
+        answer is what gets spoken.
         """
         steps = list(feat.get("steps") or [])
         if not feat.get("walk") or args.get("walk"):
             return steps
         earlier = self.state.demo.feature(str(feat.get("id", "")))
-        if earlier is not None and earlier.status == "partial":
+        if earlier is not None and earlier.status == "partial" and not self.state.on_request_only:
             return steps
         return [s for s in steps if str(s.get("action")) != "point"]
 
